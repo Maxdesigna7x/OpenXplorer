@@ -138,7 +138,8 @@ impl BrowserWindow {
         }
         // Only when asked for: later listings leave focus where it is.
         let awaits_focus = self.imp().file_list_awaits_focus.replace(false);
-        if !awaits_focus {
+        let editing_address = self.focus_is_in_address_bar() && self.focus_is_in_text_field();
+        if !awaits_focus || editing_address {
             return;
         }
         if matches!(

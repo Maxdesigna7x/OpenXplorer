@@ -1,3 +1,8 @@
+# 2.0.20 — 2026-12-05
+
+- Las carpetas grandes incorporan sus archivos en tandas para mantener la ventana receptiva.
+- Ctrl+C y Ctrl+V funcionan en la barra de direcciones mientras se edita la ruta.
+
 # 2.0.19 — 2026-11-26
 
 OpenXplorer RANDY publica el instalador Debian y el Flatpak x86-64 desde la misma versión. El Flatpak recibe actualizaciones desde el canal firmado y muestra su estado en la barra de la aplicación. En **Configuración → Acerca de** puedes activar la instalación en segundo plano y aplicar el cambio al volver a abrir OpenXplorer.

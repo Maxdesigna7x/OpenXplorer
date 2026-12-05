@@ -801,3 +801,65 @@ fn a_list_taller_than_its_room_scrolls_to_the_selected_row() {
     assert!(adjustment.value().abs() < 0.5, "the first row again, at the top");
     address.hide_suggestions();
 }
+
+#[gtk::test]
+fn address_clipboard_keeps_focus_with_real_ctrl_keys() {
+    use crate::test_support::harness::settle;
+    use crate::test_support::pointer::{screen_point, Button, Pointer};
+
+    let mut pointer = Pointer::connect();
+    let fixture = Fixture::standard();
+    let test = TestWindow::open(&fixture.uri());
+    let address = test.window.address_bar();
+    let (x, y) = screen_point(
+        &mut pointer,
+        address,
+        (f64::from(address.width() - 44), f64::from(address.height()) / 2.0),
+        (720, 500),
+    );
+    pointer.move_to(x, y);
+    pointer.press(Button::Primary);
+    pointer.release(Button::Primary);
+    wait_until("the clicked address has text focus", || {
+        address.edits_whole_address()
+    });
+    let original = address.entry().text();
+
+    pointer.hold_key(gdk::Key::Control_L);
+    settle();
+    assert!(!test.window.has_css_class("ctrl-held"));
+    assert!(address.edits_whole_address());
+    pointer.tap_key(gdk::Key::c);
+    pointer.let_go_key(gdk::Key::Control_L);
+    let clipboard = test.window.clipboard();
+    let copied = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let received = copied.clone();
+    clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |result| {
+        *received.borrow_mut() = result.ok().flatten();
+    });
+    wait_until("the path was copied from the text field", || {
+        copied.borrow().as_deref() == Some(original.as_str())
+    });
+
+    let pasted = fixture.path("Documents").display().to_string();
+    clipboard.set_text(&pasted);
+    pointer.hold_key(gdk::Key::Control_R);
+    pointer.tap_key(gdk::Key::v);
+    pointer.let_go_key(gdk::Key::Control_R);
+    wait_until("Ctrl+V replaced the selected path", || {
+        address.entry().text() == pasted
+    });
+    assert!(test.window.focus_is_in_address_bar());
+    assert_eq!(test.window.current_uri(), Some(fixture.uri()));
+
+    test.window.finish_address();
+    assert!(address.crumb_buttons().last().expect("a crumb").grab_focus());
+    pointer.hold_key(gdk::Key::Control_L);
+    pointer.tap_key(gdk::Key::v);
+    pointer.let_go_key(gdk::Key::Control_L);
+    wait_until("breadcrumb paste opened the editor", || {
+        address.mode() == AddressMode::Entry && address.entry().text() == pasted
+    });
+    assert!(test.window.focus_is_in_address_bar());
+    assert_eq!(test.window.current_uri(), Some(fixture.uri()));
+}

@@ -13,7 +13,7 @@
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use ox_core::entry::{self, Entry, EntryError};
+use ox_core::entry::{self, Entry};
 use ox_core::integration::FOLDER_CONTENT_TYPE;
 
 /// The most folders the list shows.
@@ -59,8 +59,8 @@ async fn folder_entry(uri: &str) -> Option<Entry> {
     entry.is_dir.then_some(entry)
 }
 
-/// Lists the recent folders that still exist, in one batch.
-pub(crate) async fn list_recent_locations(on_batch: impl Fn(Vec<Entry>)) -> Result<(), EntryError> {
+/// Lists the recent folders that still exist.
+pub(crate) async fn list_recent_locations() -> Vec<Entry> {
     let mut entries = Vec::new();
     for uri in recent_folder_uris() {
         // A folder that was removed, or a share that is not connected now,
@@ -71,8 +71,7 @@ pub(crate) async fn list_recent_locations(on_batch: impl Fn(Vec<Entry>)) -> Resu
             break;
         }
     }
-    on_batch(entries);
-    Ok(())
+    entries
 }
 
 /// Removes every folder from the desktop's recently used list; its files

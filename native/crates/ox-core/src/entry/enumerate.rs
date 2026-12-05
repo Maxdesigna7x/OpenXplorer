@@ -42,7 +42,19 @@ const MERGE_WINDOW: Duration = Duration::from_millis(250);
 ///
 /// The GIO failure, sorted by [`EntryError`]. When it is
 /// [`EntryError::NotMounted`], mount the location and list it again.
-pub async fn enumerate_folder(uri: &str, on_batch: impl FnMut(Vec<Entry>)) -> Result<(), EntryError> {
+pub async fn enumerate_folder(uri: &str, mut on_batch: impl FnMut(Vec<Entry>)) -> Result<(), EntryError> {
+    enumerate_folder_with_backpressure(uri, async |rows| on_batch(rows)).await
+}
+
+/// Lists a folder, letting the receiver finish applying each batch before reading more.
+///
+/// # Errors
+///
+/// The same GIO failures as [`enumerate_folder`].
+pub async fn enumerate_folder_with_backpressure(
+    uri: &str,
+    on_batch: impl AsyncFnMut(Vec<Entry>),
+) -> Result<(), EntryError> {
     let folder = gio::File::for_uri(uri);
     let enumerator = folder
         .enumerate_children_future(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT)
@@ -56,7 +68,7 @@ pub async fn enumerate_folder(uri: &str, on_batch: impl FnMut(Vec<Entry>)) -> Re
 /// Reads every row of an open enumerator into `batches`.
 async fn read_rows(
     enumerator: &gio::FileEnumerator,
-    mut batches: BatchCoalescer<impl FnMut(Vec<Entry>)>,
+    mut batches: BatchCoalescer<impl AsyncFnMut(Vec<Entry>)>,
 ) -> Result<(), EntryError> {
     let mut request_size = FIRST_BATCH_SIZE;
     loop {
@@ -64,14 +76,14 @@ async fn read_rows(
             .next_files_future(request_size, glib::Priority::DEFAULT)
             .await?;
         if infos.is_empty() {
-            batches.finish();
+            batches.finish().await;
             return Ok(());
         }
         let rows = infos
             .iter()
             .map(|info| entry_from_info(&enumerator.child(info), info))
             .collect();
-        batches.push(rows, Instant::now());
+        batches.push(rows, Instant::now()).await;
         request_size = LATER_BATCH_SIZE;
     }
 }
@@ -85,7 +97,7 @@ struct BatchCoalescer<F> {
     last_delivery: Option<Instant>,
 }
 
-impl<F: FnMut(Vec<Entry>)> BatchCoalescer<F> {
+impl<F: AsyncFnMut(Vec<Entry>)> BatchCoalescer<F> {
     fn new(deliver: F) -> Self {
         Self {
             deliver,
@@ -96,21 +108,21 @@ impl<F: FnMut(Vec<Entry>)> BatchCoalescer<F> {
 
     /// Adds rows read at `now`, delivering everything pending when this is
     /// the first batch or the merge window has passed.
-    fn push(&mut self, rows: Vec<Entry>, now: Instant) {
+    async fn push(&mut self, rows: Vec<Entry>, now: Instant) {
         self.pending.extend(rows);
         let window_has_passed = self
             .last_delivery
             .is_none_or(|last| now.duration_since(last) >= MERGE_WINDOW);
         if window_has_passed {
-            (self.deliver)(std::mem::take(&mut self.pending));
+            (self.deliver)(std::mem::take(&mut self.pending)).await;
             self.last_delivery = Some(now);
         }
     }
 
     /// Delivers what is still pending at the end of the folder.
-    fn finish(mut self) {
+    async fn finish(mut self) {
         if !self.pending.is_empty() {
-            (self.deliver)(self.pending);
+            (self.deliver)(self.pending).await;
         }
     }
 }
@@ -196,19 +208,22 @@ mod tests {
     fn later_batches_are_merged_until_the_window_has_passed() {
         let start = Instant::now();
         let mut delivered = Vec::new();
-        let mut batches = BatchCoalescer::new(|batch: Vec<Entry>| delivered.push(batch.len()));
-        batches.push(placeholder_rows(3), start);
-        batches.push(placeholder_rows(2), start + MERGE_WINDOW / 2);
-        batches.push(placeholder_rows(4), start + MERGE_WINDOW);
-        batches.push(placeholder_rows(1), start + MERGE_WINDOW);
-        batches.finish();
+        glib::MainContext::new().block_on(async {
+            let mut batches = BatchCoalescer::new(async |batch: Vec<Entry>| delivered.push(batch.len()));
+            batches.push(placeholder_rows(3), start).await;
+            batches.push(placeholder_rows(2), start + MERGE_WINDOW / 2).await;
+            batches.push(placeholder_rows(4), start + MERGE_WINDOW).await;
+            batches.push(placeholder_rows(1), start + MERGE_WINDOW).await;
+            batches.finish().await;
+        });
         assert_eq!(delivered, [3, 6, 1]);
     }
 
     #[test]
     fn nothing_is_delivered_for_an_empty_folder() {
         let mut deliveries = 0;
-        BatchCoalescer::new(|_: Vec<Entry>| deliveries += 1).finish();
+        glib::MainContext::new()
+            .block_on(BatchCoalescer::new(async |_: Vec<Entry>| deliveries += 1).finish());
         assert_eq!(deliveries, 0);
     }
 }

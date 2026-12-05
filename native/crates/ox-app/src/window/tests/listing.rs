@@ -634,3 +634,84 @@ fn a_folder_that_may_not_be_read_keeps_the_tab_where_it_was() {
     assert!(!tab.history.can_go_forward(), "the folder is not in the history");
     assert!(tab.error.is_none(), "no unavailable page");
 }
+
+#[gtk::test]
+fn a_large_listing_yields_before_all_rows_are_published() {
+    use crate::test_support::harness::wait_until;
+    use gtk::glib;
+
+    const FILE_COUNT: u32 = 6_000;
+    let small = Fixture::standard();
+    let large = Fixture::empty();
+    let image = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 16, 12)
+        .expect("a synthetic image");
+    image.fill(0x4070_baff);
+    let png = image.save_to_bufferv("png", &[]).expect("a synthetic PNG");
+    for number in 0..FILE_COUNT {
+        fs::write(large.path(&format!("sample {number:04}.png")), &png).expect("a temporary image");
+    }
+    let test = TestWindow::open(&small.uri());
+    test.activate("view", Some("large"));
+    let large_tab = test.active_tab().expect("the first tab");
+    test.window
+        .open_tab(&small.uri(), TabPlacement::Background)
+        .expect("a second tab");
+    let other_tab = test
+        .window
+        .imp()
+        .session
+        .borrow()
+        .tabs()
+        .last()
+        .expect("two tabs")
+        .id;
+    test.window.navigate(&large.uri()).expect("the large folder");
+    let store = test
+        .window
+        .imp()
+        .session
+        .borrow()
+        .active()
+        .expect("the first tab")
+        .store
+        .clone();
+    let largest = Rc::new(Cell::new(0));
+    let switched_at = Rc::new(Cell::new(None));
+    let scheduled = Cell::new(false);
+    let largest_seen = largest.clone();
+    let switched = switched_at.clone();
+    let window = test.window.downgrade();
+    let handler = store.connect_items_changed(move |store, _, _, added| {
+        largest_seen.set(largest_seen.get().max(added));
+        if added > 64 && !scheduled.replace(true) {
+            let window = window.clone();
+            let store = store.downgrade();
+            let switched = switched.clone();
+            glib::timeout_add_local_once(Duration::ZERO, move || {
+                let window = window.upgrade().expect("the test window");
+                let store = store.upgrade().expect("the large tab's model");
+                window.switch_tab(other_tab);
+                switched.set(Some(store.n_items()));
+            });
+        }
+    });
+    let started = Instant::now();
+    wait_until("the tab switch and every file", || {
+        switched_at.get().is_some() && store.n_items() == FILE_COUNT
+    });
+    store.disconnect(handler);
+    assert_eq!(test.active_tab(), Some(other_tab));
+    let count_at_switch = switched_at.get().expect("switched during loading");
+    assert!(
+        count_at_switch < FILE_COUNT,
+        "the switch ran before the final row"
+    );
+    assert!(largest.get() <= 512, "largest update had {} rows", largest.get());
+    test.activate_tab(large_tab);
+    test.wait_for_listing("the completed large listing");
+    assert_eq!(test.window.folder_model().n_items(), FILE_COUNT);
+    eprintln!(
+        "large folder: tab switched after {count_at_switch}/{FILE_COUNT} rows, listing and switch took {:?}",
+        started.elapsed()
+    );
+}

@@ -36,7 +36,7 @@ mod test_support;
 mod thumbnail;
 mod type_label;
 
-pub use enumerate::enumerate_folder;
+pub use enumerate::{enumerate_folder, enumerate_folder_with_backpressure};
 pub use error::EntryError;
 pub use extension::known_extension;
 pub use info::entry_from_info;

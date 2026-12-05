@@ -190,6 +190,7 @@ impl AddressBar {
         self.edit_on_blank_click();
         self.show_crumbs_when_focus_leaves();
         self.move_between_crumbs_with_arrows();
+        self.add_crumb_clipboard_shortcuts();
         self.add_location_menu();
         imp.entry.set_extra_menu(Some(&address_options_menu()));
         self.add_suggestions();
