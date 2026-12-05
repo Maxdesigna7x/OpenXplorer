@@ -233,6 +233,7 @@ impl BrowserWindow {
 
     /// Opens what was typed into the address bar when Enter is pressed.
     pub(super) fn connect_address_entry(&self) {
+        self.address_bar().show_crumbs_when_focus_leaves(self);
         self.address_bar().connect_submitted(glib::clone!(
             #[weak(rename_to = window)]
             self,

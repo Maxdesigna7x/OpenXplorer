@@ -102,34 +102,6 @@ fn an_smb_path_has_server_share_and_folder_crumbs_with_the_uri_encoded() {
     );
 }
 
-/// Left and Right stop at the last crumb and at the chevron before the
-/// first, which takes the keyboard as the crumbs do.
-///
-/// parity: NAV-018
-#[gtk::test]
-fn left_and_right_stop_at_the_first_chevron_and_the_last_crumb() {
-    let fixture = Fixture::standard();
-    let test = TestWindow::open(&fixture.uri_of("Documents"));
-    let crumbs = test.window.address_bar().crumb_buttons();
-    let (chevron, _) = test.window.address_bar().strip_buttons();
-    let first = crumbs.first().expect("crumbs");
-    let last = crumbs.last().expect("crumbs");
-    let before_last = &crumbs[crumbs.len() - 2];
-
-    last.grab_focus();
-    assert!(press_key(&crumb_box(&test), gdk::Key::Right));
-    assert!(last.has_focus(), "Right stops at the last crumb");
-    press_key(&crumb_box(&test), gdk::Key::Left);
-    assert!(before_last.has_focus());
-    first.grab_focus();
-    press_key(&crumb_box(&test), gdk::Key::Left);
-    assert!(chevron.has_focus(), "Left goes on to the chevron");
-    press_key(&crumb_box(&test), gdk::Key::Left);
-    assert!(chevron.has_focus(), "and stops there");
-    press_key(&crumb_box(&test), gdk::Key::Right);
-    assert!(first.has_focus());
-}
-
 /// parity: NAV-018
 #[gtk::test]
 fn activating_a_focused_crumb_opens_it_not_the_selected_file() {
@@ -831,6 +803,11 @@ fn address_clipboard_keeps_focus_with_real_ctrl_keys() {
     assert!(address.edits_whole_address());
     pointer.tap_key(gdk::Key::c);
     pointer.let_go_key(gdk::Key::Control_L);
+    settle();
+    assert!(
+        address.edits_whole_address(),
+        "releasing Ctrl keeps the selection"
+    );
     let clipboard = test.window.clipboard();
     let copied = std::rc::Rc::new(std::cell::RefCell::new(None));
     let received = copied.clone();
@@ -862,4 +839,47 @@ fn address_clipboard_keeps_focus_with_real_ctrl_keys() {
     });
     assert!(test.window.focus_is_in_address_bar());
     assert_eq!(test.window.current_uri(), Some(fixture.uri()));
+}
+
+#[gtk::test]
+fn the_address_keeps_its_selection_when_x11_temporarily_takes_focus() {
+    use crate::test_support::pointer::Pointer;
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+
+    let _pointer = Pointer::connect(); // Requires the private display.
+    let fixture = Fixture::standard();
+    let test = TestWindow::open(&fixture.uri());
+    let address = test.window.address_bar();
+    test.activate("location", None);
+    wait_until("the window and address to have focus", || {
+        test.window.is_active() && address.edits_whole_address()
+    });
+    let before = address.entry().selection_bounds();
+
+    let (x11, screen) = x11rb::connect(None).expect("private X11 display");
+    let previous = x11.get_input_focus().unwrap().reply().unwrap();
+    let root = x11.setup().roots[screen].root;
+    assert_ne!(previous.focus, root);
+    x11.set_input_focus(InputFocus::PARENT, root, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(x11.get_input_focus().unwrap().reply().unwrap().focus, root);
+    wait_for(std::time::Duration::from_millis(50));
+    let while_unfocused = address.mode();
+    x11.set_input_focus(previous.revert_to, previous.focus, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(
+        x11.get_input_focus().unwrap().reply().unwrap().focus,
+        previous.focus
+    );
+    wait_for(std::time::Duration::from_millis(50));
+
+    assert_eq!(while_unfocused, AddressMode::Entry);
+    assert_eq!(address.mode(), AddressMode::Entry);
+    assert_eq!(address.entry().selection_bounds(), before);
+    assert!(test.window.focus_is_in_address_bar());
 }

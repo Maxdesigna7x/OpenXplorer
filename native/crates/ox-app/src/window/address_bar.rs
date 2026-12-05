@@ -14,8 +14,7 @@
 //! Each crumb activates `win.go-to`, names itself "Go to …" for screen
 //! readers, shows its full address as a tooltip and opens in a background
 //! tab on a middle-click; as in Dolphin, a Ctrl+click opens it in a tab
-//! and a Shift+click in a window. Left and Right move focus between the
-//! crumbs and stop at either end. The address can stay editable text
+//! and a Shift+click in a window. The address can stay editable text
 //! (NAV-029), and the `suggestions` module lists the typed history and
 //! completions under the entry.
 //!
@@ -188,8 +187,6 @@ impl AddressBar {
         WindowAction::AddressHistory.assign_to(&*imp.edit_button);
         self.add_strip_menus();
         self.edit_on_blank_click();
-        self.show_crumbs_when_focus_leaves();
-        self.move_between_crumbs_with_arrows();
         self.add_crumb_clipboard_shortcuts();
         self.add_location_menu();
         imp.entry.set_extra_menu(Some(&address_options_menu()));
@@ -255,21 +252,22 @@ impl AddressBar {
         self.add_controller(click);
     }
 
-    /// Leaving the entry, for another widget or another window, returns to
-    /// the breadcrumbs (`blur` → `finishAddress`).
-    fn show_crumbs_when_focus_leaves(&self) {
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(glib::clone!(
+    /// A real move to another control ends editing. The window's logical
+    /// focus still names the entry during a desktop keyboard grab.
+    pub(super) fn show_crumbs_when_focus_leaves(&self, window: &BrowserWindow) {
+        window.connect_focus_widget_notify(glib::clone!(
             #[weak(rename_to = bar)]
             self,
-            move |_| {
-                // Hiding the entry makes it lose focus again; do nothing then.
-                if bar.mode() == AddressMode::Entry && !bar.is_always_editable() {
+            move |window| {
+                let entry = &*bar.imp().entry;
+                let editing = GtkWindowExt::focus(window).is_some_and(|focus| {
+                    focus == *entry.upcast_ref::<gtk::Widget>() || focus.is_ancestor(entry)
+                });
+                if !editing && bar.mode() == AddressMode::Entry && !bar.is_always_editable() {
                     bar.imp().stack.set_visible_child_name(AddressMode::Crumbs.name());
                 }
             }
         ));
-        self.imp().entry.add_controller(focus);
     }
 
     /// Calls `on_submitted` with the typed address when Enter is pressed
