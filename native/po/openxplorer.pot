@@ -10415,6 +10415,10 @@ msgid "The preview is incomplete and runs beside the current OpenXplorer without
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "This PC keeps its drive tiles and capacity bars while the window is resized."
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "ZIP"
 msgstr ""
 

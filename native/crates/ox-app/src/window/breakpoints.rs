@@ -217,7 +217,8 @@ impl BrowserWindow {
         }
         self.settings_page().fit_to_width(band.settings_page_width());
         self.settings_page().set_compact_controls(compact);
-        self.render_landing();
+        // Home follows its viewport and This PC wraps its existing tiles.
+        // Rebuilding them here would restart the drive-capacity queries.
     }
 
     /// The width band the window is in now.

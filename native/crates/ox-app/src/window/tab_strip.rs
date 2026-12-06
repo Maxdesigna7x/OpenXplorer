@@ -103,6 +103,8 @@ mod imp {
         /// The strip, scrolling sideways when the tabs do not fit.
         #[template_child]
         pub(super) scroller: TemplateChild<gtk::ScrolledWindow>,
+        /// The latest cap waiting to be applied after allocation.
+        pub(super) pending_width_cap: Cell<Option<i32>>,
         /// Scrolls the active tab into view.
         #[template_child]
         pub(super) viewport: TemplateChild<gtk::Viewport>,
@@ -233,14 +235,26 @@ impl TabStrip {
     /// changing it during one would start it again.
     pub(super) fn cap_width(&self, window_width: i32) {
         let cap = window_width * MAX_STRIP_PERCENT / 100;
-        let scroller = self.imp().scroller.get();
-        if scroller.max_content_width() == cap {
+        let imp = self.imp();
+        if imp.pending_width_cap.get().is_none() && imp.scroller.max_content_width() == cap {
+            return;
+        }
+        if imp.pending_width_cap.replace(Some(cap)).is_some() {
             return;
         }
         glib::idle_add_local_once(glib::clone!(
-            #[weak]
-            scroller,
-            move || scroller.set_max_content_width(cap)
+            #[weak(rename_to = strip)]
+            self,
+            move || {
+                let imp = strip.imp();
+                if let Some(cap) = imp
+                    .pending_width_cap
+                    .take()
+                    .filter(|&cap| cap != imp.scroller.max_content_width())
+                {
+                    imp.scroller.set_max_content_width(cap);
+                }
+            }
         ));
     }
 
