@@ -19,6 +19,25 @@ pub(super) fn resize(test: &TestWindow, width: i32) {
 }
 
 #[gtk::test]
+fn resizing_this_pc_keeps_the_drive_tiles() {
+    let test = laid_out(crate::locations::Page::ThisPc.uri());
+    let body = test.window.folder_pane().landing().clone();
+    let drive = || {
+        crate::window::landing::tile_groups(&body)
+            .into_iter()
+            .flat_map(|(_, tiles)| tiles)
+            .find(|tile| tile.widget_name() == "file:///")
+            .expect("the Local Disk tile")
+    };
+    let original = drive();
+
+    for width in [1240, 1050, 900, 1240] {
+        resize(&test, width);
+        assert_eq!(drive(), original, "the drive tile at {width} pixels");
+    }
+}
+
+#[gtk::test]
 fn the_sidebar_hides_for_width_and_the_button_keeps_the_manual_choice() {
     let fixture = Fixture::standard();
     let test = laid_out(&fixture.uri());

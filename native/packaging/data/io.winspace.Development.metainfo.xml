@@ -57,6 +57,7 @@
     "Publishing on Flathub", lists the remaining steps.
   -->
   <releases>
+    <release version="2.0.21" date="2026-12-06" type="stable"><description><p>This PC keeps its drive tiles and capacity bars while the window is resized.</p></description></release>
     <release version="2.0.20" date="2026-12-05" type="stable"><description><p>Large folders appear in smaller batches, and address bar clipboard shortcuts keep text focus.</p></description></release>
     <release version="2.0.19" date="2026-11-26" type="stable"><description><p>OpenXplorer RANDY checks for updates from its own Debian and Flatpak release channels.</p></description></release>
     <release version="2.0.18" date="2026-11-16" type="stable"><description><p>Pictures, PDFs and other files in network folders show thumbnails by default, as in Windows. While a command bar menu is open, one click on another menu button opens that menu, and Shift+F10 or the Menu key opens the menu at the item the keyboard is on. No in the Rename question ends the rename and keeps the old name, Ctrl+A while renaming selects only the name, and Duplicate tab puts the copy next to the original with the same folder, view and history.</p></description></release>

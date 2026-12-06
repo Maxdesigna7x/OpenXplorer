@@ -1,3 +1,8 @@
+# 2.0.21 — 2026-12-06
+
+- **This PC** conserva las tarjetas y las barras de espacio de los discos al cambiar el ancho de la ventana.
+- La barra de pestañas aplica el último ancho pendiente cuando se acumulan varios cambios durante el arrastre.
+
 # 2.0.20 — 2026-12-05
 
 - Las carpetas grandes incorporan sus archivos en tandas para mantener la ventana receptiva.
