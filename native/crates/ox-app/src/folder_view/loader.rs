@@ -71,6 +71,15 @@ pub(crate) fn list_folder(
     on_batch: impl Fn(Vec<Entry>) + 'static,
     on_done: impl FnOnce(Result<(), EntryError>) + 'static,
 ) -> Listing {
+    list_folder_async(uri, async move |rows| on_batch(rows), on_done)
+}
+
+/// The listing waits for each batch to be applied before reading again.
+pub(crate) fn list_folder_async(
+    uri: &str,
+    mut on_batch: impl AsyncFnMut(Vec<Entry>) + 'static,
+    on_done: impl FnOnce(Result<(), EntryError>) + 'static,
+) -> Listing {
     let uri = uri.to_owned();
     Listing::spawn(async move {
         #[cfg(test)]
@@ -78,9 +87,10 @@ pub(crate) fn list_folder(
         #[cfg(test)]
         crate::test_support::held::wait_while_held(&crate::test_support::held::listing_key(&uri)).await;
         let result = if uri == RECENT_LOCATIONS_URI {
-            list_recent_locations(on_batch).await
+            on_batch(list_recent_locations().await).await;
+            Ok(())
         } else {
-            entry::enumerate_folder(&uri, on_batch).await
+            entry::enumerate_folder_with_backpressure(&uri, on_batch).await
         };
         on_done(result);
     })

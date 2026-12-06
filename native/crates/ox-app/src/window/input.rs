@@ -138,7 +138,8 @@ impl BrowserWindow {
         }
         // Only when asked for: later listings leave focus where it is.
         let awaits_focus = self.imp().file_list_awaits_focus.replace(false);
-        if !awaits_focus {
+        let editing_address = self.focus_is_in_address_bar() && self.focus_is_in_text_field();
+        if !awaits_focus || editing_address {
             return;
         }
         if matches!(
@@ -232,6 +233,7 @@ impl BrowserWindow {
 
     /// Opens what was typed into the address bar when Enter is pressed.
     pub(super) fn connect_address_entry(&self) {
+        self.address_bar().show_crumbs_when_focus_leaves(self);
         self.address_bar().connect_submitted(glib::clone!(
             #[weak(rename_to = window)]
             self,

@@ -126,6 +126,11 @@ impl BrowserWindow {
             }
         ));
         self.add_controller(motion);
+        self.connect_focus_widget_notify(glib::clone!(
+            #[strong]
+            held,
+            move |window| window.hold_ctrl(held.get().is_held())
+        ));
         self.connect_is_active_notify(move |window| {
             // Which Ctrl key is down is unknown on return; either counts.
             let is_down = window.is_active() && is_ctrl_down(window);
@@ -140,7 +145,7 @@ impl BrowserWindow {
     /// Notes whether Ctrl is `held` and shows or hides the hovered item's
     /// check box to match.
     pub(super) fn hold_ctrl(&self, held: bool) {
-        if held {
+        if held && !self.focus_is_in_address_bar() && !self.focus_is_in_text_field() {
             self.add_css_class("ctrl-held");
         } else {
             self.remove_css_class("ctrl-held");

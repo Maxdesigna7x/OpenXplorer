@@ -109,7 +109,14 @@ impl BrowserWindow {
         let Some(focus) = GtkWindowExt::focus(self) else {
             return true;
         };
-        !(focus.is_ancestor(self.address_bar()) || focus.is::<gtk::Paned>())
+        !(self.focus_is_in_address_bar() || focus.is::<gtk::Paned>())
+    }
+
+    /// Whether the address field or one of its breadcrumb controls has focus.
+    pub(in crate::window) fn focus_is_in_address_bar(&self) -> bool {
+        let bar = self.address_bar();
+        GtkWindowExt::focus(self)
+            .is_some_and(|focus| focus == *bar.upcast_ref::<gtk::Widget>() || focus.is_ancestor(bar))
     }
 
     /// True while keyboard focus is in a text field: the search box, the

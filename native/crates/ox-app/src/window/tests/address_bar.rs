@@ -159,7 +159,7 @@ fn a_long_path_collapses_its_first_crumbs_into_a_button_as_the_width_allows() {
     });
 }
 
-/// The « takes the keyboard as a crumb does: Shift+Tab and Left reach
+/// The « takes the keyboard as a crumb does: Shift+Tab reaches
 /// it from the first crumb shown, and Down opens its menu, so the
 /// collapsed crumbs stay a few keys away. Hidden, the chevron is no stop.
 ///
@@ -178,19 +178,9 @@ fn the_keyboard_reaches_the_collapsed_crumbs_through_the_overflow_button() {
     assert!(!chevron.can_focus(), "the hidden chevron is no stop");
     let hidden = address.hidden_crumbs();
     let first_shown = address.crumb_buttons()[hidden.len()].clone();
-    let strip = first_shown.parent().expect("crumbs sit in their strip");
-
     first_shown.grab_focus();
     test.window.emit_move_focus(gtk::DirectionType::TabBackward);
     assert!(overflow.has_focus(), "Shift+Tab reaches the «");
-
-    first_shown.grab_focus();
-    assert!(press_key(&strip, gdk::Key::Left));
-    assert!(overflow.has_focus(), "Left reaches the «");
-    assert!(press_key(&strip, gdk::Key::Left));
-    assert!(overflow.has_focus(), "and stops there");
-    press_key(&strip, gdk::Key::Right);
-    assert!(first_shown.has_focus());
 
     overflow.grab_focus();
     assert!(press_key(&overflow, gdk::Key::Down), "Down opens the « menu");
@@ -258,16 +248,16 @@ fn navigating_while_editing_returns_to_the_crumbs() {
 }
 
 #[gtk::test]
-fn left_and_right_move_focus_between_crumbs() {
+fn left_and_right_do_not_move_focus_between_crumbs() {
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri_of("Documents"));
     let crumbs = test.window.address_bar().crumb_buttons();
-    let [.., parent, current] = crumbs.as_slice() else {
+    let [.., parent, _] = crumbs.as_slice() else {
         panic!("a folder has several crumbs");
     };
     parent.grab_focus();
     test.window.emit_move_focus(gtk::DirectionType::Right);
-    assert_eq!(GtkWindowExt::focus(&test.window), Some(current.clone().upcast()));
+    assert_eq!(GtkWindowExt::focus(&test.window), Some(parent.clone().upcast()));
     test.window.emit_move_focus(gtk::DirectionType::Left);
     assert_eq!(GtkWindowExt::focus(&test.window), Some(parent.clone().upcast()));
 }

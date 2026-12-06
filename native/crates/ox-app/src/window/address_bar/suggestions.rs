@@ -133,6 +133,9 @@ impl AddressBar {
     /// Up, Down and Escape while the list shows; Alt+Down lists the
     /// history.
     fn suggestion_key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> glib::Propagation {
+        if matches!(key, gdk::Key::Control_L | gdk::Key::Control_R) {
+            return glib::Propagation::Stop;
+        }
         let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
         let down = matches!(key, gdk::Key::Down | gdk::Key::KP_Down);
         if alt && down {

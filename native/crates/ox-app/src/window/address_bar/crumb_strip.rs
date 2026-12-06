@@ -6,7 +6,7 @@
 //! the chevron's place, whose menu lists them; the current folder's crumb
 //! always shows in full. Each allocation decides again, so widening the
 //! window brings the crumbs back. The chevron or the « takes the keyboard
-//! as the crumbs do, so the hidden crumbs stay a Tab or a Left away.
+//! as the crumbs do, so the hidden crumbs are accessible with Tab.
 //!
 //! [`CrumbStrip`] never asks for more width than it gets: its minimum
 //! width is nothing, so a deep path never widens the window, and a last
@@ -95,6 +95,15 @@ mod imp {
                 child = widget.next_sibling();
             }
             (tallest.0, tallest.1, -1, -1)
+        }
+
+        fn focus(&self, direction: gtk::DirectionType) -> bool {
+            if matches!(direction, gtk::DirectionType::Left | gtk::DirectionType::Right)
+                && self.obj().focus_child().is_some()
+            {
+                return true;
+            }
+            self.parent_focus(direction)
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -225,20 +234,6 @@ impl CrumbStrip {
             items.push(widget);
         }
         items
-    }
-
-    /// The buttons the keyboard stops at, first to last: the chevron or
-    /// the «, whichever shows, then the crumbs that show.
-    pub(super) fn keyboard_stops(&self) -> Vec<gtk::Button> {
-        let mut stops = Vec::new();
-        let mut child = self.first_child();
-        while let Some(widget) = child {
-            child = widget.next_sibling();
-            if widget.is_child_visible() {
-                stops.extend(widget.downcast::<gtk::Button>().ok());
-            }
-        }
-        stops
     }
 
     /// The crumbs collapsed into the « button, first to last.

@@ -38,6 +38,7 @@ mod removed_folder;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -57,6 +58,9 @@ use super::listing_state::{ListingEnd, ListingState, ReloadTiming};
 use super::session::TabId;
 use super::BrowserWindow;
 use mount_retry::MountRetry;
+
+/// Bound how many rows GTK builds and sorts in one turn of the main loop.
+const ROWS_PER_TURN: usize = 512;
 
 /// Whether a change to the folder of a tab waits until the tab is shown:
 /// a background tab on a network share is not listed again, and so never
@@ -365,13 +369,24 @@ impl BrowserWindow {
                 ),
             );
         }
-        loader::list_folder(
+        let window = self.downgrade();
+        loader::list_folder_async(
             &start.uri,
-            glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                move |entries| window.receive_batch(&batch_run, entries)
-            ),
+            async move |entries| {
+                let mut remaining = entries.into_iter();
+                while remaining.len() > ROWS_PER_TURN && batch_run.mode == LoadMode::Navigate {
+                    let Some(window) = window.upgrade() else { return };
+                    if !window.append_listing_rows(&batch_run, remaining.by_ref().take(ROWS_PER_TURN)) {
+                        return;
+                    }
+                    drop(window);
+                    // Input and drawing sources get a turn before more model work.
+                    glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, Duration::ZERO).await;
+                }
+                if let Some(window) = window.upgrade() {
+                    window.receive_batch(&batch_run, remaining.collect());
+                }
+            },
             glib::clone!(
                 #[weak(rename_to = window)]
                 self,
@@ -381,18 +396,27 @@ impl BrowserWindow {
     }
 
     fn receive_batch(&self, run: &LoadRun, entries: Vec<Entry>) {
-        if !self.imp().session.borrow().accepts(run.tab, run.generation) {
-            return;
-        }
         if run.mode == LoadMode::Reload {
-            run.held_rows.borrow_mut().extend(entries);
+            if self.imp().session.borrow().accepts(run.tab, run.generation) {
+                run.held_rows.borrow_mut().extend(entries);
+            }
             return;
         }
-        let items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
-        if let Some(store) = self.tab_store(run.tab) {
-            store.splice(store.n_items(), 0, &items);
+        if self.append_listing_rows(run, entries) {
+            self.redraw_pane(run.tab);
         }
-        self.redraw_pane(run.tab);
+    }
+
+    fn append_listing_rows(&self, run: &LoadRun, entries: impl IntoIterator<Item = Entry>) -> bool {
+        if !self.imp().session.borrow().accepts(run.tab, run.generation) {
+            return false;
+        }
+        let Some(store) = self.tab_store(run.tab) else {
+            return false;
+        };
+        let items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
+        store.splice(store.n_items(), 0, &items);
+        true
     }
 
     fn finish_load(&self, run: &LoadRun, result: Result<(), EntryError>) {
