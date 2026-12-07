@@ -16,14 +16,14 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 
-use super::{entry_from_info, Entry, EntryError, ATTRIBUTES};
+use super::{entry_from_info, listing_attributes_for, Entry, EntryError};
 
 /// Rows in the first batch, shown before the rest of the folder is read.
-const FIRST_BATCH_SIZE: i32 = 64;
+const FIRST_BATCH_SIZE: i32 = 32;
 /// Rows requested per enumerator call after the first.
 const LATER_BATCH_SIZE: i32 = 512;
 /// How long later batches are merged before they are delivered.
-const MERGE_WINDOW: Duration = Duration::from_millis(250);
+const MERGE_WINDOW: Duration = Duration::from_millis(150);
 
 /// Lists the folder at `uri`, passing its rows to `on_batch` as they are
 /// read.
@@ -56,8 +56,9 @@ pub async fn enumerate_folder_with_backpressure(
     on_batch: impl AsyncFnMut(Vec<Entry>),
 ) -> Result<(), EntryError> {
     let folder = gio::File::for_uri(uri);
+    let attributes = listing_attributes_for(uri);
     let enumerator = folder
-        .enumerate_children_future(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT)
+        .enumerate_children_future(attributes, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT)
         .await?;
     let outcome = read_rows(&enumerator, BatchCoalescer::new(on_batch)).await;
     // Closing only releases the enumerator; it cannot change what was read.
