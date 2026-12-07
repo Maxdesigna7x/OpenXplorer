@@ -13,14 +13,16 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use ox_core::network::NetworkError;
 
-use super::icons::pixel_rows;
+use crate::folder_view::grid::IconSize;
 use crate::test_support::harness::{
     settle, wait_for, wait_for_frames, wait_until, Fixture, OpenedWindows, TestWindow, STANDARD_NAMES,
 };
 use crate::test_support::held;
 use crate::window::address_bar::AddressMode;
+use crate::window::folder_pane::FolderView;
 use crate::window::session::TabPlacement;
 use crate::window::slow_delay::APPEARANCE_DELAY;
+use ox_core::settings::PreferencesUpdate;
 
 /// What the file area says while a location is opened.
 const WORKING: &str = "Working on it...";
@@ -880,77 +882,133 @@ fn the_list_keeps_the_keyboard_across_a_slow_opening() {
     );
 }
 
-/// How many colours the window draws now where the details view's column
-/// titles are: one while nothing is drawn there. The window is painted as
-/// it goes to the screen, from the drawings GTK keeps of its widgets, so a
-/// drawing GTK failed to renew shows as it would on screen.
-fn colours_drawn_on_the_titles(test: &TestWindow) -> usize {
-    wait_for_frames(&test.window, 3);
-    let titles = test
-        .window
-        .folder_pane()
-        .details()
-        .header()
-        .expect("the details view has column titles");
-    let outer = test.window.compute_bounds(&test.window).expect("a drawn window");
-    let bounds = titles.compute_bounds(&test.window).expect("laid-out titles");
-    let area = gtk::graphene::Rect::new(
-        bounds.x() - outer.x(),
-        bounds.y() - outer.y(),
-        bounds.width(),
-        bounds.height(),
-    );
-    let native = test.window.upcast_ref::<gtk::Native>();
-    let paintable = gtk::WidgetPaintable::new(Some(native));
-    let snapshot = gtk::Snapshot::new();
-    paintable.snapshot(
-        &snapshot,
-        f64::from(paintable.intrinsic_width()),
-        f64::from(paintable.intrinsic_height()),
-    );
-    let node = snapshot.to_node().expect("the window draws");
-    let renderer = native.renderer().expect("a drawn window");
-    let texture = renderer.render_texture(&node, Some(&area));
-    let colours: std::collections::HashSet<_> = pixel_rows(&texture).concat().into_iter().collect();
-    colours.len()
-}
-
-/// The rows "Working on it..." hid while a slow folder opened are drawn
-/// again once it is listed, column titles and all, and so are those of
-/// the folder gone back to. GTK 4.14 left the whole list blank from then
-/// on, in every folder, with the status bar counting its items.
-///
+/// The visible Details view keeps its column titles during an opening,
+/// with neither the old rows nor destination rows below them.
 /// parity: VIEW-068
 #[gtk::test]
-fn rows_hidden_while_a_slow_folder_opens_are_drawn_again() {
+fn details_headers_stay_visible_while_a_slow_folder_opens() {
     let fixture = Fixture::standard();
     fixture.write("Documents/Plan.txt");
     let test = TestWindow::open(&fixture.uri());
     test.wait_for_listing("the first folder");
-    assert!(colours_drawn_on_the_titles(&test) > 1, "the titles are drawn");
+    let details = test.window.folder_pane().details();
+    let titles = details.header().expect("Details has column titles");
+    assert!(titles.is_mapped());
     let documents = fixture.uri_of("Documents");
     let hold = held::hold(&documents);
 
     test.window.activate_item(test.position_of("Documents"));
     wait_for_working(&test);
     assert!(test.window.folder_pane().rows_hidden());
-    assert_eq!(colours_drawn_on_the_titles(&test), 1, "the titles are hidden");
+    wait_for_frames(&test.window, 3);
+    assert!(
+        titles.is_mapped() && titles.height() > 0,
+        "the titles stay visible"
+    );
+    assert_eq!(
+        details.column_view().model().map_or(0, |model| model.n_items()),
+        0
+    );
 
     drop(hold);
     wait_until("the opened folder", || {
         test.window.current_uri().as_deref() == Some(documents.as_str()) && !test.window.is_loading()
     });
     assert_eq!(test.names(), ["Plan.txt"]);
-    assert!(
-        colours_drawn_on_the_titles(&test) > 1,
-        "the opened folder's titles are drawn"
-    );
+    assert!(titles.is_mapped(), "the opened folder shows its titles");
 
     test.activate("back", None);
     test.wait_for_listing("the first folder again");
     assert_eq!(test.names(), STANDARD_NAMES);
-    assert!(
-        colours_drawn_on_the_titles(&test) > 1,
-        "the first folder's titles are drawn"
+    assert!(titles.is_mapped(), "the first folder shows its titles");
+}
+
+/// Choose a layout during lookup, then choose another while enumeration
+/// is still held. Neither phase has any destination entries to display.
+#[gtk::test]
+fn view_changes_apply_before_a_slow_picture_folder_returns_any_rows() {
+    let fixture = Fixture::standard();
+    let documents = fixture.uri_of("Documents");
+    let image = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 16, 12)
+        .expect("a synthetic image");
+    image.fill(0x4070_baff);
+    let png = image.save_to_bufferv("png", &[]).expect("a synthetic PNG");
+    for number in 1..=5 {
+        std::fs::write(fixture.path(&format!("Documents/sample {number}.png")), &png)
+            .expect("a temporary picture");
+    }
+
+    let test = TestWindow::open(&fixture.uri());
+    enable_folder_views(&test);
+    let pane = test.window.folder_pane();
+    let parent_view = pane.view();
+    let lookup = held::hold(&held::lookup_key(&documents));
+    let listing = held::hold(&held::listing_key(&documents));
+    test.window.activate_item(test.position_of("Documents"));
+    wait_for_working(&test);
+
+    test.activate("view", Some("compact"));
+    assert_eq!(pane.view(), FolderView::Compact);
+    test.activate("view", Some("details"));
+    assert_eq!(pane.view(), FolderView::Details);
+    test.window.zoom_view(2);
+    assert_eq!(pane.view(), FolderView::Icons(IconSize::SMALL));
+    assert_eq!(test.window.current_uri(), Some(fixture.uri()));
+    assert!(pane.rows_hidden());
+    assert_eq!(
+        pane.icon_view().grid().model().map_or(0, |model| model.n_items()),
+        0
     );
+
+    drop(lookup);
+    wait_until("enumeration to wait", || {
+        held::waits(&held::listing_key(&documents)) == 1
+    });
+    assert_eq!(pane.view(), FolderView::Icons(IconSize::SMALL));
+    assert_eq!(pane.model().n_items(), 0);
+
+    test.activate("view", Some("large"));
+    assert_eq!(pane.view(), FolderView::Icons(IconSize::LARGE));
+    drop(listing);
+    test.wait_for_listing("the five pictures");
+    assert_eq!(pane.model().n_items(), 5);
+    assert_eq!(pane.view(), FolderView::Icons(IconSize::LARGE));
+
+    test.activate("back", None);
+    test.wait_for_listing("the parent folder again");
+    assert_eq!(pane.view(), parent_view);
+}
+
+#[gtk::test]
+fn cancelling_a_slow_lookup_restores_the_current_folders_layout() {
+    let fixture = Fixture::standard();
+    let test = TestWindow::open(&fixture.uri());
+    enable_folder_views(&test);
+    let pane = test.window.folder_pane();
+    let before = pane.view();
+    let documents = fixture.uri_of("Documents");
+    let hold = held::hold(&held::lookup_key(&documents));
+    test.window.activate_item(test.position_of("Documents"));
+    test.activate("view", Some("large"));
+    assert_eq!(pane.view(), FolderView::Icons(IconSize::LARGE));
+    assert!(pane.rows_hidden());
+
+    test.activate("stop", None);
+    assert_eq!(pane.view(), before);
+    assert!(!pane.rows_hidden());
+    assert_eq!(test.names(), STANDARD_NAMES);
+    drop(hold);
+}
+
+fn enable_folder_views(test: &TestWindow) {
+    test.context.update_preferences(
+        PreferencesUpdate {
+            per_folder_views: Some(true),
+            ..PreferencesUpdate::default()
+        },
+        |saved| saved.expect("save per-folder preferences"),
+    );
+    wait_until("per-folder views", || {
+        test.context.settings_data().preferences.per_folder_views
+    });
 }

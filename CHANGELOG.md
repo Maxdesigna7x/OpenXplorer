@@ -1,3 +1,7 @@
+# 2.0.22 — 2026-12-07
+
+- Keep folder views and icon zoom available while slow locations open. Files appear in the chosen layout as they are listed.
+
 # 2.0.21 — 2026-12-06
 
 - **This PC** conserva las tarjetas y las barras de espacio de los discos al cambiar el ancho de la ventana.

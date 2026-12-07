@@ -78,7 +78,7 @@ impl BrowserWindow {
         let pane = self.folder_pane();
         let view = pane.view();
         let zoomed = view.zoomed(steps);
-        if zoomed == view {
+        if zoomed == view || self.choose_opening_layout(zoomed) {
             return;
         }
         let animation = self
@@ -91,7 +91,7 @@ impl BrowserWindow {
         if let Some(animation) = animation {
             pane.animate_zoom(animation);
         }
-        self.remember_zoom_style();
+        self.remember_layout();
         if let Some(position) = kept {
             glib::idle_add_local_once(glib::clone!(
                 #[weak]
