@@ -180,7 +180,7 @@ fn draw_chevron(chevron: &gtk::Button, section: Section, expanded: bool) {
     draw_named_chevron(chevron, section.hiding().map_or("", |(_, name)| name), expanded);
 }
 
-fn draw_named_chevron(chevron: &gtk::Button, name: &str, expanded: bool) {
+pub(super) fn draw_named_chevron(chevron: &gtk::Button, name: &str, expanded: bool) {
     let (glyph, label) = if expanded {
         (
             Icon::ChevronDown16,

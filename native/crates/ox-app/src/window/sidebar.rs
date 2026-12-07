@@ -617,12 +617,12 @@ impl Sidebar {
 
     /// Dims the rows `hidden` marks and remembers them for the menus.
     fn mark_hidden(&self, hidden: Vec<HiddenRow>) {
-        for (index, state) in hidden.iter().enumerate() {
-            let row = i32::try_from(index)
-                .ok()
-                .and_then(|index| self.list().row_at_index(index));
-            if let (Some(row), true) = (row, *state != HiddenRow::Shown) {
-                row.add_css_class(HIDDEN_ROW_CLASS);
+        let mut child = self.list().first_child();
+        for state in &hidden {
+            let Some(widget) = child else { break };
+            child = widget.next_sibling();
+            if *state != HiddenRow::Shown {
+                widget.add_css_class(HIDDEN_ROW_CLASS);
             }
         }
         self.imp().hidden_rows.replace(hidden);

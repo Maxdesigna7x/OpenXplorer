@@ -137,8 +137,15 @@ impl TreeCache {
         if !uri.starts_with("file://") {
             return None;
         }
+        let guard = self.entries.read().ok()?;
+        if let Some(hit) = guard.get(uri) {
+            return Some(hit.clone());
+        }
         let key = canonical_uri(uri);
-        self.entries.read().ok()?.get(&key).cloned()
+        if key == uri {
+            return None;
+        }
+        guard.get(&key).cloned()
     }
 
     /// Stores `folder` in RAM immediately and schedules asynchronous SQLite persistence.
