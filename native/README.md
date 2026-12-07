@@ -74,6 +74,27 @@ Interface text goes through gettext. After changing a translatable string,
 run `python3 native/tools/i18n.py extract` to update `po/openxplorer.pot`;
 the check driver fails while the template is out of date.
 
+## Native search
+
+The Rust indexer maintains a local SQLite database of names, paths and file
+metadata. **This PC** searches mounted local disks. Searches inside a disk or
+folder stay within its filesystem. On large indexes, the first batch can
+appear while the complete page is sorted. When the index is missing coverage,
+a cancellable disk scan can add results.
+
+In **Settings → Search → Indexing rules**, configure automatic disk discovery,
+filename patterns, omitted folders, a minimum size for selected folders and
+folder exceptions. Use semicolons between absolute paths, for example
+`/mnt/example/cache; /mnt/example/staging`. The default filename rules omit
+`*.tmp`, `*.part` and `*.pyc`. A size limit applies only in the folders entered
+for that rule. **Apply index rules** saves the options and the indexer refreshes
+affected roots. **Search options → Include omitted files** bypasses these
+rules for a search without adding those files to the database.
+
+Index contents survive closing OpenXplorer. The indexer runs with the app and
+reconciles changes after the next start. Indexing observes disk free-space
+limits and access permissions.
+
 ## Checks
 
 Run the check driver from the repository root:

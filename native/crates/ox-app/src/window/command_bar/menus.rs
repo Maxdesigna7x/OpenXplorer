@@ -205,6 +205,20 @@ pub(in crate::window) fn search_options_menu() -> Vec<MenuEntry> {
         )
         .without_glyph()
         .into(),
+        MenuItem::toggle(
+            &gettext("Include omitted files"),
+            Icon::Search,
+            WindowAction::SearchOmitted,
+        )
+        .without_glyph()
+        .into(),
+        MenuItem::new(
+            &gettext("Search settings…"),
+            Icon::Search,
+            WindowAction::SearchSettings,
+        )
+        .without_glyph()
+        .into(),
     ]
 }
 

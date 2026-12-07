@@ -17,6 +17,11 @@ use crate::location::normalise;
 
 /// Items handed to the index at once.
 const BATCH_SIZE: usize = 256;
+const LOCAL_INDEX_ATTRIBUTES: &str = concat!(
+    "standard::name,standard::display-name,standard::type,standard::is-hidden,",
+    "standard::is-symlink,standard::is-virtual,standard::size,",
+    "standard::fast-content-type,time::modified",
+);
 
 /// Reads the items of one folder, in batches.
 pub trait FolderReader: Send + Sync {
@@ -54,10 +59,15 @@ impl FolderReader for GioFolderReader {
         cancellable: &gio::Cancellable,
         receive: &mut dyn FnMut(Vec<ListedItem>) -> Result<(), SearchError>,
     ) -> Result<(), SearchError> {
-        let file = gio::File::for_uri(&normalise(folder)?);
+        let folder = normalise(folder)?;
+        let file = gio::File::for_uri(&folder);
         let enumerator = file
             .enumerate_children(
-                ATTRIBUTES,
+                if folder.starts_with("file:///") {
+                    LOCAL_INDEX_ATTRIBUTES
+                } else {
+                    ATTRIBUTES
+                },
                 gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
                 Some(cancellable),
             )

@@ -7,7 +7,7 @@
 //! (SRCH-001 to SRCH-003, SRCH-007, SRCH-012 to SRCH-015, SRCH-018,
 //! NAV-013). Each keystroke stops the running search, clears the
 //! selection, scrolls to the top and filters the listing at once; after
-//! the 120 ms pause the search runs. A folder the cache covers, or a
+//! the 70 ms pause the search runs. A folder the cache covers, or a
 //! search of every cached folder, shows the cache's results in place of
 //! the listing, with Folder path in place of Date modified. A folder no
 //! indexed folder is related to is walked live with its subfolders
@@ -16,6 +16,7 @@
 //! search itself is in [`crate::search`].
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -23,7 +24,7 @@ use gtk::{gio, glib};
 
 use ox_core::entry::Entry;
 use ox_core::location::{same_location, PC_URI, TRASH_URI};
-use ox_core::search::{HiddenItems, SearchFacets, SearchIn, SearchQuery, SearchResults};
+use ox_core::search::{HiddenItems, IndexRules, SearchFacets, SearchIn, SearchQuery, SearchResults};
 
 use crate::folder_view::cells::RowTooltip;
 use crate::folder_view::details::DetailsListing;
@@ -31,8 +32,8 @@ use crate::folder_view::item::FileItem;
 use crate::folder_view::reconcile;
 use crate::locations::Page;
 use crate::search::{
-    merge_results, related_roots, CacheError, Listing, LocalProgress, LocalSearch, Rerun, SearchCache,
-    SearchCount, SearchInfoStrip, SearchRun, SearchScope, SearchSource, ShownOptions, RESULT_LIMIT,
+    merge_results, related_roots, CacheError, Listing, LocalProgress, LocalSearch, Rerun, SearchCount,
+    SearchInfoStrip, SearchRun, SearchScope, SearchSource, ShownOptions, RESULT_LIMIT,
 };
 use crate::settings_page::{SettingsView, Subpage};
 
@@ -53,6 +54,7 @@ pub(super) struct KeptSearch {
     scope: SearchScope,
     /// The search options that narrowed what was shown.
     facets: SearchFacets,
+    include_omitted: bool,
 }
 
 impl BrowserWindow {
@@ -218,7 +220,7 @@ impl BrowserWindow {
         self.show_search_state();
         match run {
             Some(run) if run.source.uses_cache() => self.ask_search_cache(run),
-            Some(run) => self.search_uncached_folder(run),
+            Some(run) => self.walk_folder(run),
             None => {}
         }
     }
@@ -287,6 +289,7 @@ impl BrowserWindow {
             query: search.query().to_owned(),
             scope: search.scope(),
             facets: search.facets(),
+            include_omitted: search.includes_omitted(),
         })
     }
 
@@ -297,6 +300,7 @@ impl BrowserWindow {
             return;
         };
         let mut search = self.imp().search.borrow_mut();
+        search.set_include_omitted(kept.include_omitted);
         search.set_scope(kept.scope);
         search.set_facets(kept.facets);
         drop(search);
@@ -338,35 +342,10 @@ impl BrowserWindow {
             facets: run.facets.matcher_with(&run.typed, &now),
             mounted,
             network,
+            rules: self.search_index_rules(),
+            include_omitted: run.include_omitted,
             cancellable: run.cancellable.clone(),
         }
-    }
-
-    /// Uses the external index for a recursive names search when it
-    /// covers the selected folder. The live walk fills scopes it doesn't cover.
-    fn search_uncached_folder(&self, run: SearchRun) {
-        let path = if run.search_in == SearchIn::Names && run.subfolders && !run.text.is_empty() {
-            gio::File::for_uri(&run.folder).path()
-        } else {
-            None
-        };
-        let Some(path) = path else {
-            self.walk_folder(run);
-            return;
-        };
-        let search = self.local_search(&run);
-        let window = self.downgrade();
-        glib::spawn_future_local(async move {
-            let outcome = SearchCache::search_fsearch_folder(search, path).await;
-            let Some(window) = window.upgrade().filter(|window| window.is_current_search(&run)) else {
-                return;
-            };
-            match outcome {
-                Ok(Some(found)) => window.finish_search(&run, Ok((found, Vec::new()))),
-                Ok(None) => window.walk_folder(run),
-                Err(error) => window.finish_search(&run, Err(error)),
-            }
-        });
     }
 
     /// Searches the cache for the run off the main thread and shows what it
@@ -392,13 +371,16 @@ impl BrowserWindow {
                         continue;
                     }
                     let first = rows.n_items() == 0;
-                    let items = match update {
+                    match update {
                         LocalProgress::Indexed(indexed) => {
-                            merge_results(None, &progress_run.text, indexed).items
+                            let items = merge_results(None, &progress_run.text, indexed).items;
+                            rows.splice(0, rows.n_items(), &items);
                         }
-                        LocalProgress::Walked(entries) => entries.into_iter().map(FileItem::new).collect(),
-                    };
-                    rows.extend_from_slice(&items);
+                        LocalProgress::Walked(entries) => {
+                            let items: Vec<_> = entries.into_iter().map(FileItem::new).collect();
+                            rows.extend_from_slice(&items);
+                        }
+                    }
                     if first {
                         window
                             .imp()
@@ -421,6 +403,7 @@ impl BrowserWindow {
             });
             return;
         }
+        let rules = self.search_index_rules();
         let query = SearchQuery {
             text: run.text.clone(),
             scope: (run.scope == SearchScope::ThisFolder).then(|| run.folder.clone()),
@@ -429,7 +412,7 @@ impl BrowserWindow {
         };
         glib::spawn_future_local(async move {
             let outcome = cache
-                .search(query, run.cancellable.clone())
+                .search(query, rules, run.cancellable.clone())
                 .await
                 .map(|found| (found, Vec::new()));
             if let Some(window) = window.upgrade() {
@@ -460,6 +443,12 @@ impl BrowserWindow {
         let network = self.imp().locations.borrow().network_mounts.clone();
         mounted.retain(|mount| !network.iter().any(|share| mount.starts_with(share)));
         (mounted, network)
+    }
+
+    pub(super) fn search_index_rules(&self) -> Arc<IndexRules> {
+        Arc::new(IndexRules::new(
+            &self.context().settings_data().preferences.search_options,
+        ))
     }
 
     /// Whether "Show hidden files" is on.
@@ -516,10 +505,12 @@ impl BrowserWindow {
         let listing = store
             .as_ref()
             .filter(|_| run.source != SearchSource::LocalDisks && run.scope == SearchScope::ThisFolder);
+        let rules = self.search_index_rules();
         let listing = listing.map(|items| Listing {
             items,
             folder: &run.folder,
             shows_hidden,
+            rules: (!run.include_omitted).then_some(rules.as_ref()),
         });
         let mut merged = merge_results(listing, &run.text, found);
         merged.items.extend(walked.into_iter().map(FileItem::new));

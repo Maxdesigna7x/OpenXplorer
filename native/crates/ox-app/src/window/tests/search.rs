@@ -132,113 +132,57 @@ fn this_pc_searches_across_local_roots_and_pages_through_every_match() {
     assert!(!imp.local_search_paging.is_visible());
 }
 
-/// A small FSearch file in the isolated user's data directory.
-fn external_search_fixture(roots: &[&std::path::Path], files: &[(&str, u32)]) -> tempfile::TempPath {
-    use std::io::Write;
-
-    const MAGIC: &[u8] = b"FSDB\x06\0\x01";
-    let mut includes = Vec::new();
-    let mut folders = Vec::new();
-    for (index, path) in roots.iter().enumerate() {
-        let name = path.as_os_str().as_encoded_bytes();
-        includes.extend(0_u32.to_le_bytes());
-        includes.extend(u32::try_from(name.len()).unwrap().to_le_bytes());
-        includes.extend(name);
-        includes.extend([1, 1, 0, 0]);
-        includes.extend(1_730_000_000_i64.to_le_bytes());
-        includes.extend([0; 25]);
-        folders.extend(0_u16.to_le_bytes());
-        folders.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
-        folders.extend(name);
-        folders.extend(u32::try_from(index).unwrap().to_le_bytes());
-    }
-    let mut names = Vec::new();
-    for (name, parent) in files {
-        names.extend(0_u16.to_le_bytes());
-        names.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
-        names.extend(name.as_bytes());
-        names.extend(parent.to_le_bytes());
-    }
-
-    let location = gtk::glib::user_data_dir().join("fsearch");
-    fs::create_dir_all(&location).unwrap();
-    let mut snapshot = tempfile::NamedTempFile::new_in(&location).unwrap();
-    snapshot.write_all(MAGIC).unwrap();
-    snapshot.write_all(&[0; 16]).unwrap();
-    snapshot
-        .write_all(&u32::try_from(roots.len()).unwrap().to_le_bytes())
-        .unwrap();
-    snapshot.write_all(&includes).unwrap();
-    snapshot.write_all(&[0; 5]).unwrap();
-    snapshot
-        .write_all(&u32::try_from(roots.len()).unwrap().to_le_bytes())
-        .unwrap();
-    snapshot
-        .write_all(&u32::try_from(files.len()).unwrap().to_le_bytes())
-        .unwrap();
-    snapshot.write_all(&(folders.len() as u64).to_le_bytes()).unwrap();
-    snapshot.write_all(&(names.len() as u64).to_le_bytes()).unwrap();
-    snapshot.write_all(&[0; 16]).unwrap();
-    snapshot.write_all(&folders).unwrap();
-    snapshot.write_all(&names).unwrap();
-    let destination = location.join("fsearch.db");
-    snapshot.persist_noclobber(&destination).unwrap();
-    tempfile::TempPath::try_from_path(destination).unwrap()
-}
-
 #[gtk::test]
-fn this_pc_combines_the_external_native_and_live_sources_without_duplicates() {
+fn native_search_uses_configured_rules_and_can_bypass_them_for_one_search() {
     let disks = tempfile::Builder::new()
-        .prefix("search-volumes-")
+        .prefix("search-rules-")
         .tempdir()
         .unwrap();
-    let external_root = disks.path().join("external");
-    let indexed_root = disks.path().join("indexed");
+    let indexed = disks.path().join("indexed");
     let live = disks.path().join("live");
-    for root in [&external_root, &indexed_root, &live] {
-        fs::create_dir(root).unwrap();
-    }
-    fs::write(indexed_root.join("joined-shared.pdf"), b"fixture").unwrap();
-    fs::write(indexed_root.join("joined-native.pdf"), b"fixture").unwrap();
-    fs::write(live.join("joined-live.pdf"), b"fixture").unwrap();
-    let external_uri = ox_core::location::file_uri(&external_root);
-    let indexed_uri = ox_core::location::file_uri(&indexed_root);
-    let _snapshot = external_search_fixture(
-        &[&external_root, &indexed_root],
-        &[("joined-external.pdf", 0), ("joined-shared.pdf", 1)],
-    );
-    let test = TestWindow::open(ox_core::location::PC_URI);
+    fs::create_dir_all(indexed.join("small")).unwrap();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(indexed.join("name-visible.txt"), b"small but important").unwrap();
+    fs::write(indexed.join("name-excluded.tmp"), b"temporary").unwrap();
+    fs::write(indexed.join("small/name-small.odd"), b"tiny").unwrap();
+    fs::write(live.join("name-live.txt"), b"outside the index").unwrap();
+    fs::write(live.join("name-live.tmp"), b"temporary").unwrap();
+    let test = TestWindow::open_prepared(ox_core::location::PC_URI, |context| {
+        context.update_preferences(
+            ox_core::settings::PreferencesUpdate {
+                search_options: Some(ox_core::settings::SearchOptions {
+                    small_file_folders: indexed.join("small").to_str().unwrap().into(),
+                    ..ox_core::settings::SearchOptions::default()
+                }),
+                ..ox_core::settings::PreferencesUpdate::default()
+            },
+            |_| {},
+        );
+    });
     test.window
         .imp()
         .search_mounts
-        .replace(vec![external_root, indexed_root, live]);
+        .replace(vec![indexed.clone(), live]);
     test.start_search_cache();
-    test.index_folder(&indexed_uri);
-
+    test.index_folder(&ox_core::location::file_uri(&indexed));
     let entry = test.window.search_box().entry();
-    entry.set_text("joined");
+    entry.set_text("name");
     entry.emit_activate();
-    let expected = [
-        "joined-external.pdf",
-        "joined-live.pdf",
-        "joined-native.pdf",
-        "joined-shared.pdf",
-    ];
-    wait_until("the combined results from all three sources", || {
-        let imp = test.window.imp();
-        let search = imp.search.borrow();
-        if let Some(report) = search.report() {
-            if !test.window.is_search_running() && test.names() != expected {
-                panic!("unexpected results {:?} for {report:?}", test.names());
-            }
-        }
-        test.names() == expected && !test.window.is_search_running()
+    wait_until("the indexed and live results allowed by the rules", || {
+        test.names() == ["name-live.txt", "name-visible.txt"] && !test.window.is_search_running()
     });
 
-    let scoped = test.open_beside(&external_uri);
-    scoped.window.search_box().entry().set_text("joined");
-    wait_until("only the external result in the selected folder", || {
-        scoped.names() == ["joined-external.pdf"] && !scoped.window.is_search_running()
+    test.activate("search-omitted", None);
+    wait_until("the disk search includes omitted names", || {
+        test.names()
+            == [
+                "name-excluded.tmp",
+                "name-live.tmp",
+                "name-live.txt",
+                "name-small.odd",
+                "name-visible.txt",
+            ]
+            && !test.window.is_search_running()
     });
 }
 

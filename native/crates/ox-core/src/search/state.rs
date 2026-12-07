@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use gio::prelude::*;
@@ -60,6 +60,8 @@ pub(super) struct ServiceState {
     pub(super) ownership: Ownership,
     pub(super) watch: Option<LocalWatch>,
     pub(super) settings: IndexSettings,
+    pub(super) mounted_disks: Option<HashSet<String>>,
+    pub(super) discover_disks: bool,
     /// The Auto-index setting at the previous tick, to notice a change.
     pub(super) auto_index_before: AutoIndex,
     /// Running or queued full scans, by root.
@@ -89,6 +91,8 @@ impl ServiceState {
             ownership,
             watch: None,
             settings: IndexSettings::default(),
+            mounted_disks: None,
+            discover_disks: false,
             auto_index_before: AutoIndex::On,
             scans: HashMap::new(),
             updates: HashMap::new(),
@@ -234,7 +238,8 @@ impl Shared {
     /// As [`IndexScope::current`]: a scan or update fails rather than
     /// index beyond the root's filesystem.
     pub(super) fn scope_of(&self, root: &str) -> Result<IndexScope, SearchError> {
-        IndexScope::current(root, self.index.directory())
+        let rules = Arc::clone(&self.state().settings.rules);
+        Ok(IndexScope::current(root, self.index.directory())?.with_rules(rules))
     }
 
     /// Watches `folder` of a local root (`monitor` in Python) and records

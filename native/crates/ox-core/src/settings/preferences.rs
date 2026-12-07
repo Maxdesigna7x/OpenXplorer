@@ -255,6 +255,9 @@ pub struct Preferences {
     pub show_hidden: bool,
     /// Background search indexing enabled.
     pub auto_index: bool,
+    /// Native search settings and index exclusion rules.
+    #[serde(skip_serializing_if = "super::SearchOptions::is_default")]
+    pub search_options: super::SearchOptions,
     /// Classic (Windows 10) or compact (Windows 11) context menus.
     pub context_menu: ContextMenu,
     /// Where the compact menu's strip sits; stored only when it is not
@@ -623,6 +626,7 @@ impl Default for Preferences {
             show_details_pane: false,
             show_hidden: false,
             auto_index: true,
+            search_options: super::SearchOptions::default(),
             context_menu: ContextMenu::default(),
             strip_position: StripPosition::Pointer,
             shift_f10_classic: false,
@@ -828,13 +832,21 @@ impl Preferences {
         }
     }
 
+    fn apply_index_preferences(&mut self, update: &PreferencesUpdate) {
+        replace_if_some(&mut self.auto_index, update.auto_index);
+        if let Some(options) = &update.search_options {
+            self.search_options = options.clone().bounded();
+        }
+        let interval = update
+            .network_interval
+            .filter(|interval| NETWORK_INTERVALS.contains(interval));
+        replace_if_some(&mut self.network_interval, interval);
+    }
+
     /// Applies every valid value in `update` and silently ignores the rest,
     /// exactly like `update_preferences` in the Python app. A present
     /// `column_widths` replaces all saved column widths.
     pub fn apply(&mut self, update: &PreferencesUpdate) {
-        let network_interval = update
-            .network_interval
-            .filter(|interval| NETWORK_INTERVALS.contains(interval));
         let sidebar_width = update
             .sidebar_width
             .and_then(|width| bounded_width(width, SIDEBAR_WIDTHS));
@@ -852,12 +864,11 @@ impl Preferences {
         replace_if_some(&mut self.view, update.view);
         replace_if_some(&mut self.show_details_pane, update.show_details_pane);
         replace_if_some(&mut self.show_hidden, update.show_hidden);
-        replace_if_some(&mut self.auto_index, update.auto_index);
+        self.apply_index_preferences(update);
         replace_if_some(&mut self.context_menu, update.context_menu);
         if let Some(menu) = update.context_menu {
             self.classic_menu_chosen = menu == ContextMenu::Win10;
         }
-        replace_if_some(&mut self.network_interval, network_interval);
         replace_if_some(&mut self.show_full_path, update.show_full_path);
         replace_if_some(&mut self.editable_location, update.editable_location);
         replace_if_some(
@@ -1028,6 +1039,8 @@ pub struct PreferencesUpdate {
     pub show_hidden: Option<bool>,
     /// Enable or disable background indexing.
     pub auto_index: Option<bool>,
+    /// Replace the native index rules and disk discovery preference.
+    pub search_options: Option<super::SearchOptions>,
     /// New text size in percent.
     pub text_size: Option<u32>,
     /// Enable or disable the folder view's zoom animation.
@@ -1216,6 +1229,9 @@ impl PreferencesUpdate {
             show_details_pane: flag("details"),
             show_hidden: flag("showHidden"),
             auto_index: flag("autoIndex"),
+            search_options: values
+                .get("searchOptions")
+                .and_then(super::SearchOptions::from_value),
             text_size: values.get("textSize").and_then(read_text_size),
             animate_view_zoom: flag("animateViewZoom"),
             animate_window_resize: flag("animateWindowResize"),

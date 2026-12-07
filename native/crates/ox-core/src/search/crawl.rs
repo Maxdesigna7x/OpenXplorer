@@ -123,6 +123,12 @@ impl EntryLimit {
     /// [`ServiceLimits::frequent_entries`]: super::limits::ServiceLimits::frequent_entries
     fn of(shared: &Shared, root: &IndexRoot) -> Result<Self, SearchError> {
         let limits = &shared.limits;
+        if root.origin == RootOrigin::Disk {
+            return Ok(Self {
+                entries: 12_000_000,
+                is_frequent: false,
+            });
+        }
         if root.origin != RootOrigin::Frequent {
             return Ok(Self {
                 entries: limits.entries_per_root,
@@ -245,6 +251,17 @@ impl Crawl<'_> {
                 SearchError::FrequentFolderTooLarge | SearchError::IndexSpaceLow
             ) {
                 return Err(error);
+            }
+            // A system disk contains private directories. Finishing the
+            // accessible part is enough to avoid walking it again per query.
+            if self.job.root.origin == RootOrigin::Disk
+                && folder.uri != root
+                && matches!(
+                    error,
+                    SearchError::Read(crate::entry::EntryError::PermissionDenied(_))
+                )
+            {
+                continue;
             }
             self.errors.push(error.to_string());
             if folder.uri == root || self.stored >= self.limit.entries {

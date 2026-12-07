@@ -292,9 +292,9 @@ impl SearchIndex {
         let connection = self.connect()?;
         let origin = connection
             .query_row(
-                "SELECT pin_added, frequent_added FROM roots WHERE uri=?1",
+                "SELECT pin_added, frequent_added, auto_disk_added FROM roots WHERE uri=?1",
                 [uri],
-                |row| Ok(RootOrigin::from_stored(row.get(0)?, row.get(1)?)),
+                |row| Ok(RootOrigin::from_stored(row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         Ok(origin)

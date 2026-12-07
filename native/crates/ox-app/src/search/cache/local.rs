@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Searches local disks using FSearch, the native index, and a cancellable
+//! Searches local disks using the native index and a cancellable
 //! walk of the parts neither index covers. The sources share one page.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use gtk::gio;
@@ -13,15 +13,13 @@ use gtk::prelude::*;
 use ox_core::entry::Entry;
 use ox_core::location::file_uri;
 use ox_core::search::{
-    walk_search_page, FacetMatcher, FsearchPage, FsearchScope, FsearchSnapshot, HiddenItems, LiveSearch,
-    LiveSearchPage, LocalSearchPage, NamePattern, RootStatus, SearchError, SearchIn, SearchIndex,
-    SearchQuery, SearchResults, MAX_QUERY_CHARS, MAX_RESULT_LIMIT,
+    walk_search_page, FacetMatcher, HiddenItems, IndexRules, LiveSearch, LiveSearchPage, LocalSearchPage,
+    NamePattern, RootStatus, SearchError, SearchIn, SearchIndex, SearchQuery, SearchResults, MAX_QUERY_CHARS,
+    MAX_RESULT_LIMIT,
 };
 
 use super::super::error::CacheError;
 use super::SearchCache;
-
-static FSEARCH: LazyLock<FsearchSnapshot> = LazyLock::new(FsearchSnapshot::default);
 
 pub(crate) struct LocalSearch {
     pub query: SearchQuery,
@@ -29,6 +27,8 @@ pub(crate) struct LocalSearch {
     pub facets: FacetMatcher,
     pub mounted: Vec<PathBuf>,
     pub network: Vec<PathBuf>,
+    pub rules: Arc<IndexRules>,
+    pub include_omitted: bool,
     pub cancellable: gio::Cancellable,
 }
 
@@ -87,58 +87,17 @@ impl SearchCache {
                 return Err(SearchError::QueryTooLong);
             }
             search.discover_mounted_paths();
-            let fsearch = search_fsearch(&search, None)?;
-            local_page(service.index(), &search, fsearch, |batch| {
+            local_page(service.index(), &search, |batch| {
                 let _ = progress.send_blocking(batch);
             })
         })
         .await
     }
-
-    /// A recursive names search of a local folder covered by `FSearch`.
-    pub(crate) async fn search_fsearch_folder(
-        mut search: LocalSearch,
-        folder: PathBuf,
-    ) -> Result<Option<SearchResults>, CacheError> {
-        gio::spawn_blocking(move || {
-            search.discover_mounted_paths();
-            search_fsearch(&search, Some(&folder)).map(|page| page.map(|page| page.results))
-        })
-        .await
-        .map_err(|_| CacheError::WorkerLost)?
-        .map_err(Into::into)
-    }
-}
-
-fn search_fsearch(search: &LocalSearch, folder: Option<&Path>) -> Result<Option<FsearchPage>, SearchError> {
-    // The native FSearch snapshot is typically in XDG_DATA_HOME. Also try
-    // the host's default when OpenXplorer is running under Flatpak.
-    let xdg = glib::user_data_dir().join("fsearch/fsearch.db");
-    let host = glib::home_dir().join(".local/share/fsearch/fsearch.db");
-    for file in std::iter::once(&xdg).chain((&host != &xdg).then_some(&host)) {
-        let scope = FsearchScope {
-            mounted: &search.mounted,
-            network: &search.network,
-            folder,
-        };
-        if let Some(page) = FSEARCH.search(
-            file,
-            &search.query,
-            search.offset,
-            search.facets,
-            scope,
-            &search.cancellable,
-        )? {
-            return Ok(Some(page));
-        }
-    }
-    Ok(None)
 }
 
 fn local_page(
     index: &SearchIndex,
     search: &LocalSearch,
-    fsearch: Option<FsearchPage>,
     mut progress: impl FnMut(LocalProgress),
 ) -> Result<LocalMatches, SearchError> {
     let started = Instant::now();
@@ -152,25 +111,18 @@ fn local_page(
     let mut covered_mounts = Vec::new();
     let mut covered_folders = HashSet::new();
     let mut all_indexed = HashSet::new();
-    if let Some(page) = fsearch {
-        indexed = page.results;
-        if indexed.is_truncated {
-            return Ok(LocalMatches {
-                indexed,
-                walked: Vec::new(),
-            });
-        }
-        covered_mounts = page.covered_mounts;
-        covered_folders.extend(page.covered_folders.iter().map(|path| file_uri(path)));
-        all_indexed = page.exhausted_uris.unwrap_or_default();
-    }
-    let mut offset = search.offset.saturating_sub(all_indexed.len());
+    let mut offset = search.offset;
     let mut native = LocalSearchPage {
         offset,
         facets: search.facets,
         ..LocalSearchPage::default()
     };
-    for root in index.roots()? {
+    let mut indexed_count = 0_u64;
+    for root in if search.include_omitted {
+        Vec::new()
+    } else {
+        index.roots()?
+    } {
         if search.cancellable.is_cancelled() {
             return Err(SearchError::Cancelled);
         }
@@ -181,16 +133,20 @@ fn local_page(
             continue;
         };
         if host.is_some_and(|host| !host.is_empty() && !host.eq_ignore_ascii_case("localhost"))
+            || (root.origin == ox_core::search::RootOrigin::Disk && !search.mounted.contains(&path))
             || !local_root_available(&path, search)
         {
             continue;
         }
-        if root.status == RootStatus::Ready
+        let complete = root.status == RootStatus::Ready
+            || (root.status == RootStatus::Indexing && root.updated.is_some());
+        if complete
             && (search.query.hidden_items == HiddenItems::Skip || root.hidden_items == HiddenItems::Include)
         {
             covered_mounts.push(path);
             covered_folders.insert(root.uri.clone());
         }
+        indexed_count = indexed_count.saturating_add(root.entry_count);
         native.roots.push(root.uri);
     }
     let walk_roots: Vec<_> = search
@@ -199,11 +155,31 @@ fn local_page(
         .filter(|mount| !covered_mounts.contains(mount))
         .collect();
     if !native.roots.is_empty() {
-        native.excluded_uris = Arc::new(all_indexed);
         let mut query = search.query.clone();
+        if search.offset == 0 && indexed_count >= 25_000 {
+            let preview = LocalSearchPage {
+                preview: true,
+                ..native.clone()
+            };
+            query.limit = limit.min(50);
+            let first = index.search_with_rules(
+                &query,
+                Some(&preview),
+                Arc::clone(&search.rules),
+                Some(&search.cancellable),
+            )?;
+            if !first.hits.is_empty() {
+                progress(LocalProgress::Indexed(first));
+            }
+        }
         let room = limit - indexed.hits.len();
         query.limit = room.max(1);
-        let page = index.search_local_disks(&query, &native, Some(&search.cancellable))?;
+        let page = index.search_with_rules(
+            &query,
+            Some(&native),
+            Arc::clone(&search.rules),
+            Some(&search.cancellable),
+        )?;
         indexed.is_truncated = page.is_truncated || page.hits.len() > room;
         indexed.hits.extend(page.hits.into_iter().take(room));
         if indexed.is_truncated || walk_roots.is_empty() {
@@ -221,14 +197,18 @@ fn local_page(
             let mut before = native.clone();
             before.offset = prefix.len();
             query.limit = (native.offset - prefix.len()).min(MAX_RESULT_LIMIT);
-            let page = index.search_local_disks(&query, &before, Some(&search.cancellable))?;
+            let page = index.search_with_rules(
+                &query,
+                Some(&before),
+                Arc::clone(&search.rules),
+                Some(&search.cancellable),
+            )?;
             prefix.extend(page.hits.into_iter().map(|hit| hit.uri));
             if !page.is_truncated {
                 break;
             }
         }
         offset -= prefix.len();
-        all_indexed = Arc::unwrap_or_clone(native.excluded_uris);
         all_indexed.extend(prefix);
         all_indexed.extend(indexed.hits.iter().map(|hit| hit.uri.clone()));
     }
@@ -273,6 +253,8 @@ fn walk_local_page(
         let page = LiveSearchPage {
             covered_folders: Some(covered_folders),
             indexed_hits: Some(all_indexed),
+            rules: (!search.include_omitted).then_some(search.rules.as_ref()),
+            include_generated: search.include_omitted,
             offset,
         };
         let result = walk_search_page(&live, &search.cancellable, page, &mut |entries| {

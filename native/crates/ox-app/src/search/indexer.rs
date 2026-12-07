@@ -187,7 +187,8 @@ fn run(
     let _ = slot.set(Ok(Arc::clone(&service)));
     index_existing_pins(&service, &start.pins);
     update_frequent_roots(&service, start.settings.auto_index);
-    tick_until_stopped(&service, start.settings, updates, observer);
+    let discover = !cfg!(test) && start.location == CacheLocation::UserCache;
+    tick_until_stopped(&service, start.settings.clone(), updates, observer, discover);
 }
 
 /// Opens the cache at `location` and starts its service.
@@ -233,6 +234,7 @@ fn tick_until_stopped(
     mut settings: IndexSettings,
     updates: &Receiver<IndexSettings>,
     observer: Option<&Sender<Observed>>,
+    read_disks: bool,
 ) {
     let mut last_error = String::new();
     let mut frequent_updated = Instant::now();
@@ -241,7 +243,17 @@ fn tick_until_stopped(
             update_frequent_roots(service, settings.auto_index);
             frequent_updated = Instant::now();
         }
-        match observed(observer, true, || service.tick(&settings)) {
+        match observed(observer, true, || {
+            if read_disks {
+                if let Ok((paths, _)) = ox_core::search::search_disk_paths() {
+                    service.sync_local_disks(
+                        &paths,
+                        settings.discover_disks && settings.auto_index == AutoIndex::On,
+                    )?;
+                }
+            }
+            service.tick(&settings)
+        }) {
             Ok(()) => last_error.clear(),
             Err(error) => {
                 let message = error.to_string();

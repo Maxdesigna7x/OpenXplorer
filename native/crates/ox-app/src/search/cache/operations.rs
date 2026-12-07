@@ -7,10 +7,12 @@
 //! GIO worker thread once the index service has started; one that changes
 //! the cache reads the status again, so every window shows its effect.
 
+use std::sync::Arc;
+
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
 use ox_core::search::{
-    Caching, FrequentIndexing, HiddenItems, IndexService, PinIndexing, SearchError, SearchQuery,
+    Caching, FrequentIndexing, HiddenItems, IndexRules, IndexService, PinIndexing, SearchError, SearchQuery,
     SearchResults,
 };
 use ox_core::settings::Bookmark;
@@ -31,10 +33,15 @@ impl SearchCache {
     pub(crate) async fn search(
         &self,
         query: SearchQuery,
+        rules: Arc<IndexRules>,
         cancellable: gio::Cancellable,
     ) -> Result<SearchResults, CacheError> {
-        self.run(move |service| service.index().search(&query, Some(&cancellable)))
-            .await
+        self.run(move |service| {
+            service
+                .index()
+                .search_with_rules(&query, None, rules, Some(&cancellable))
+        })
+        .await
     }
 
     /// Chooses whether `uri` is indexed, under `label` (`cacheSet`,

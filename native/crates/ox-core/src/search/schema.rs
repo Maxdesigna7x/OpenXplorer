@@ -106,13 +106,14 @@ const COUNT_EXISTING_ENTRIES: &str = "
 /// declarations (SRCH-034). `pin_added` marks roots added because their
 /// folder is pinned (SRCH-040), `frequent_added` roots added because their
 /// folder is opened often.
-const ADDED_ROOT_COLUMNS: [(&str, &str); 6] = [
+const ADDED_ROOT_COLUMNS: [(&str, &str); 7] = [
     ("update_mode", "TEXT NOT NULL DEFAULT 'Not watching'"),
     ("watch_count", "INTEGER NOT NULL DEFAULT 0"),
     ("watch_error", "TEXT NOT NULL DEFAULT ''"),
     ("last_event", "REAL NOT NULL DEFAULT 0"),
     ("pin_added", "INTEGER NOT NULL DEFAULT 0"),
     ("frequent_added", "INTEGER NOT NULL DEFAULT 0"),
+    ("auto_disk_added", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// The trigram full-text index over `entries.search_text`.

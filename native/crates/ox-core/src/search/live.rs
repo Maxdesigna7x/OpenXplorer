@@ -31,6 +31,7 @@ use super::mounts::read_mounts;
 use super::pattern::NamePattern;
 use super::policy::{IndexScope, RootStorage};
 use super::root::HiddenItems;
+use super::rules::IndexRules;
 use crate::entry::{entry_from_info, listing_attributes_for, Entry, EntryError};
 use crate::location::normalise;
 
@@ -114,6 +115,10 @@ pub struct LiveSearchPage<'a> {
     pub covered_folders: Option<&'a HashSet<String>>,
     /// Matches supplied by a preceding source, including those before the page.
     pub indexed_hits: Option<&'a HashSet<String>>,
+    /// Current custom exclusions. These are bypassed for an explicit omitted-files search.
+    pub rules: Option<&'a IndexRules>,
+    /// Also walk generated folders when explicitly requested.
+    pub include_generated: bool,
     /// New matches to skip before reporting the page.
     pub offset: usize,
 }
@@ -133,7 +138,9 @@ pub fn walk_search_page(
     let is_local = RootStorage::of(&folder, Some(&mounts)) == RootStorage::Local;
     let mut walk = Walk {
         search,
-        scope: IndexScope::for_walk(&folder, &mounts).cancelled_by(cancellable),
+        scope: IndexScope::for_walk(&folder, &mounts)
+            .cancelled_by(cancellable)
+            .include_generated(page.include_generated),
         page,
         is_local,
         cancellable,
@@ -256,10 +263,13 @@ impl Walk<'_> {
 
     /// Whether an actual directory lies inside the part of the disk being walked.
     fn enters(&self, uri: &str) -> bool {
-        !self
-            .page
-            .covered_folders
-            .is_some_and(|folders| folders.contains(uri))
+        self.page
+            .rules
+            .is_none_or(|rules| rules.allows(uri, "", true, None))
+            && !self
+                .page
+                .covered_folders
+                .is_some_and(|folders| folders.contains(uri))
             && self.scope.admits(uri)
     }
 
@@ -269,8 +279,12 @@ impl Walk<'_> {
         let search = self.search;
         if self
             .page
-            .indexed_hits
-            .is_some_and(|hits| hits.contains(&entry.uri))
+            .rules
+            .is_some_and(|rules| !rules.allows(&entry.uri, &entry.name, entry.is_dir, entry.size))
+            || self
+                .page
+                .indexed_hits
+                .is_some_and(|hits| hits.contains(&entry.uri))
             || !search.filter.matches(entry)
         {
             return false;

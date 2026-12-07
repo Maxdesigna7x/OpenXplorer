@@ -4,7 +4,6 @@
 //! Ports `search` in `v2.0.0:desktop/search_index.py` (SRCH-007 to SRCH-011 and
 //! SRCH-017).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +18,8 @@ use super::index::SearchIndex;
 use super::mounts::read_mounts;
 use super::pattern::{is_wildcard, wildcard_matches, word_in_name};
 use super::root::{HiddenItems, RootStatus, SearchEngine};
-use super::text::{display_path, fold, folder_prefix, local_path, whole_seconds};
+use super::rules::IndexRules;
+use super::text::{display_path, fold, folder_prefix, is_at_or_below, local_path, whole_seconds};
 use crate::entry::EntryKind;
 use crate::location::{file_uri, normalise};
 
@@ -78,8 +78,8 @@ pub struct LocalSearchPage {
     pub offset: usize,
     /// Metadata filters applied before paging.
     pub facets: FacetMatcher,
-    /// Matches already supplied by a higher-priority index, excluded before paging.
-    pub excluded_uris: Arc<HashSet<String>>,
+    /// Fetch an initial batch without sorting. A normal page replaces it.
+    pub preview: bool,
 }
 
 /// One cached item that matched.
@@ -147,7 +147,7 @@ impl SearchIndex {
         query: &SearchQuery,
         cancellable: Option<&gio::Cancellable>,
     ) -> Result<SearchResults, SearchError> {
-        self.search_page(query, None, cancellable)
+        self.search_page(query, None, None, cancellable)
     }
 
     /// Searches across available local index roots with pagination.
@@ -160,13 +160,29 @@ impl SearchIndex {
         page: &LocalSearchPage,
         cancellable: Option<&gio::Cancellable>,
     ) -> Result<SearchResults, SearchError> {
-        self.search_page(query, Some(page), cancellable)
+        self.search_page(query, Some(page), None, cancellable)
+    }
+
+    /// Searches the native index with the current exclusions, even while
+    /// a background rebuild is replacing rows written under old rules.
+    ///
+    /// # Errors
+    /// Invalid queries, cancellation, or database errors.
+    pub fn search_with_rules(
+        &self,
+        query: &SearchQuery,
+        page: Option<&LocalSearchPage>,
+        rules: Arc<IndexRules>,
+        cancellable: Option<&gio::Cancellable>,
+    ) -> Result<SearchResults, SearchError> {
+        self.search_page(query, page, Some(rules), cancellable)
     }
 
     fn search_page(
         &self,
         query: &SearchQuery,
         page: Option<&LocalSearchPage>,
+        rules: Option<Arc<IndexRules>>,
         cancellable: Option<&gio::Cancellable>,
     ) -> Result<SearchResults, SearchError> {
         if let Some(cancellable) = cancellable {
@@ -206,6 +222,7 @@ impl SearchIndex {
             self.engine(),
             limit,
             page,
+            rules.is_some(),
         );
         let mut connection = self.connect()?;
         add_name_pattern_function(&connection)?;
@@ -213,14 +230,8 @@ impl SearchIndex {
         if let Some(page) = page.filter(|page| page.facets != FacetMatcher::default()) {
             add_page_facets_function(&connection, page.facets)?;
         }
-        if let Some(page) = page.filter(|page| !page.excluded_uris.is_empty()) {
-            let excluded = Arc::clone(&page.excluded_uris);
-            connection.create_scalar_function(
-                "ox_page_is_new",
-                1,
-                FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-                move |context| Ok(!excluded.contains(context.get_raw(0).as_str()?)),
-            )?;
+        if let Some(rules) = rules {
+            add_user_rule_function(&connection, rules)?;
         }
         let mut hits = run_cancellable(&mut connection, &plan, cancellable)?;
         let is_truncated = hits.len() > limit;
@@ -271,14 +282,16 @@ impl QueryPlan {
         engine: SearchEngine,
         limit: usize,
         page: Option<&LocalSearchPage>,
+        applies_rules: bool,
     ) -> Self {
         let mut plan = Self {
             sql: String::new(),
             values: Vec::new(),
         };
         let mut conditions = vec!["r.enabled=1".to_owned()];
-        if engine == SearchEngine::Trigram {
-            conditions.extend(plan.trigram_condition(words));
+        let indexed_words = engine == SearchEngine::Trigram && plan.bind_trigrams(words);
+        if indexed_words {
+            conditions.push("names_fts MATCH ?".to_owned());
         }
         for word in words {
             // A wildcard word matches the whole folded name (SRCH-004), by
@@ -314,24 +327,49 @@ impl QueryPlan {
                 .join(",");
             conditions.push(format!("r.uri LIKE 'file:///%' AND e.root IN ({placeholders})"));
             plan.values.extend(page.roots.iter().cloned().map(Value::Text));
-            if !page.excluded_uris.is_empty() {
-                conditions.push("ox_page_is_new(e.uri)".to_owned());
-            }
             if page.facets != FacetMatcher::default() {
                 conditions.push("ox_page_facets(e.name, e.is_dir, e.size, e.modified)".to_owned());
             }
+        }
+        if applies_rules {
+            conditions.push("ox_index_rules(e.uri, e.name, e.is_dir, e.size)".to_owned());
         }
         // One row more than the limit tells whether results were cut off.
         plan.values.push(Value::Integer(sql_integer(limit + 1)));
         plan.values
             .push(Value::Integer(sql_integer(page.map_or(0, |page| page.offset))));
+        // Rows are unique within a root. Disjoint roots are also unique
+        // together, so avoid building a temporary grouping table for them.
+        let may_overlap = page.is_none_or(|page| {
+            page.roots.iter().enumerate().any(|(i, root)| {
+                page.roots[..i]
+                    .iter()
+                    .any(|other| is_at_or_below(root, other) || is_at_or_below(other, root))
+            })
+        });
+        let preview = page.is_some_and(|page| page.preview);
+        let (grouping, order) = if preview {
+            ("", "")
+        } else {
+            (
+                if may_overlap { "GROUP BY e.uri" } else { "" },
+                "ORDER BY e.is_dir DESC, e.name COLLATE NOCASE, e.uri",
+            )
+        };
+        // Drive trigram searches from matching FTS rows. Otherwise SQLite
+        // can pick the root index first and ask FTS to test each file in it.
+        let source = if indexed_words {
+            "names_fts CROSS JOIN entries e ON e.id=names_fts.rowid"
+        } else {
+            "entries e"
+        };
         plan.sql = format!(
             "SELECT e.uri, e.parent, e.name, e.is_dir, e.size, e.modified, e.type, e.kind, e.hidden, e.seen,
                     r.updated, r.status
-             FROM entries e JOIN roots r ON r.uri=e.root
+             FROM {source} JOIN roots r ON r.uri=e.root
              WHERE {}
-             GROUP BY e.uri
-             ORDER BY e.is_dir DESC, e.name COLLATE NOCASE, e.uri
+             {grouping}
+             {order}
              LIMIT ? OFFSET ?",
             conditions.join(" AND "),
         );
@@ -339,22 +377,22 @@ impl QueryPlan {
     }
 
     /// The trigram prefilter for the words long enough to have trigrams;
-    /// `None` when there are none.
+    /// Returns false when there are none.
     ///
     /// Safety rule "a filename is never query syntax" (SRCH-010): each word
     /// is quoted as an FTS5 string, doubling its quotes, and the whole
     /// expression is bound as a value.
-    fn trigram_condition(&mut self, words: &[String]) -> Option<String> {
+    fn bind_trigrams(&mut self, words: &[String]) -> bool {
         let quoted: Vec<String> = words
             .iter()
             .filter(|word| !is_wildcard(word) && word.chars().count() >= MIN_TRIGRAM_WORD_CHARS)
             .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
             .collect();
         if quoted.is_empty() {
-            return None;
+            return false;
         }
         self.values.push(Value::Text(quoted.join(" AND ")));
-        Some("e.id IN (SELECT rowid FROM names_fts WHERE names_fts MATCH ?)".to_owned())
+        true
     }
 
     /// Limits results to `scope` and everything below it.
@@ -417,6 +455,17 @@ fn add_page_facets_function(connection: &Connection, facets: FacetMatcher) -> ru
             whole_seconds(modified),
             None,
         ))
+    })
+}
+
+fn add_user_rule_function(connection: &Connection, rules: Arc<IndexRules>) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    connection.create_scalar_function("ox_index_rules", 4, flags, move |context| {
+        let uri = context.get_raw(0).as_str()?;
+        let name = context.get_raw(1).as_str()?;
+        let is_dir = context.get(2)?;
+        let size: Option<i64> = context.get(3)?;
+        Ok(rules.allows(uri, name, is_dir, size.and_then(|size| u64::try_from(size).ok())))
     })
 }
 
@@ -579,25 +628,62 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["05-report.jpg", "06-report.jpg"]
         );
-
-        // The FSearch match was already shown. It must be removed before
-        // the native offset is applied, even when several native roots hold it.
-        page.excluded_uris = Arc::new(HashSet::from(["file:///example/one/03-report.jpg".to_owned()]));
-        page.offset = 1;
-        let combined = share.index.search_local_disks(&query, &page, None).unwrap();
-        assert!(!combined.is_truncated);
-        assert_eq!(
-            combined
-                .hits
-                .iter()
-                .map(|hit| hit.name.as_str())
-                .collect::<Vec<_>>(),
-            ["05-report.jpg", "06-report.jpg"]
-        );
     }
 
     /// A search of every cached folder for `text`, returning at most
     /// `limit` hits.
+    #[test]
+    #[ignore = "timing sample with a synthetic persistent index"]
+    fn benchmark_native_queries_with_one_hundred_thousand_names() {
+        use crate::search::Caching;
+        use crate::settings::SearchOptions;
+
+        let cache = ScannedShare::new();
+        let root = "file:///example/disk";
+        cache
+            .index
+            .configure(root, Caching::Enabled, "", HiddenItems::Skip)
+            .unwrap();
+        let generation = cache.index.begin_scan(root).unwrap();
+        let started = Instant::now();
+        for start in (0..100_000).step_by(512) {
+            let batch: Vec<_> = (start..(start + 512).min(100_000))
+                .map(|number| listed_file(root, &format!("document-{number:05}.pdf")))
+                .collect();
+            cache.index.store_scanned(root, &generation, &batch).unwrap();
+        }
+        println!("100,000 synthetic names written in {:?}", started.elapsed());
+        let rules = Arc::new(IndexRules::new(&SearchOptions::default()));
+        let page = LocalSearchPage {
+            roots: vec![root.into()],
+            ..LocalSearchPage::default()
+        };
+        for (phase, preview) in [("first batch", true), ("sorted page", false)] {
+            let page = LocalSearchPage {
+                preview,
+                ..page.clone()
+            };
+            for (word, count) in [("doc", 50), ("document-99999", 1), ("missing", 0), ("do", 50)] {
+                let query = limited(word, 50);
+                let mut runs = Vec::new();
+                for _ in 0..5 {
+                    let start = Instant::now();
+                    let result = cache
+                        .index
+                        .search_with_rules(&query, Some(&page), Arc::clone(&rules), None)
+                        .unwrap();
+                    runs.push(start.elapsed());
+                    assert_eq!(result.hits.len(), count);
+                }
+                runs.sort_unstable();
+                println!(
+                    "native / {phase} / {word}: median {:?}, max {:?}",
+                    runs[2], runs[4]
+                );
+            }
+        }
+    }
+
     fn limited(text: &str, limit: usize) -> SearchQuery {
         SearchQuery {
             limit,
@@ -878,7 +964,15 @@ mod tests {
             .collect();
         share.store(&items);
         let words = vec!["pd".to_owned()];
-        let plan = QueryPlan::new(&words, None, HiddenItems::Skip, SearchEngine::Trigram, 2000, None);
+        let plan = QueryPlan::new(
+            &words,
+            None,
+            HiddenItems::Skip,
+            SearchEngine::Trigram,
+            2000,
+            None,
+            false,
+        );
         let mut connection = share.index.connect().unwrap();
         let cancellable = gio::Cancellable::new();
 
@@ -894,7 +988,15 @@ mod tests {
     fn short_words_skip_the_trigram_prefilter() {
         let words = vec!["ab".to_owned(), "a\"b\"c".to_owned()];
 
-        let plan = QueryPlan::new(&words, None, HiddenItems::Skip, SearchEngine::Trigram, 10, None);
+        let plan = QueryPlan::new(
+            &words,
+            None,
+            HiddenItems::Skip,
+            SearchEngine::Trigram,
+            10,
+            None,
+            false,
+        );
 
         assert_eq!(plan.values[0], Value::Text("\"a\"\"b\"\"c\"".to_owned()));
         assert_eq!(plan.sql.matches("MATCH ?").count(), 1);
@@ -912,6 +1014,7 @@ mod tests {
             SearchEngine::SubstringFallback,
             10,
             None,
+            false,
         );
 
         assert!(!plan.sql.contains("names_fts"));

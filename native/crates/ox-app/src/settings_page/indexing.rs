@@ -141,6 +141,7 @@ pub(super) fn build(page: &SettingsPage) -> SettingsSection {
     follow_cache_status(page, &card);
     indexing.append_group(&search_results_group(page));
     indexing.append_group(&instant_search_group(page));
+    indexing.append_group(&super::search_rules::build(page));
     indexing
 }
 
