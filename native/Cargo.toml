@@ -27,7 +27,7 @@ glib = { version = "0.22", features = ["v2_76"] }
 # Compiles the GResource bundles in build scripts; its version follows glib.
 glib-build-tools = "0.22"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 percent-encoding = "2.3"
 thiserror = "2"
 # Carries answers and progress from dialogs and GIO worker threads to the
