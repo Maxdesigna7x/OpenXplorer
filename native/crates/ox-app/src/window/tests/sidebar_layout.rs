@@ -14,18 +14,7 @@ use super::geometry::{bounds, laid_out, Bounds};
 use super::icons::{assert_same_colour, painted_colour};
 use crate::test_support::harness::{descendants, wait_for_frames, wait_until, Fixture, TestWindow};
 
-/// The sidebar row named `label`.
-fn row_named(test: &TestWindow, label: &str) -> gtk::ListBoxRow {
-    let labels = test.window.sidebar().labels();
-    let index = labels.iter().position(|shown| shown == label);
-    let index = index.unwrap_or_else(|| panic!("{label} is in the sidebar: {labels:?}"));
-    let index = i32::try_from(index).expect("a short sidebar");
-    test.window
-        .sidebar()
-        .list()
-        .row_at_index(index)
-        .expect("a row for every label")
-}
+use super::sidebar::row_named;
 
 /// How many sidebar rows are labelled `label`.
 fn rows_labelled(test: &TestWindow, label: &str) -> usize {
@@ -79,7 +68,10 @@ fn pinned_rows_line_up_with_home_on_the_32_pixel_pitch() {
         Bounds::new(7, 152, 196, 31),
         "Home is 14 pixels below the command bar"
     );
-    let pinned: Vec<Bounds> = descendants::<gtk::ListBoxRow>(test.window.sidebar().list())
+    let pinned: Vec<Bounds> = test
+        .window
+        .sidebar()
+        .realized_rows()
         .into_iter()
         .filter(|row| row.has_css_class("quick-access"))
         .map(|row| bounds(&test, &row))
@@ -130,7 +122,10 @@ fn the_selected_row_is_marked_by_its_fill_without_an_accent_bar() {
     let fixture = Fixture::standard();
     let test = with_two_pins(&fixture);
     let documents = row_named(&test, "Documents");
-    assert!(documents.is_selected(), "the open folder's row is selected");
+    assert!(
+        documents.state_flags().contains(gtk::StateFlags::SELECTED),
+        "the open folder's row is selected"
+    );
     let bar = descendants::<gtk::Box>(&documents)
         .into_iter()
         .find(|part| part.has_css_class("pill"))

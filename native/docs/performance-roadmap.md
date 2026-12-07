@@ -55,9 +55,9 @@ python3 native/tools/bench.py --filter extended --compare native/docs/benchmark-
 - **Root cause:** Rapid selection changes with Details Pane open immediately decode/rebuild image previews on every step; text scaling triggers immediate disk preference saves and full column/grid recalculation per step.
 - **Solution:** Coalesce/debounce heavy Details Pane image preview loads during rapid arrow navigation and reuse widgets where possible.
 
-### 7. Sidebar Tree 500-Dir Expand (`sidebar_tree_expand_500_inplace`: 193.50 ms, `collapse_500`: 39.62 ms)
-- **Root cause:** `Sidebar` uses `gtk::ListBox` (non-virtualized). Collapsing destroys all 500 `ListBoxRow` widgets and re-expanding recreates 500 rows × 5 child widgets (2,500 widgets) from scratch.
-- **Solution:** Short-term: hide/show already-built child rows (`set_visible(false/true)`) on collapse/expand when a branch's children haven't changed, avoiding 2,500 widget allocations on repeated toggles. Long-term: migrate `Sidebar` to virtualized `GtkListView`.
+### 7. Sidebar tree expansion
+
+The migration in [Tier 3](#9-virtualized-sidebar) removes the eager GTK row creation that dominated expansion of large folder branches.
 
 ---
 
@@ -72,13 +72,9 @@ python3 native/tools/bench.py --filter extended --compare native/docs/benchmark-
   4. **Memory hygiene:** On `remove_tab(id)`, detach the closed tab's `TabId` from its pooled pane and call `pane.model().set_store(None)` so closed tab stores are immediately freed (preserving +0.2 MiB RSS in `memory_tab_churn_20_x_1000`).
   5. **Global preference propagation:** Operations that update all panes (theme, text size, hidden files, compact density, column widths, cut/dragged URI dimming, item check boxes) iterate `self.all_folder_panes()` (pool + `split_pane`).
 
-### 9. Virtualized `Sidebar` (`GtkListBox` → `GtkListView` + `gio::ListStore`) (`sidebar_tree_expand_500_inplace`: 193.50 ms → target `<15 ms`)
-- **Root cause:** `Sidebar` uses `gtk::ListBox` (non-virtualized). Expanding a drive with 500 subfolders inserts 500 `ListBoxRow` widgets (2,500 child widgets) into the DOM, paying full GTK CSS resolution and layout for all 500 rows even though only ~25 fit in the viewport. Benchmarking confirmed that neither row caching nor suspending `header_func` bypasses `GtkListBox`'s O(N) layout cost.
-- **Architectural design:**
-  1. **Model object:** Introduce `SidebarRowItem` (a lightweight `glib::Object` wrapping `SidebarEntry`, `HiddenRow`, `section_starts_group: bool`, `expanded: Option<bool>`, `can_expand: bool`) stored in a `gio::ListStore` wrapped by `gtk::SingleSelection`.
-  2. **Virtualized view:** Replace `gtk::ListBox` with `gtk::ListView` + `gtk::SignalListItemFactory` that recycles ~30 row widgets regardless of tree size.
-  3. **Surgical branch updates:** `toggle_branch_in_place` becomes a single `store.splice(index + 1, removed, &added)` call — O(1) widget work for the visible viewport.
-  4. **Compatibility layer:** Preserve `Sidebar`'s public API (`set_rows`, `select`, `labels`, `set_branch`, `seed_branch_folders`, `prefetch_subfolders`, context menus, drag-and-drop, keyboard collapse/expand) so existing `sidebar` and `folder_tree` GTK tests continue to pass.
+### 9. Virtualized sidebar
+
+The sidebar uses a `GtkListView` with a recycling factory. Its `gio::ListStore` holds the visible places and folder entries, and a section model supplies dividers. Expanding, collapsing or refreshing a branch changes its descendants in one splice. The selection and drag highlight follow the model items as nearby rows are recycled.
 
 ---
 

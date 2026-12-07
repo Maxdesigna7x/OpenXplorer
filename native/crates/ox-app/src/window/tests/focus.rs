@@ -66,8 +66,8 @@ impl TestHome {
 }
 
 /// The sidebar row whose name is `label`.
-fn place_row(test: &TestWindow, label: &str) -> gtk::ListBoxRow {
-    let rows = descendants::<gtk::ListBoxRow>(test.window.sidebar().list());
+fn place_row(test: &TestWindow, label: &str) -> gtk::Widget {
+    let rows = test.window.sidebar().realized_rows();
     rows.into_iter()
         .find(|row| {
             descendants::<gtk::Label>(row)
@@ -136,7 +136,7 @@ fn clicking_a_place_puts_the_keyboard_in_the_folder() {
     let documents = place_row(&test, "Documents");
 
     documents.grab_focus();
-    documents.activate();
+    assert!(super::sidebar::activate_named(&test, "Documents"));
     test.wait_for_listing("the place");
     settle();
 

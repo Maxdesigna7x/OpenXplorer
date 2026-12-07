@@ -488,8 +488,7 @@ fn the_right_drag_menu_is_text_only_and_hides_tooltips_while_open() {
             .iter()
             .position(|shown| shown == label);
         index
-            .and_then(|index| i32::try_from(index).ok())
-            .and_then(|index| test.window.sidebar().list().row_at_index(index))
+            .and_then(|index| test.window.sidebar().row_widget_at(index))
             .expect("the sidebar shows the row")
     };
     let tooltip_before = sidebar_row("Documents").has_tooltip();
@@ -557,8 +556,7 @@ fn tooltips_are_off_while_items_are_dragged() {
     let row = test
         .window
         .sidebar()
-        .list()
-        .row_at_index(1)
+        .row_widget_at(1)
         .expect("the sidebar has rows");
     let before = row.has_tooltip();
 
@@ -586,8 +584,7 @@ fn every_window_turns_its_tooltips_off_while_items_are_dragged() {
     let row_of = |test: &TestWindow| {
         test.window
             .sidebar()
-            .list()
-            .row_at_index(1)
+            .row_widget_at(1)
             .expect("the sidebar has rows")
     };
     let (row, other_row) = (row_of(&test), row_of(&other));

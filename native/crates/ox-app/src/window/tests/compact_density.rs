@@ -35,25 +35,23 @@ fn details_row_height(test: &TestWindow) -> i32 {
 
 /// The height of the first row of the sidebar's lists.
 fn sidebar_row_height(test: &TestWindow) -> i32 {
-    let sidebar = descendants::<gtk::Widget>(&test.window)
+    let row = test
+        .window
+        .sidebar()
+        .realized_rows()
         .into_iter()
-        .find(|widget| widget.has_css_class("sidebar"))
-        .expect("the window has a sidebar");
-    let row = descendants::<gtk::ListBoxRow>(&sidebar)
-        .into_iter()
-        .find(|row| row.is_visible() && row.height() > 0)
+        .find(|row| row.is_mapped() && row.height() > 0)
         .expect("the sidebar has a row");
     row.height()
 }
 
 /// How far down the selected sidebar row its accent bar starts.
 fn selection_bar_offset(test: &TestWindow) -> i32 {
-    let row = test
-        .window
-        .sidebar()
-        .list()
-        .selected_row()
+    let sidebar = test.window.sidebar();
+    let index = sidebar
+        .selected_entry_index()
         .expect("the open folder's place is selected");
+    let row = sidebar.scroll_to_row_for_test(index);
     let bar = descendants::<gtk::Box>(&row)
         .into_iter()
         .find(|part| part.has_css_class("pill"))

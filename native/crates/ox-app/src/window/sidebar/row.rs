@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! One sidebar row as a widget: the `.side-entry` button of `renderSidebar`
-//! in `v2.0.0:desktop/ui/app.js`, styled by `.side-entry` in `style.css`.
+//! One sidebar row as a recycled widget for `GtkListView`: the `.side-entry`
+//! row of `renderSidebar` in `v2.0.0:desktop/ui/app.js`, styled by
+//! `resources/skin/sidebar.css`.
 //!
-//! A row is an expander chevron (This PC, Network), a 16-pixel icon, the
-//! name (with a capacity bar under a drive's, when Settings asks for one)
-//! and, on Quick access rows, the
-//! pin. The accent bar of the selected
-//! row (`.side-entry.selected:before`) is an overlay at the row's left
-//! edge, outside the padding, as the web page positions it.
+//! Each visible slot in the `GtkListView` allocates a single [`SidebarRow`]
+//! once and rebinds it on scroll or branch expand/collapse without creating
+//! per-entry GTK widgets.
 
+use gtk::glib;
 use gtk::prelude::*;
+use gtk::subclass::prelude::*;
 
 use crate::icons::{self, Art, ArtImage, Icon};
 use crate::window::landing;
 use crate::window::place_menus::{removal_action, PlaceMenu};
-use crate::window::widget_tree::descendants;
 use crate::window::window_action::WindowAction;
 
-use super::super::saved_search::saved_search_target;
-use super::entries::{EjectButton, RowLevel, RowTarget, Section, SidebarEntry};
+use super::entries::{EjectButton, RowLevel, RowTarget, Section};
+use super::model::SidebarRowItem;
+use super::{HiddenRow, Sidebar, HIDDEN_ROW_CLASS};
 
 /// Glyphs and art are 16 pixels, as Windows 11's navigation pane icons
 /// (owner decision 2026-11-06; the web's were 18 and 19).
@@ -38,34 +38,20 @@ const PIN_SIZE: i32 = 11;
 const EJECT_SIZE: i32 = 14;
 
 /// The class of the dashed drop tail of an empty Quick access.
-const PIN_DROP_TAIL_CLASS: &str = "quick-drop-tail";
+pub(super) const PIN_DROP_TAIL_CLASS: &str = "quick-drop-tail";
 
-/// A row's icon at its size, with the class the skin spaces it by: the
-/// automatic size for `chosen_size` 0, else the size chosen in pixels
-/// (SIDE-012).
-fn row_icon(icon: Art, chosen_size: u32) -> ArtImage {
-    let (size, class) = match icon {
-        Art::Glyph(_) | Art::TintedGlyph(..) => (GLYPH_SIZE, "side-glyph"),
-        Art::Folder | Art::ZipFolder | Art::File(_) | Art::Network(_) => (ART_SIZE, "side-art"),
-    };
-    let size = i32::try_from(chosen_size)
-        .ok()
-        .filter(|chosen| *chosen > 0)
-        .unwrap_or(size);
-    let image = ArtImage::new(icon, size);
-    image.add_css_class(class);
-    image
-}
-
-fn name_label(text: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .label(text)
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["name"])
-        .build()
-}
+/// CSS classes toggled on the list row widget per bound item.
+const ROW_DYNAMIC_CLASSES: [&str; 9] = [
+    "group",
+    "indent",
+    "branch",
+    "quick-access",
+    PIN_DROP_TAIL_CLASS,
+    HIDDEN_ROW_CLASS,
+    "file-drop-active",
+    "drop-before",
+    "drop-end",
+];
 
 /// How every row is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,68 +63,366 @@ pub(super) struct RowLook {
     pub capacity_bars: bool,
 }
 
-/// The name of `entry`, with a thin capacity bar under it for a mounted
-/// drive `with_capacity`, as Dolphin's Places panel shows (SIDE-018); the
-/// bar turns red when the drive is nearly full and its tooltip says how
-/// much is free.
-fn name_and_capacity(entry: &SidebarEntry, with_capacity: bool) -> gtk::Widget {
-    let name = name_label(&entry.label);
-    let uri = match &entry.menu {
-        Some(PlaceMenu::Drive { uri, .. }) if with_capacity => uri,
-        _ => return name.upcast(),
-    };
-    let texts = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .valign(gtk::Align::Center)
-        .hexpand(true)
-        .build();
-    texts.append(&name);
-    landing::show_capacity(&texts, uri, false);
-    texts.upcast()
+#[derive(Debug)]
+struct RowParts {
+    content: gtk::Box,
+    chevron_slot: gtk::Box,
+    chevron: gtk::Button,
+    icon_slot: gtk::Box,
+    name_label: gtk::Label,
+    capacity_slot: gtk::Box,
+    pin_icon: gtk::Image,
+    eject_slot: gtk::Box,
 }
 
-/// The chevron, icon, name and pin of `entry`, drawn as `look` says, and
-/// the chevron as `collapsed` says.
-fn row_content(entry: &SidebarEntry, look: RowLook, collapsed: bool, branch: Option<bool>) -> gtk::Box {
-    // The gaps are CSS margins on the parts (see `.side-entry` in
-    // resources/skin/sidebar.css), so no box spacing.
-    let content = gtk::Box::builder().css_classes(["side-entry"]).build();
-    if entry.level == RowLevel::Group {
-        if let Some(chevron) = section_chevron(entry.section, !collapsed) {
-            content.append(&chevron);
+mod imp {
+    use std::cell::{Cell, OnceCell, RefCell};
+
+    use gtk::glib;
+    use gtk::prelude::*;
+    use gtk::subclass::prelude::*;
+
+    use super::{Art, EjectButton, RowParts, SidebarRowItem};
+
+    #[derive(Debug, Default)]
+    pub(crate) struct SidebarRow {
+        pub(super) parts: OnceCell<RowParts>,
+        pub(super) item: RefCell<Option<SidebarRowItem>>,
+        pub(super) icon_cache: Cell<Option<(Art, i32)>>,
+        pub(super) capacity_uri: RefCell<Option<String>>,
+        pub(super) eject_cache: RefCell<Option<EjectButton>>,
+        pub(super) chevron_expanded: Cell<Option<bool>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for SidebarRow {
+        const NAME: &'static str = "OxSidebarRow";
+        type Type = super::SidebarRow;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_layout_manager_type::<gtk::BinLayout>();
         }
     }
-    if let Some(expanded) = branch {
+
+    impl ObjectImpl for SidebarRow {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().build_parts();
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for SidebarRow {}
+}
+
+glib::wrapper! {
+    /// A reusable row widget inside the sidebar's `GtkListView`.
+    pub(crate) struct SidebarRow(ObjectSubclass<imp::SidebarRow>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl SidebarRow {
+    pub(super) fn new(sidebar: &Sidebar) -> Self {
+        let row: Self = glib::Object::new();
+        row.connect_chevron(sidebar);
+        row.connect_map(Self::style_list_row);
+        row
+    }
+
+    fn build_parts(&self) {
+        let content = gtk::Box::builder().css_classes(["side-entry"]).build();
+
         let chevron = gtk::Button::builder()
             .css_classes([CHEVRON_CLASS])
             .valign(gtk::Align::Center)
             .focus_on_click(false)
             .can_focus(false)
             .build();
-        draw_named_chevron(&chevron, &entry.label, expanded);
-        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        slot.set_size_request(14, -1);
-        slot.append(&chevron);
-        content.append(&slot);
-        let depth = i32::from(entry.level.depth().saturating_sub(1).min(12));
-        content.set_margin_start(depth * 16);
+        let chevron_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        chevron_slot.append(&chevron);
+        chevron_slot.set_visible(false);
+        content.append(&chevron_slot);
+
+        let icon_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        icon_slot.set_valign(gtk::Align::Center);
+        content.append(&icon_slot);
+
+        let name_label = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["name"])
+            .build();
+        let capacity_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let texts_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        texts_box.append(&name_label);
+        texts_box.append(&capacity_slot);
+        content.append(&texts_box);
+
+        let pin_icon = icons::image(Icon::Pin, PIN_SIZE);
+        pin_icon.add_css_class("pin");
+        pin_icon.set_visible(false);
+        content.append(&pin_icon);
+
+        let eject_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        eject_slot.set_valign(gtk::Align::Center);
+        eject_slot.set_visible(false);
+        content.append(&eject_slot);
+
+        let overlay = gtk::Overlay::builder().child(&content).build();
+        overlay.add_overlay(&selection_bar());
+        overlay.set_parent(self);
+
+        let _ = self.imp().parts.set(RowParts {
+            content,
+            chevron_slot,
+            chevron,
+            icon_slot,
+            name_label,
+            capacity_slot,
+            pin_icon,
+            eject_slot,
+        });
     }
-    let icon = row_icon(entry.icon, look.icon_size);
-    if matches!(entry.icon, Art::Network(_)) {
-        // The network pipe says what it means (`.side-icon.shared`).
-        icon.set_tooltip_text(Some(&ox_core::i18n::gettext("Network share")));
+
+    fn parts(&self) -> &RowParts {
+        self.imp().parts.get().expect("constructed builds parts")
     }
-    content.append(&icon);
-    content.append(&name_and_capacity(entry, look.capacity_bars));
-    if entry.pinned {
-        let pin = icons::image(Icon::Pin, PIN_SIZE);
-        pin.add_css_class("pin");
-        content.append(&pin);
+
+    fn connect_chevron(&self, sidebar: &Sidebar) {
+        let chevron = &self.parts().chevron;
+        chevron.connect_clicked(glib::clone!(
+            #[weak(rename_to = row)]
+            self,
+            #[weak]
+            sidebar,
+            move |_| {
+                let uri = row
+                    .imp()
+                    .item
+                    .borrow()
+                    .as_ref()
+                    .and_then(SidebarRowItem::branch_uri);
+                if let Some(uri) = uri {
+                    sidebar.toggle_branch(&uri);
+                }
+            }
+        ));
     }
-    if let Some(eject) = &entry.eject {
-        content.append(&eject_button(eject));
+
+    pub(super) fn entry_index(&self) -> Option<usize> {
+        self.imp().item.borrow().as_ref().map(SidebarRowItem::entry_index)
     }
-    content
+
+    pub(super) fn bound_item(&self) -> Option<SidebarRowItem> {
+        self.imp().item.borrow().clone()
+    }
+
+    pub(super) fn is_bound_to(&self, item: &SidebarRowItem) -> bool {
+        self.imp().item.borrow().as_ref() == Some(item)
+    }
+
+    /// Binds `item` onto this recycled widget and its enclosing `ListView` row.
+    pub(super) fn bind(&self, item: &SidebarRowItem, look: RowLook, list_item: &gtk::ListItem) {
+        let imp = self.imp();
+        let parts = self.parts();
+        let entry = item.entry();
+        imp.item.replace(Some(item.clone()));
+
+        let is_drop_tail = matches!(entry.target, RowTarget::PinDropTail);
+        list_item.set_selectable(!is_drop_tail);
+        list_item.set_activatable(!is_drop_tail);
+        list_item.set_focusable(!is_drop_tail);
+        list_item.set_accessible_label(&entry.label);
+        list_item.set_accessible_description(&entry.tooltip);
+
+        self.bind_chevron(item, &entry);
+
+        // Icon (cached by `(Art, size)` to avoid rebuilding identical folder icons).
+        let (default_size, icon_class) = match entry.icon {
+            Art::Glyph(_) | Art::TintedGlyph(..) => (GLYPH_SIZE, "side-glyph"),
+            Art::Folder | Art::ZipFolder | Art::File(_) | Art::Network(_) => (ART_SIZE, "side-art"),
+        };
+        let size = i32::try_from(look.icon_size)
+            .ok()
+            .filter(|chosen| *chosen > 0)
+            .unwrap_or(default_size);
+        let icon_key = (entry.icon, size);
+        if imp.icon_cache.get() != Some(icon_key) {
+            while let Some(child) = parts.icon_slot.first_child() {
+                parts.icon_slot.remove(&child);
+            }
+            let image = ArtImage::new(entry.icon, size);
+            image.add_css_class(icon_class);
+            if matches!(entry.icon, Art::Network(_)) {
+                image.set_tooltip_text(Some(&ox_core::i18n::gettext("Network share")));
+            }
+            parts.icon_slot.append(&image);
+            imp.icon_cache.set(Some(icon_key));
+        }
+
+        // Name & optional drive capacity bar.
+        if parts.name_label.text().as_str() != entry.label {
+            parts.name_label.set_label(&entry.label);
+        }
+        let drive_uri = match &entry.menu {
+            Some(PlaceMenu::Drive { uri, .. }) if look.capacity_bars => Some(uri.clone()),
+            _ => None,
+        };
+        if *imp.capacity_uri.borrow() != drive_uri {
+            if let Some(child) = parts.capacity_slot.first_child() {
+                parts.capacity_slot.remove(&child);
+            }
+            if let Some(uri) = drive_uri.as_deref() {
+                // Each measurement owns a separate destination. An old result
+                // cannot paint a recycled row after its drive changes.
+                let capacity = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                parts.capacity_slot.append(&capacity);
+                landing::show_capacity(&capacity, uri, false);
+            }
+            imp.capacity_uri.replace(drive_uri);
+        }
+
+        // Pin icon.
+        parts.pin_icon.set_visible(entry.pinned);
+
+        // Eject button (only on removable drives).
+        if *imp.eject_cache.borrow() != entry.eject {
+            while let Some(child) = parts.eject_slot.first_child() {
+                parts.eject_slot.remove(&child);
+            }
+            if let Some(ref eject) = entry.eject {
+                parts.eject_slot.append(&eject_button(eject));
+                parts.eject_slot.set_visible(true);
+            } else {
+                parts.eject_slot.set_visible(false);
+            }
+            imp.eject_cache.replace(entry.eject.clone());
+        }
+
+        if self.is_mapped() {
+            self.style_list_row();
+        }
+    }
+
+    fn bind_chevron(&self, item: &SidebarRowItem, entry: &super::SidebarEntry) {
+        let parts = self.parts();
+        parts.chevron.set_action_name(None);
+        parts.chevron.set_action_target_value(None);
+
+        let (label, expanded, visible, slot_width, indent) = if let Some(expanded) = item.branch_expanded() {
+            let indent = i32::from(entry.level.depth().saturating_sub(1).min(12)) * 16;
+            (entry.label.as_str(), expanded, item.can_expand(), 14, indent)
+        } else if let Some((key, label)) = entry.section.hiding().filter(|_| entry.level == RowLevel::Group) {
+            parts.chevron.set_action_target_value(Some(&key.to_variant()));
+            WindowAction::ToggleSidebarSection.assign_to(&parts.chevron);
+            (label, !item.section_collapsed(), true, -1, 0)
+        } else {
+            parts.chevron_slot.set_visible(false);
+            parts.content.set_margin_start(0);
+            return;
+        };
+        parts.chevron_slot.set_size_request(slot_width, -1);
+        parts.chevron_slot.set_visible(true);
+        parts.chevron.set_visible(visible);
+        parts.content.set_margin_start(indent);
+        if !visible {
+            return;
+        }
+        if self.imp().chevron_expanded.replace(Some(expanded)) == Some(expanded) {
+            update_chevron_label(&parts.chevron, label, expanded);
+        } else {
+            draw_named_chevron(&parts.chevron, label, expanded);
+        }
+    }
+
+    fn style_list_row(&self) {
+        // On the first bind the enclosing GTK row can still be floating.
+        // Wait until it is mapped before taking a reference to its parent.
+        let item = self.imp().item.borrow();
+        let (Some(parent), Some(item)) = (self.parent(), item.as_ref()) else {
+            return;
+        };
+        let entry = item.entry();
+        for class in ROW_DYNAMIC_CLASSES {
+            parent.remove_css_class(class);
+        }
+        match entry.level {
+            RowLevel::Place => {}
+            RowLevel::Group => parent.add_css_class("group"),
+            RowLevel::Child | RowLevel::Descendant(_) => parent.add_css_class("indent"),
+        }
+        if entry.section == Section::QuickAccess {
+            parent.add_css_class("quick-access");
+        }
+        if matches!(entry.target, RowTarget::PinDropTail) {
+            parent.add_css_class(PIN_DROP_TAIL_CLASS);
+        }
+        if item.hidden() != HiddenRow::Shown {
+            parent.add_css_class(HIDDEN_ROW_CLASS);
+        }
+        if let Some(class) = item.drop_class() {
+            parent.add_css_class(class);
+        }
+        parent.set_tooltip_text(Some(&entry.tooltip));
+        if let Some(expanded) = item.branch_expanded() {
+            parent.add_css_class("branch");
+            parent.update_state(&[gtk::accessible::State::Expanded(
+                item.can_expand().then_some(expanded),
+            )]);
+        } else if entry.level == RowLevel::Group {
+            parent.update_state(&[gtk::accessible::State::Expanded(Some(!item.section_collapsed()))]);
+        } else {
+            parent.reset_state(gtk::AccessibleState::Expanded);
+        }
+    }
+
+    pub(super) fn unbind(&self) {
+        self.imp().item.take();
+    }
+
+    /// Updates just the expanded chevron and accessible state in place.
+    pub(super) fn set_expanded_visual(&self, name: &str, expanded: bool, can_expand: bool) {
+        let parts = self.parts();
+        parts.chevron.set_visible(can_expand);
+        if can_expand {
+            if self.imp().chevron_expanded.replace(Some(expanded)) == Some(expanded) {
+                update_chevron_label(&parts.chevron, name, expanded);
+            } else {
+                draw_named_chevron(&parts.chevron, name, expanded);
+            }
+        }
+        let state = can_expand.then_some(expanded);
+        if let Some(parent) = self.is_mapped().then(|| self.parent()).flatten() {
+            parent.update_state(&[gtk::accessible::State::Expanded(state)]);
+        }
+    }
+
+    /// Updates just the drop highlight CSS class on this realized row.
+    pub(super) fn set_drop_class_visual(&self, class: Option<&'static str>) {
+        let update = |target: &gtk::Widget| {
+            for c in ["file-drop-active", "drop-before", "drop-end"] {
+                target.remove_css_class(c);
+            }
+            if let Some(c) = class {
+                target.add_css_class(c);
+            }
+        };
+        if let Some(parent) = self.is_mapped().then(|| self.parent()).flatten() {
+            update(&parent);
+        }
+    }
 }
 
 /// The eject button of a removable drive: runs Eject, or Disconnect for a
@@ -155,67 +439,30 @@ fn eject_button(eject: &EjectButton) -> gtk::Button {
     button
 }
 
-/// The chevron of This PC or Network, `expanded` or collapsed: a button
-/// of its own that collapses and expands the section, as in Windows
-/// Explorer's navigation pane, with its own highlight; clicking the name
-/// still opens the place (SIDE-033). It takes no focus: Left and Right on
-/// the row collapse and expand the section from the keyboard
-/// (`collapsing.rs`).
-fn section_chevron(section: Section, expanded: bool) -> Option<gtk::Button> {
-    let (key, _) = section.hiding()?;
-    let button = gtk::Button::builder()
-        .css_classes([CHEVRON_CLASS])
-        .valign(gtk::Align::Center)
-        .focus_on_click(false)
-        .can_focus(false)
-        .build();
-    WindowAction::ToggleSidebarSection.assign_with_target_to(&button, &key.to_variant());
-    draw_chevron(&button, section, expanded);
-    Some(button)
-}
-
-/// Points `chevron` down while `section` is expanded and right while it
-/// is collapsed, and names what a click on it does.
-fn draw_chevron(chevron: &gtk::Button, section: Section, expanded: bool) {
-    draw_named_chevron(chevron, section.hiding().map_or("", |(_, name)| name), expanded);
-}
-
-pub(super) fn draw_named_chevron(chevron: &gtk::Button, name: &str, expanded: bool) {
-    let (glyph, label) = if expanded {
-        (
-            Icon::ChevronDown16,
-            ox_core::i18n::format_message("Collapse {section}", &[("section", name)]),
-        )
+fn update_chevron_label(chevron: &gtk::Button, name: &str, expanded: bool) {
+    let label = if expanded {
+        ox_core::i18n::format_message("Collapse {section}", &[("section", name)])
     } else {
-        (
-            Icon::ChevronRight16,
-            ox_core::i18n::format_message("Expand {section}", &[("section", name)]),
-        )
+        ox_core::i18n::format_message("Expand {section}", &[("section", name)])
     };
-    chevron.set_child(Some(&icons::image(glyph, EXPANDER_SIZE)));
     chevron.set_tooltip_text(Some(&label));
     chevron.update_property(&[gtk::accessible::Property::Label(&label)]);
 }
 
-/// Shows the head `row` of `section` expanded or collapsed: its chevron,
-/// and the state screen readers announce.
-pub(super) fn show_expanded(row: &gtk::ListBoxRow, section: Section, expanded: bool) {
-    if let Some(chevron) = chevron(row) {
-        draw_chevron(&chevron, section, expanded);
-    }
-    row.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
-}
-
-pub(super) fn chevron(row: &gtk::ListBoxRow) -> Option<gtk::Button> {
-    descendants::<gtk::Button>(row)
-        .into_iter()
-        .find(|button| button.has_css_class(CHEVRON_CLASS))
+pub(super) fn draw_named_chevron(chevron: &gtk::Button, name: &str, expanded: bool) {
+    let glyph = if expanded {
+        Icon::ChevronDown16
+    } else {
+        Icon::ChevronRight16
+    };
+    chevron.set_child(Some(&icons::image(glyph, EXPANDER_SIZE)));
+    update_chevron_label(chevron, name, expanded);
 }
 
 /// Whether `widget` is a row's chevron or inside one.
 pub(super) fn is_on_chevron(widget: &gtk::Widget) -> bool {
     std::iter::successors(Some(widget.clone()), WidgetExt::parent)
-        .take_while(|widget| !widget.is::<gtk::ListBoxRow>())
+        .take_while(|widget| !widget.is::<SidebarRow>() && !widget.is::<gtk::ListView>())
         .any(|widget| widget.has_css_class(CHEVRON_CLASS))
 }
 
@@ -229,66 +476,12 @@ fn selection_bar() -> gtk::Box {
         .build()
 }
 
-/// The CSS classes that place a row: a group head, indented inside a
-/// group, or one of the pinned folders.
-fn placement_classes(entry: &SidebarEntry) -> Vec<&'static str> {
-    let mut classes = Vec::new();
-    match entry.level {
-        RowLevel::Place => {}
-        RowLevel::Group => classes.push("group"),
-        RowLevel::Child | RowLevel::Descendant(_) => classes.push("indent"),
+/// Finds the [`SidebarRow`] inside a `GtkListView` row widget (or the widget itself).
+pub(super) fn sidebar_row_of(widget: &gtk::Widget) -> Option<SidebarRow> {
+    if let Ok(row) = widget.clone().downcast::<SidebarRow>() {
+        return Some(row);
     }
-    if entry.section == Section::QuickAccess {
-        classes.push("quick-access");
-    }
-    classes
-}
-
-/// The row for `entry`, which runs `win.go-to` or `win.mount-volume`,
-/// drawn for its section `collapsed` or expanded: a head shows it, and
-/// the rows inside a collapsed section are hidden (SIDE-033).
-pub(super) fn sidebar_row(
-    entry: &SidebarEntry,
-    look: RowLook,
-    collapsed: bool,
-    branch: Option<bool>,
-) -> gtk::ListBoxRow {
-    let overlay = gtk::Overlay::builder()
-        .child(&row_content(entry, look, collapsed, branch))
-        .build();
-    overlay.add_overlay(&selection_bar());
-    let row = gtk::ListBoxRow::builder()
-        .child(&overlay)
-        .tooltip_text(&entry.tooltip)
-        .css_classes(placement_classes(entry))
-        .build();
-    // The visible label names the row; the address is its description.
-    row.update_property(&[
-        gtk::accessible::Property::Label(&entry.label),
-        gtk::accessible::Property::Description(&entry.tooltip),
-    ]);
-    match entry.level {
-        RowLevel::Place => {}
-        RowLevel::Group => row.update_state(&[gtk::accessible::State::Expanded(Some(!collapsed))]),
-        RowLevel::Child | RowLevel::Descendant(_) => row.set_visible(!collapsed),
-    }
-    if let Some(expanded) = branch {
-        row.add_css_class("branch");
-        row.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
-    }
-    let (action, target) = match &entry.target {
-        RowTarget::Location(uri) => (WindowAction::GoTo, uri.to_variant()),
-        RowTarget::MountVolume(id) => (WindowAction::MountVolume, id.to_variant()),
-        RowTarget::SavedSearch(search) => (WindowAction::OpenSavedSearch, saved_search_target(search)),
-        RowTarget::QuickAccess => (WindowAction::ToggleSidebarSection, "quickAccess".to_variant()),
-        RowTarget::PinDropTail => {
-            row.set_activatable(false);
-            row.set_selectable(false);
-            row.add_css_class(PIN_DROP_TAIL_CLASS);
-            return row;
-        }
-    };
-    row.set_action_name(Some(&action.detailed_name()));
-    row.set_action_target_value(Some(&target));
-    row
+    widget
+        .first_child()
+        .and_then(|child| child.downcast::<SidebarRow>().ok())
 }

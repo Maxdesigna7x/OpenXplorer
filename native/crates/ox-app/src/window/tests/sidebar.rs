@@ -28,16 +28,23 @@ use crate::window::sidebar::SidebarDropSpot;
 use crate::window::{gestures, WindowAction};
 
 /// The sidebar row labelled `label`.
-pub(super) fn row_named(test: &TestWindow, label: &str) -> gtk::ListBoxRow {
+pub(super) fn row_named(test: &TestWindow, label: &str) -> gtk::Widget {
     let labels = test.window.sidebar().labels();
     let index = labels.iter().position(|shown| shown == label);
     let index = index.unwrap_or_else(|| panic!("{label} is in the sidebar: {labels:?}"));
-    let index = i32::try_from(index).expect("a short sidebar");
     test.window
         .sidebar()
-        .list()
-        .row_at_index(index)
+        .row_widget_at(index)
         .expect("a row for every label")
+}
+
+pub(super) fn activate_named(test: &TestWindow, label: &str) -> bool {
+    let sidebar = test.window.sidebar();
+    sidebar
+        .labels()
+        .iter()
+        .position(|shown| shown == label)
+        .is_some_and(|index| sidebar.activate_row_at(index))
 }
 
 /// Waits until the sidebar shows a row labelled `label`.
@@ -144,8 +151,9 @@ fn quick_access_has_a_heading_and_this_pc_opens_from_its_name() {
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri());
     let sidebar = test.window.sidebar();
-    let rows = descendants::<gtk::ListBoxRow>(sidebar.list());
-    assert_eq!(rows.len(), sidebar.labels().len(), "every row is a place");
+    let rows = sidebar.realized_rows();
+    assert_eq!(sidebar.labels_shown(), sidebar.labels(), "every entry is visible");
+    assert!(!rows.is_empty());
     let texts: Vec<String> = descendants::<gtk::Label>(sidebar)
         .iter()
         .map(|label| label.text().to_string())
@@ -160,7 +168,7 @@ fn quick_access_has_a_heading_and_this_pc_opens_from_its_name() {
         );
     }
 
-    assert!(row_named(&test, "This PC").activate());
+    assert!(activate_named(&test, "This PC"));
     test.wait_for_listing("This PC");
 
     assert_eq!(test.window.current_uri().as_deref(), Some(Page::ThisPc.uri()));
@@ -184,7 +192,7 @@ fn clicking_the_open_place_reloads_it_and_clears_the_filter() {
     assert_eq!(test.names().len(), 2);
     fixture.write("Later.txt");
 
-    assert!(row_named(&test, "Example projects").activate());
+    assert!(activate_named(&test, "Example projects"));
     test.wait_for_listing("the folder again");
 
     assert!(!test.window.is_searching());
@@ -199,16 +207,25 @@ fn the_open_place_is_highlighted_and_every_row_is_titled_with_its_path() {
     let fixture = Fixture::standard();
     let test = with_fixture_pinned(&fixture);
     let pin = row_named(&test, "Example projects");
-    assert!(pin.is_selected());
+    assert!(pin.state_flags().contains(gtk::StateFlags::SELECTED));
     let path = fixture.root().to_string_lossy().into_owned();
     assert_eq!(pin.tooltip_text().as_deref(), Some(path.as_str()));
 
     test.window.sidebar().select(&format!("{}/", fixture.uri()));
-    assert!(pin.is_selected(), "a trailing slash is the same place");
+    assert!(
+        pin.state_flags().contains(gtk::StateFlags::SELECTED),
+        "a trailing slash is the same place"
+    );
     test.window.sidebar().select(&fixture.uri_of("Documents"));
-    assert!(pin.is_selected(), "the closest place holding it (SIDE-004)");
+    assert!(
+        pin.state_flags().contains(gtk::StateFlags::SELECTED),
+        "the closest place holding it (SIDE-004)"
+    );
     test.window.sidebar().select("sftp://elsewhere/home");
-    assert!(!pin.is_selected(), "no place holds it");
+    assert!(
+        !pin.state_flags().contains(gtk::StateFlags::SELECTED),
+        "no place holds it"
+    );
 }
 
 /// A pin on a share shows the network pipe titled "Network share" and
@@ -266,7 +283,7 @@ fn pins_show_the_pin_mark_and_open_in_a_background_tab_on_a_middle_click() {
 }
 
 /// Ctrl+clicks `list` at `point` as far as its Ctrl+click gesture goes.
-fn ctrl_click_at(list: &gtk::ListBox, point: (f64, f64)) {
+fn ctrl_click_at(list: &gtk::ListView, point: (f64, f64)) {
     let controllers = list.observe_controllers();
     let gesture = controllers
         .iter::<glib::Object>()
@@ -381,10 +398,8 @@ fn a_volume_to_mount_is_not_dragged_and_a_drop_mounts_it() {
     };
     sidebar.set_entries(vec![volume]);
     wait_for_frames(&test.window, 3);
-    let row = sidebar.list().row_at_index(0).expect("the volume's row");
     let middle = sidebar.middle_of("Backup");
 
-    assert_eq!(row.action_name().as_deref(), Some("win.mount-volume"));
     assert_eq!(sidebar.location_at(middle), None, "nothing to open or drag");
     assert_eq!(
         sidebar.drop_spot_at(middle),
@@ -1004,7 +1019,7 @@ fn recent_files_opens_and_open_file_location_selects_the_file_in_its_folder() {
     let test = TestWindow::open(&fixture.uri());
     add_to_desktop_history(&fixture.uri_of("Documents/plan.txt"), "text/plain");
 
-    assert!(row_named(&test, "Recent files").activate());
+    assert!(activate_named(&test, "Recent files"));
     wait_until("Recent files", || {
         test.window.current_uri().as_deref() == Some(RECENT_URI) && !test.window.is_loading()
     });

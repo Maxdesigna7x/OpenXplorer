@@ -890,7 +890,7 @@ size before judging hairlines.
 | Caption buttons | `.ox-titlebar button.caption.minimize`, `.maximize`, `.close` | our own buttons (D-N02) |
 | ColumnView | `columnview.files`, `> header`, `> header > button` (column title), `> header > button sort-indicator.ascending`/`.descending`, `> listview`, `> listview > row`, `row:hover`, `row:selected`, `row:focus-visible`, `row > cell`, `rubberband` | `sort-indicator` is a built-in icon, so `-gtk-icon-source` and `-gtk-icon-size` apply |
 | GridView | `gridview.files`, `> child`, `child:selected`, `rubberband` | tile size via generated `min-width`/`min-height` (`fonts.rs`) |
-| Sidebar (ListBox) | `.sidebar list > row`, `row:selected`, `.current`, `.pill` | the pill is a real child widget (no `::before` in GTK) |
+| Sidebar (ListView) | `.sidebar listview.places > row`, `row:selected`, `.current`, `.pill` | the pill is a real child widget (no `::before` in GTK) |
 | Tree expander | `expander` (built-in icon) inside `treeexpander` | set the chevron with `-gtk-icon-source: -gtk-recolor(url("resource:///…/chevron-symbolic.svg"))` |
 | PopoverMenu | `popover.menu.ox-menu > contents`, `modelbutton`, `modelbutton:hover`, `modelbutton:selected`, `modelbutton > check`/`radio`, `modelbutton > accelerator`, `modelbutton > arrow`, `popover.menu separator`, `popover > arrow` | set `has-arrow = false` in code |
 | Entry | `entry`, `entry > text`, `entry > text > placeholder`, `entry > text > selection`, `entry > image.left`/`.right`, `entry:focus-within` | `SearchEntry` is `entry.search` |

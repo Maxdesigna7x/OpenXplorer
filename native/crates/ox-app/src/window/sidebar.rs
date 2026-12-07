@@ -2,31 +2,19 @@
 //! The navigation pane (sidebar).
 //!
 //! Ports `renderSidebar` and `.sidebar` in `v2.0.0:desktop/ui/app.js` and
-//! `style.css`: the rows of [`entries::sidebar_entries`], separated by
-//! list-row headers so keyboard and screen-reader users never land on an
-//! empty separator row. As in Windows 11's navigation pane, nothing is
-//! pinned below the list: the Python app's "Map network drive" button
-//! (`.sidebar-bottom`) is gone, and Map network drive is in This PC's and
-//! Network's menus and in their "…". Rows run [`WindowAction::GoTo`] or
-//! [`WindowAction::MountVolume`]; a middle-click or Ctrl+click opens a
-//! place in a tab, and the current location highlights the closest place
-//! that holds it.
-//! A right-click opens the row's menu: a Quick access pin's ([`menu`],
-//! `sidebarMenu` in app.js), or a drive's or a network location's
-//! (`driveMenu` and `networkLocationMenu`,
-//! [`PlaceMenu`](super::place_menus::PlaceMenu)), or This PC's or
-//! Network's, laid out as Windows 11's.
-//!
-//! [`Sidebar`] is a `GtkBox` subclass that keeps the entries its rows show,
-//! so the list's header function and its middle-click and right-click
-//! handlers read them through the pane itself. Where a drop on it goes is
-//! [`drop_spots`]'s; collapsing This PC and Network is [`collapsing`]'s.
+//! `style.css`: the rows of [`entries::sidebar_entries`], virtualized inside a
+//! `gtk::ListView` backed by a `gio::ListStore` + [`model::SidebarSectionModel`]
+//! so expanding hundreds of folders beneath a drive only binds the ~25 visible
+//! rows in the viewport. Section dividers are rendered by `GtkListView`'s
+//! `header_factory` so keyboard and screen-reader users never land on an empty
+//! separator row.
 
 mod branches;
 mod collapsing;
 mod drop_spots;
 pub(super) mod entries;
 pub(super) mod menu;
+mod model;
 mod row;
 
 use std::cell::RefCell;
@@ -39,6 +27,7 @@ use ox_core::location::same_location;
 
 use super::context_menu::{menu_style_for, MENU_KEY, SHIFT_F10_KEY};
 use super::menu_popover::{MenuPopover, MenuStyle};
+use super::saved_search::saved_search_target;
 use super::window_action::WindowAction;
 use super::BrowserWindow;
 use super::{gestures, preferences};
@@ -46,6 +35,11 @@ use super::{gestures, preferences};
 pub(super) use drop_spots::SidebarDropSpot;
 pub(super) use entries::{recent_and_bin_entries, sidebar_entries};
 use entries::{RowLevel, RowTarget, Section, SidebarEntry};
+use model::{SidebarRowItem, SidebarSectionModel};
+use row::{sidebar_row_of, SidebarRow};
+
+/// Retain up to one ListView buffer of reusable row contents when a branch closes.
+const RECYCLED_ROW_LIMIT: usize = 200;
 
 /// Whether a row shows something hidden, listed while "Show all
 /// entries" is on (SIDE-010).
@@ -61,26 +55,33 @@ pub(super) enum HiddenRow {
 }
 
 /// The class that dims a hidden row.
-const HIDDEN_ROW_CLASS: &str = "hidden-place";
+pub(super) const HIDDEN_ROW_CLASS: &str = "hidden-place";
 
 mod imp {
+    use gtk::prelude::*;
     use std::cell::{Cell, OnceCell, RefCell};
 
-    use gtk::glib;
-    use gtk::prelude::*;
     use gtk::subclass::prelude::*;
+    use gtk::{gio, glib};
 
-    use super::{branches::Branches, row::RowLook, HiddenRow, MenuPopover, Section, SidebarEntry};
+    use super::{
+        branches::Branches, row::RowLook, HiddenRow, MenuPopover, Section, SidebarEntry, SidebarRowItem,
+    };
 
     /// Private state of [`super::Sidebar`].
     #[derive(Debug, Default)]
     pub(crate) struct Sidebar {
-        /// The rows, built by `constructed`.
-        pub(super) list: OnceCell<gtk::ListBox>,
+        /// The virtualized list of rows, built by `constructed`.
+        pub(super) list: OnceCell<gtk::ListView>,
+        /// Backing store of currently visible [`super::SidebarRowItem`]s.
+        pub(super) store: OnceCell<gio::ListStore>,
+        pub(super) drop_item: glib::WeakRef<SidebarRowItem>,
+        /// Single-selection wrapper around the section model.
+        pub(super) selection: OnceCell<gtk::SingleSelection>,
         /// The mounted drives and their expanded folders.
         pub(super) branches: RefCell<Branches>,
         pub(super) base_rows: RefCell<Vec<(SidebarEntry, HiddenRow)>>,
-        /// What each row shows and does, in row order.
+        /// All logical rows in order (including children of collapsed sections).
         pub(super) entries: RefCell<Vec<SidebarEntry>>,
         /// The rows' context menu, built by `constructed`.
         pub(super) menu: OnceCell<MenuPopover>,
@@ -89,7 +90,7 @@ mod imp {
         pub(super) menu_point: Cell<Option<(f64, f64)>>,
         /// The row the Menu key or Shift+F10 opened the menu from, which
         /// takes the keyboard back when the menu closes.
-        pub(super) menu_opener: glib::WeakRef<gtk::Widget>,
+        pub(super) menu_opener: glib::WeakRef<SidebarRowItem>,
         /// The rows' icon size in pixels, 0 for automatic (SIDE-012).
         pub(super) icon_size: Cell<u32>,
         /// Mounted drives show a capacity bar under their name (SIDE-018),
@@ -97,7 +98,7 @@ mod imp {
         pub(super) capacity_bars: Cell<bool>,
         /// The look the current widgets in `list` were built with.
         pub(super) drawn_look: Cell<Option<RowLook>>,
-        /// Which rows show something hidden, in row order (SIDE-010).
+        /// Which rows show something hidden, in logical row order (SIDE-010).
         pub(super) hidden_rows: RefCell<Vec<HiddenRow>>,
         /// Whether anything is hidden, which "Show all entries" lists.
         pub(super) anything_hidden: Cell<bool>,
@@ -144,9 +145,17 @@ glib::wrapper! {
 }
 
 impl Sidebar {
-    /// The list of rows.
-    pub(super) fn list(&self) -> &gtk::ListBox {
+    /// The virtualized list of rows.
+    pub(super) fn list(&self) -> &gtk::ListView {
         self.imp().list.get().expect("constructed builds the list")
+    }
+
+    pub(super) fn store(&self) -> &gio::ListStore {
+        self.imp().store.get().expect("constructed builds the store")
+    }
+
+    pub(super) fn selection(&self) -> &gtk::SingleSelection {
+        self.imp().selection.get().expect("constructed builds selection")
     }
 
     /// Builds the single scrolling navigation pane.
@@ -156,21 +165,110 @@ impl Sidebar {
         self.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::gettext(
             "Folders and network locations",
         ))]);
+
+        let store = gio::ListStore::new::<SidebarRowItem>();
+        let section_model = SidebarSectionModel::new(&store);
+        let selection = gtk::SingleSelection::builder()
+            .model(&section_model)
+            .autoselect(false)
+            .can_unselect(true)
+            .build();
+
+        let factory = gtk::SignalListItemFactory::new();
+        let recycled: Rc<RefCell<Vec<SidebarRow>>> = Rc::default();
+        factory.connect_setup(glib::clone!(
+            #[weak(rename_to = sidebar)]
+            self,
+            #[strong]
+            recycled,
+            move |_, obj| {
+                let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
+                let row = recycled.borrow_mut().pop();
+                let row = row.unwrap_or_else(|| SidebarRow::new(&sidebar));
+                list_item.set_child(Some(&row));
+            }
+        ));
+        factory.connect_bind(glib::clone!(
+            #[weak(rename_to = sidebar)]
+            self,
+            move |_, obj| {
+                let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
+                let Some(item) = list_item.item().and_downcast::<SidebarRowItem>() else {
+                    return;
+                };
+                let Some(row) = list_item.child().and_downcast::<SidebarRow>() else {
+                    return;
+                };
+                row.bind(&item, sidebar.row_look(), list_item);
+            }
+        ));
+        factory.connect_unbind(|_, obj| {
+            let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            if let Some(row) = list_item.child().and_downcast::<SidebarRow>() {
+                row.unbind();
+            }
+        });
+
+        factory.connect_teardown(move |_, obj| {
+            let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            if let Some(row) = list_item.child().and_downcast::<SidebarRow>() {
+                list_item.set_child(gtk::Widget::NONE);
+                let mut recycled = recycled.borrow_mut();
+                if recycled.len() < RECYCLED_ROW_LIMIT {
+                    recycled.push(row);
+                }
+            }
+        });
+
+        let header_factory = gtk::SignalListItemFactory::new();
+        header_factory.connect_setup(|_, obj| {
+            let Some(header) = obj.downcast_ref::<gtk::ListHeader>() else {
+                return;
+            };
+            header.set_child(Some(&section_separator()));
+        });
+        header_factory.connect_bind(|_, obj| {
+            let Some(header) = obj.downcast_ref::<gtk::ListHeader>() else {
+                return;
+            };
+            if let Some(child) = header.child() {
+                child.set_visible(header.start() > 0);
+            }
+        });
+
         // Its own class: the sidebar's row rules must not reach the rows
         // of its right-click menu, which the file list's menu rules draw.
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::Single)
-            .activate_on_single_click(true)
+        let list = gtk::ListView::builder()
+            .model(&selection)
+            .factory(&factory)
+            .header_factory(&header_factory)
+            .single_click_activate(true)
             .css_classes(["places"])
             .build();
         list.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::gettext(
             "Navigation pane",
         ))]);
-        self.separate_sections(&list);
+        list.connect_activate(glib::clone!(
+            #[weak(rename_to = sidebar)]
+            self,
+            move |_, position| {
+                sidebar.activate_visible_row(position);
+            }
+        ));
+
         self.open_places_on_middle_click(&list);
         self.open_places_in_tabs_on_ctrl_click(&list);
         self.open_menus_on_right_click(&list);
         self.collapse_sections_with_arrow_keys(&list);
+
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             // The list is never narrower than the narrowest saved sidebar.
@@ -179,41 +277,138 @@ impl Sidebar {
             .child(&list)
             .build();
         self.append(&scroller);
-        self.imp()
-            .list
-            .set(list)
+
+        let imp = self.imp();
+        imp.store.set(store).expect("constructed runs once per object");
+        imp.selection
+            .set(selection)
             .expect("constructed runs once per object");
+        imp.list.set(list).expect("constructed runs once per object");
     }
 
-    /// Draws a divider above every row that starts a new group of
-    /// sections ([`Section::group`]), as Windows 11's navigation pane
-    /// divides Home, the pinned folders and This PC with Network.
-    fn separate_sections(&self, list: &gtk::ListBox) {
-        list.set_header_func(glib::clone!(
-            #[weak(rename_to = sidebar)]
-            self,
-            move |row, before| {
-                let group = |row: &gtk::ListBoxRow| sidebar.section_of(row).map(Section::group);
-                let starts_group = before.is_some_and(|before| group(before) != group(row));
-                if starts_group {
-                    row.set_header(Some(&section_separator()));
-                } else {
-                    row.set_header(None::<&gtk::Widget>);
-                }
+    /// Runs the window action for the visible row at `position` in `store`.
+    fn activate_visible_row(&self, position: u32) {
+        let Some(item) = self.store().item(position).and_downcast::<SidebarRowItem>() else {
+            return;
+        };
+        let entry = item.entry();
+        let (action, target) = match &entry.target {
+            RowTarget::Location(uri) => (WindowAction::GoTo, uri.to_variant()),
+            RowTarget::MountVolume(id) => (WindowAction::MountVolume, id.to_variant()),
+            RowTarget::SavedSearch(search) => (WindowAction::OpenSavedSearch, saved_search_target(search)),
+            RowTarget::QuickAccess => (WindowAction::ToggleSidebarSection, "quickAccess".to_variant()),
+            RowTarget::PinDropTail => return,
+        };
+        action.activate_from(self, Some(&target));
+    }
+
+    /// Finds the realized `GtkListView` row widget and its logical `entries`
+    /// index at vertical coordinate `y` inside `self.list()`.
+    pub(super) fn row_widget_at_y(&self, y: f64) -> Option<(gtk::Widget, usize)> {
+        let list = self.list();
+        let picked = list.pick(f64::from(list.width()) / 2.0, y, gtk::PickFlags::DEFAULT)?;
+        let list_widget = list.upcast_ref::<gtk::Widget>();
+        let row_widget = std::iter::successors(Some(picked), WidgetExt::parent)
+            .take_while(|widget| widget != list_widget)
+            .find(|widget| widget.parent().as_ref() == Some(list_widget))?;
+        let index = sidebar_row_of(&row_widget)?.entry_index()?;
+        Some((row_widget, index))
+    }
+
+    /// Logical `entries` index of the realized row at `y` in `self.list()`.
+    pub(super) fn entry_index_at_y(&self, y: f64) -> Option<usize> {
+        self.row_widget_at_y(y).map(|(_, index)| index)
+    }
+
+    /// Finds the realized `SidebarRow` widget currently bound to logical
+    /// `entry_index`, if that row is in the visible viewport.
+    pub(super) fn realized_row_for_entry(&self, entry_index: usize) -> Option<(gtk::Widget, SidebarRow)> {
+        let list = self.list();
+        let mut child = list.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let Some(row) = sidebar_row_of(&widget) else {
+                continue;
+            };
+            if row.entry_index() == Some(entry_index) {
+                return Some((widget, row));
             }
-        ));
+        }
+        None
     }
 
-    /// The section of the entry `row` shows.
-    fn section_of(&self, row: &gtk::ListBoxRow) -> Option<Section> {
-        let index = usize::try_from(row.index()).ok()?;
-        let entries = self.imp().entries.borrow();
-        entries.get(index).map(|entry| entry.section)
+    /// Finds the visible store position of logical `entry_index`.
+    pub(super) fn visible_position_of(&self, entry_index: usize) -> Option<u32> {
+        let store = self.store();
+        let n = store.n_items();
+        // Fast path: binary search because `entry_index` is strictly increasing in `store`.
+        let mut lo = 0u32;
+        let mut hi = n;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let mid_idx = store
+                .item(mid)
+                .and_downcast::<SidebarRowItem>()
+                .map_or(usize::MAX, |item| item.entry_index());
+            match mid_idx.cmp(&entry_index) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
+    }
+
+    /// Logical `entries` index of the currently selected row, if any.
+    pub(super) fn selected_entry_index(&self) -> Option<usize> {
+        let pos = self.selection().selected();
+        if pos == gtk::INVALID_LIST_POSITION {
+            return None;
+        }
+        self.store()
+            .item(pos)
+            .and_downcast::<SidebarRowItem>()
+            .map(|item| item.entry_index())
+    }
+
+    /// Logical `entries` index of the row that currently has keyboard focus
+    /// inside `self.list()`.
+    pub(super) fn focused_entry_index(&self) -> Option<usize> {
+        let focus = self.list().focus_child()?;
+        let row = sidebar_row_of(&focus)?;
+        row.entry_index()
+    }
+
+    /// Moves keyboard focus to the row for logical `entry_index`, scrolling it
+    /// into view if necessary.
+    pub(super) fn focus_entry(&self, entry_index: usize) -> bool {
+        let Some(vis_pos) = self.visible_position_of(entry_index) else {
+            return false;
+        };
+        if let Some((widget, _)) = self.realized_row_for_entry(entry_index) {
+            if widget.grab_focus() {
+                return true;
+            }
+        }
+        self.list().scroll_to(vis_pos, gtk::ListScrollFlags::FOCUS, None);
+        self.realized_row_for_entry(entry_index)
+            .is_some_and(|(widget, _)| widget.grab_focus())
+    }
+
+    /// Focuses the selected row in the sidebar, or the first focusable row when
+    /// none is selected (used by Tab/F6 focus traversal).
+    pub(in crate::window) fn focus_selected_or_first(&self) -> bool {
+        if let Some(entry_index) = self.selected_entry_index() {
+            if self.focus_entry(entry_index) {
+                return true;
+            }
+        }
+        self.list().child_focus(gtk::DirectionType::TabForward)
     }
 
     /// A middle-click on a place opens it in a tab; volumes that still
     /// have to be mounted do nothing.
-    fn open_places_on_middle_click(&self, list: &gtk::ListBox) {
+    fn open_places_on_middle_click(&self, list: &gtk::ListView) {
         let gesture = gestures::middle_click(glib::clone!(
             #[weak(rename_to = sidebar)]
             self,
@@ -232,7 +427,7 @@ impl Sidebar {
     /// Ctrl+Shift+click in a tab in front, as in Dolphin's Places panel;
     /// a plain click goes on to the row. Like a middle-click it acts on
     /// release, so Ctrl+drag still drags the place: a drag cancels it.
-    fn open_places_in_tabs_on_ctrl_click(&self, list: &gtk::ListBox) {
+    fn open_places_in_tabs_on_ctrl_click(&self, list: &gtk::ListView) {
         let click = gtk::GestureClick::new();
         click.set_button(gdk::BUTTON_PRIMARY);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -286,7 +481,7 @@ impl Sidebar {
     /// From the keyboard, the Menu key and Shift+F10 open the focused
     /// row's menu, as on the file list, Shift+F10 the classic menu when
     /// the Settings choice "Shift+F10 opens the classic menu" is on.
-    fn open_menus_on_right_click(&self, list: &gtk::ListBox) {
+    fn open_menus_on_right_click(&self, list: &gtk::ListView) {
         let menu = MenuPopover::new(Vec::new());
         // Placed as the file list's right-click menu is: at the pointer,
         // without a drop-down's offset.
@@ -300,9 +495,11 @@ impl Sidebar {
             self,
             move |_| {
                 // Kept for "Show more options", which reopens the menu.
-                if let Some(row) = sidebar.imp().menu_opener.upgrade() {
-                    if row.is_drawable() {
-                        row.grab_focus();
+                if let Some(item) = sidebar.imp().menu_opener.upgrade() {
+                    if let Some((widget, row)) = sidebar.realized_row_for_entry(item.entry_index()) {
+                        if widget.is_drawable() && row.is_bound_to(&item) {
+                            widget.grab_focus();
+                        }
                     }
                 }
             }
@@ -394,12 +591,12 @@ impl Sidebar {
     /// what Ctrl+C copies there, as Windows Explorer copies the focused
     /// item of its navigation pane.
     pub(in crate::window) fn focused_drive(&self) -> Option<String> {
-        let row = self.list().focus_child().and_downcast::<gtk::ListBoxRow>()?;
+        let row_widget = self.list().focus_child()?;
         let focus = self.root().and_then(|root| root.focus())?;
-        if !(focus == *row.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&row)) {
+        if !(focus == row_widget || focus.is_ancestor(&row_widget)) {
             return None;
         }
-        let index = usize::try_from(row.index()).ok()?;
+        let index = sidebar_row_of(&row_widget)?.entry_index()?;
         let entries = self.imp().entries.borrow();
         match &entries.get(index)?.menu {
             Some(super::place_menus::PlaceMenu::Drive { uri, .. }) => Some(uri.clone()),
@@ -409,8 +606,7 @@ impl Sidebar {
 
     /// The entry of the focused row, if any.
     fn focused_entry(&self) -> Option<SidebarEntry> {
-        let row = self.list().focus_child().and_downcast::<gtk::ListBoxRow>()?;
-        let index = usize::try_from(row.index()).ok()?;
+        let index = self.focused_entry_index()?;
         self.imp().entries.borrow().get(index).cloned()
     }
 
@@ -434,7 +630,7 @@ impl Sidebar {
     /// its label; false without a focused row.
     fn show_focused_row_menu(&self, style: MenuStyle) -> bool {
         let list = self.list();
-        let Some(row) = list.focus_child().and_downcast::<gtk::ListBoxRow>() else {
+        let Some(row) = list.focus_child() else {
             return false;
         };
         let Some(bounds) = row.compute_bounds(list) else {
@@ -442,7 +638,8 @@ impl Sidebar {
         };
         let x = f64::from(bounds.x()) + 24.0;
         let y = f64::from(bounds.y() + bounds.height() / 2.0);
-        self.imp().menu_opener.set(Some(row.upcast_ref()));
+        let item = sidebar_row_of(&row).and_then(|row| row.bound_item());
+        self.imp().menu_opener.set(item.as_ref());
         self.show_menu(x, y, style)
     }
 
@@ -485,10 +682,7 @@ impl Sidebar {
             .iter()
             .position(|shown| shown == label)
             .unwrap_or_else(|| panic!("the sidebar shows {label}"));
-        let row = i32::try_from(index)
-            .ok()
-            .and_then(|index| self.list().row_at_index(index))
-            .expect("every entry has a row");
+        let row = self.scroll_to_row_for_test(index);
         let bounds = row.compute_bounds(self.list()).expect("a shown row has bounds");
         let middle = f64::from(bounds.y() + bounds.height() / 2.0);
         let right_click = self
@@ -499,6 +693,11 @@ impl Sidebar {
             .filter_map(|controller| controller.downcast::<gtk::GestureClick>().ok())
             .find(|click| click.button() == gdk::BUTTON_SECONDARY)
             .expect("the sidebar takes right-clicks");
+        assert_eq!(
+            self.entry_index_at_y(middle),
+            Some(index),
+            "right-click targets {label}"
+        );
         right_click.emit_by_name::<()>("pressed", &[&1_i32, &1.0_f64, &middle]);
         right_click.emit_by_name::<()>("released", &[&1_i32, &1.0_f64, &middle]);
         self.imp()
@@ -510,9 +709,7 @@ impl Sidebar {
 
     /// The location of the row at `y` in the list, if it opens one.
     pub(super) fn location_at(&self, y: f64) -> Option<String> {
-        #[expect(clippy::cast_possible_truncation, reason = "pointer positions are small")]
-        let row = self.list().row_at_y(y as i32)?;
-        let index = usize::try_from(row.index()).ok()?;
+        let index = self.entry_index_at_y(y)?;
         let entries = self.imp().entries.borrow();
         match &entries.get(index)?.target {
             RowTarget::Location(uri) => Some(uri.clone()),
@@ -534,21 +731,66 @@ impl Sidebar {
         self.location_at(y)
     }
 
-    /// Replaces the rows.
-    pub(super) fn set_entries(&self, entries: Vec<SidebarEntry>) {
-        let list = self.list();
-        list.remove_all();
-        let rows: Vec<gtk::ListBoxRow> = entries
-            .iter()
-            .map(|entry| self.build_sidebar_row(entry))
-            .collect();
-        // The header function reads the entries as the rows are added.
-        self.imp().entries.replace(entries);
-        self.imp().hidden_rows.replace(Vec::new());
-        self.imp().drawn_look.set(Some(self.row_look()));
-        for row in &rows {
-            list.append(row);
+    /// Builds a [`SidebarRowItem`] for `entry` at logical `entry_index`.
+    pub(super) fn make_row_item(
+        &self,
+        entry: &SidebarEntry,
+        hidden: HiddenRow,
+        entry_index: usize,
+    ) -> SidebarRowItem {
+        let branch_uri = self
+            .branch_options()
+            .shown
+            .then(|| self.drive_key(entry))
+            .flatten();
+        let branch_expanded = branch_uri
+            .as_ref()
+            .map(|uri| self.imp().branches.borrow().expanded.contains(uri));
+        let can_expand = branch_uri.as_ref().is_some_and(|uri| self.has_children(uri));
+        let section_collapsed = self.is_collapsed(entry.section);
+        SidebarRowItem::new(
+            entry.clone(),
+            hidden,
+            branch_uri,
+            branch_expanded,
+            can_expand,
+            section_collapsed,
+            entry_index,
+        )
+    }
+
+    /// Whether `entry` is visible given the currently collapsed sections.
+    pub(super) fn is_entry_visible(&self, entry: &SidebarEntry) -> bool {
+        match entry.level {
+            RowLevel::Place | RowLevel::Group => true,
+            RowLevel::Child | RowLevel::Descendant(_) => !self.is_collapsed(entry.section),
         }
+    }
+
+    /// Rebuilds the `gio::ListStore` from `imp.entries` and `imp.hidden_rows`,
+    /// omitting rows inside collapsed sections.
+    pub(super) fn sync_visible_store(&self) {
+        let entries = self.imp().entries.borrow();
+        let hidden_rows = self.imp().hidden_rows.borrow();
+        let mut items = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            if !self.is_entry_visible(entry) {
+                continue;
+            }
+            let hidden = hidden_rows.get(index).copied().unwrap_or_default();
+            items.push(self.make_row_item(entry, hidden, index));
+        }
+        drop(hidden_rows);
+        drop(entries);
+        let store = self.store();
+        store.splice(0, store.n_items(), &items);
+    }
+
+    /// Replaces the rows.
+    #[cfg(test)]
+    pub(super) fn set_entries(&self, entries: Vec<SidebarEntry>) {
+        let hidden = vec![HiddenRow::Shown; entries.len()];
+        self.set_entries_and_hidden(entries, hidden);
     }
 
     /// Replaces the rows with `rows`, dimming the hidden ones shown, and
@@ -578,12 +820,6 @@ impl Sidebar {
         else {
             return false;
         };
-        let Ok(position) = i32::try_from(index) else {
-            return false;
-        };
-        let Some(old) = self.list().row_at_index(position) else {
-            return false;
-        };
         if let Some((cached, _)) = imp
             .base_rows
             .borrow_mut()
@@ -593,39 +829,31 @@ impl Sidebar {
             *cached = entry.clone();
         }
         imp.entries.borrow_mut()[index] = entry;
-        let row = {
-            let entries = imp.entries.borrow();
-            let entry = &entries[index];
-            self.build_sidebar_row(entry)
-        };
-        let hidden = imp.hidden_rows.borrow().get(index).copied().unwrap_or_default();
-        if hidden != HiddenRow::Shown {
-            row.add_css_class(HIDDEN_ROW_CLASS);
-        }
-        let (selected, focused) = (old.is_selected(), old.has_focus());
-        let list = self.list();
-        list.remove(&old);
-        list.insert(&row, position);
-        if selected {
-            list.select_row(Some(&row));
-        }
-        if focused {
-            row.grab_focus();
+        let was_selected = self.selected_entry_index() == Some(index);
+        let was_focused = self.focused_entry_index() == Some(index);
+        if let Some(vis_pos) = self.visible_position_of(index) {
+            let item = {
+                let entries = imp.entries.borrow();
+                let hidden = imp.hidden_rows.borrow().get(index).copied().unwrap_or_default();
+                self.make_row_item(&entries[index], hidden, index)
+            };
+            self.store().splice(vis_pos, 1, &[item]);
+            if was_selected {
+                self.selection().set_selected(vis_pos);
+            }
+            if was_focused {
+                self.focus_entry(index);
+            }
         }
         true
     }
 
-    /// Dims the rows `hidden` marks and remembers them for the menus.
-    fn mark_hidden(&self, hidden: Vec<HiddenRow>) {
-        let mut child = self.list().first_child();
-        for state in &hidden {
-            let Some(widget) = child else { break };
-            child = widget.next_sibling();
-            if *state != HiddenRow::Shown {
-                widget.add_css_class(HIDDEN_ROW_CLASS);
-            }
-        }
+    /// Replaces `entries` and `hidden` in one store splice.
+    pub(super) fn set_entries_and_hidden(&self, entries: Vec<SidebarEntry>, hidden: Vec<HiddenRow>) {
+        self.imp().entries.replace(entries);
         self.imp().hidden_rows.replace(hidden);
+        self.imp().drawn_look.set(Some(self.row_look()));
+        self.sync_visible_store();
     }
 
     /// How the rows are drawn now: their icon size and whether drives show
@@ -649,13 +877,14 @@ impl Sidebar {
         if self.imp().icon_size.replace(size) == size {
             return;
         }
-        let entries = self.imp().entries.borrow().clone();
-        let hidden = self.imp().hidden_rows.borrow().clone();
-        let selected = self.list().selected_row().map(|row| row.index());
-        self.set_entries(entries);
-        self.mark_hidden(hidden);
-        let row = selected.and_then(|index| self.list().row_at_index(index));
-        self.list().select_row(row.as_ref());
+        let selected = self.selected_entry_index();
+        self.imp().drawn_look.set(Some(self.row_look()));
+        self.sync_visible_store();
+        if let Some(entry_index) = selected {
+            if let Some(vis_pos) = self.visible_position_of(entry_index) {
+                self.selection().set_selected(vis_pos);
+            }
+        }
     }
 
     /// Highlights the row for `uri`, else the closest place that holds it
@@ -678,10 +907,11 @@ impl Sidebar {
             let closest = location.as_deref().and_then(|uri| closest_place(&entries, uri));
             closest.map(|index| self.shown_holder(&entries, index))
         };
-        let row = index
-            .and_then(|index| i32::try_from(index).ok())
-            .and_then(|index| self.list().row_at_index(index));
-        self.list().select_row(row.as_ref());
+        let vis_pos = index.and_then(|index| self.visible_position_of(index));
+        match vis_pos {
+            Some(pos) => self.selection().set_selected(pos),
+            None => self.selection().set_selected(gtk::INVALID_LIST_POSITION),
+        }
     }
 
     /// The labels shown, for tests.
@@ -689,6 +919,58 @@ impl Sidebar {
     pub(super) fn labels(&self) -> Vec<String> {
         let entries = self.imp().entries.borrow();
         entries.iter().map(|entry| entry.label.clone()).collect()
+    }
+
+    /// Label of the currently selected row, for tests.
+    #[cfg(test)]
+    pub(in crate::window) fn selected_label(&self) -> Option<String> {
+        let index = self.selected_entry_index()?;
+        self.imp().entries.borrow().get(index).map(|e| e.label.clone())
+    }
+
+    /// The realized `GtkListView` row widget at logical `index`, for tests.
+    #[cfg(test)]
+    pub(in crate::window) fn row_widget_at(&self, index: usize) -> Option<gtk::Widget> {
+        self.realized_row_for_entry(index).map(|(w, _)| w)
+    }
+
+    /// Scrolls to a place and waits for GTK to lay out its recycled row.
+    #[cfg(test)]
+    pub(in crate::window) fn scroll_to_row_for_test(&self, index: usize) -> gtk::Widget {
+        let pos = self.visible_position_of(index).expect("the place is shown");
+        self.list().scroll_to(pos, gtk::ListScrollFlags::NONE, None);
+        if let Some(window) = self.root().and_downcast::<BrowserWindow>() {
+            crate::test_support::harness::wait_for_frames(&window, 2);
+        }
+        crate::test_support::harness::wait_until("the place's row to be allocated", || {
+            self.row_widget_at(index)
+                .is_some_and(|row| row.is_mapped() && row.height() > 0)
+        });
+        self.row_widget_at(index).expect("the place has a row")
+    }
+
+    /// All currently realized `GtkListView` row widgets in visual order, for tests.
+    #[cfg(test)]
+    pub(in crate::window) fn realized_rows(&self) -> Vec<gtk::Widget> {
+        let mut rows = Vec::new();
+        let mut child = self.list().first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if sidebar_row_of(&widget).is_some_and(|row| row.entry_index().is_some()) {
+                rows.push(widget);
+            }
+        }
+        rows
+    }
+
+    /// Activates the row at logical `index`, for tests.
+    #[cfg(test)]
+    pub(in crate::window) fn activate_row_at(&self, index: usize) -> bool {
+        let Some(vis_pos) = self.visible_position_of(index) else {
+            return false;
+        };
+        self.list().emit_by_name::<()>("activate", &[&vis_pos]);
+        true
     }
 }
 

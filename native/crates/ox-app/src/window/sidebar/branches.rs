@@ -20,7 +20,7 @@ use crate::volumes::VolumeKind;
 use crate::window::place_menus::PlaceMenu;
 
 use super::entries::{RowLevel, RowTarget, Section, SidebarEntry};
-use super::{row, BrowserWindow, HiddenRow, Sidebar};
+use super::{BrowserWindow, HiddenRow, Sidebar, SidebarRowItem};
 
 /// Maximum direct subfolders proactively pre-cached after a folder finishes listing.
 const MAX_PREFETCH_SUBFOLDERS: usize = 12;
@@ -30,7 +30,7 @@ const PREFETCH_DEBOUNCE: Duration = Duration::from_millis(200);
 #[derive(Debug, Default)]
 pub(super) struct Branches {
     options: FolderTreeOptions,
-    expanded: HashSet<String>,
+    pub(super) expanded: HashSet<String>,
     folders: HashMap<String, Vec<SidebarEntry>>,
     loading: HashMap<String, u64>,
     has_children: HashMap<String, bool>,
@@ -58,7 +58,7 @@ impl Sidebar {
         }
     }
 
-    fn drive_key(&self, entry: &SidebarEntry) -> Option<String> {
+    pub(super) fn drive_key(&self, entry: &SidebarEntry) -> Option<String> {
         if entry.section != Section::ThisPc {
             return None;
         }
@@ -84,32 +84,9 @@ impl Sidebar {
         Some(gio::File::for_uri(&uri).uri().to_string())
     }
 
-    pub(super) fn build_sidebar_row(&self, entry: &SidebarEntry) -> gtk::ListBoxRow {
-        let branch = self
-            .branch_options()
-            .shown
-            .then(|| self.drive_key(entry))
-            .flatten();
-        let expanded = branch
-            .as_ref()
-            .map(|uri| self.imp().branches.borrow().expanded.contains(uri));
-        let can_expand = branch.as_ref().is_some_and(|uri| self.has_children(uri));
-        let row = row::sidebar_row(entry, self.row_look(), self.is_collapsed(entry.section), expanded);
-        if let Some((uri, expanded)) = branch.zip(expanded) {
-            if let Some(chevron) = row::chevron(&row) {
-                chevron.set_visible(can_expand);
-                row.update_state(&[gtk::accessible::State::Expanded(can_expand.then_some(expanded))]);
-                chevron.connect_clicked(glib::clone!(
-                    #[weak(rename_to = sidebar)]
-                    self,
-                    move |_| {
-                        let is_expanded = sidebar.imp().branches.borrow().expanded.contains(&uri);
-                        sidebar.set_branch(&uri, !is_expanded);
-                    }
-                ));
-            }
-        }
-        row
+    pub(super) fn toggle_branch(&self, uri: &str) {
+        let is_expanded = self.imp().branches.borrow().expanded.contains(uri);
+        self.set_branch(uri, !is_expanded);
     }
 
     fn tree_cache(&self) -> Option<Arc<TreeCache>> {
@@ -118,7 +95,7 @@ impl Sidebar {
             .map(|window| window.context().tree_cache())
     }
 
-    fn has_children(&self, uri: &str) -> bool {
+    pub(super) fn has_children(&self, uri: &str) -> bool {
         let show_hidden = self.branch_options().show_hidden;
         let branches = self.imp().branches.borrow();
         if let Some(children) = branches.folders.get(uri) {
@@ -153,37 +130,15 @@ impl Sidebar {
         if !self.branch_options().auto_scroll {
             return;
         }
-        let Some(row) = self
-            .list()
-            .selected_row()
-            .filter(|row| row.has_css_class("branch"))
-        else {
+        let position = self.selection().selected();
+        let Some(item) = self.selection().selected_item().and_downcast::<SidebarRowItem>() else {
             return;
         };
-        let exact = {
-            let entries = self.imp().entries.borrow();
-            let location = self.imp().location.borrow();
-            usize::try_from(row.index()).ok().and_then(|index| entries.get(index))
-                .is_some_and(|entry| matches!(&entry.target, RowTarget::Location(uri) if Some(uri) == location.as_ref()))
-        };
-        if exact && row.is_mapped() {
-            row.add_tick_callback(|row, _| {
-                if row.is_selected() && row.height() > 0 {
-                    if let Some(viewport) = row
-                        .ancestor(gtk::Viewport::static_type())
-                        .and_downcast::<gtk::Viewport>()
-                    {
-                        if let Some(bounds) = row.compute_bounds(&viewport) {
-                            let Some(adjustment) = viewport.vadjustment() else {
-                                return glib::ControlFlow::Break;
-                            };
-                            let top = f64::from(bounds.y()) + adjustment.value();
-                            adjustment.clamp_page(top, top + f64::from(bounds.height()));
-                        }
-                    }
-                }
-                glib::ControlFlow::Break
-            });
+        let location = self.imp().location.borrow();
+        if item.branch_expanded().is_some()
+            && matches!(&item.entry().target, RowTarget::Location(uri) if Some(uri) == location.as_ref())
+        {
+            self.list().scroll_to(position, gtk::ListScrollFlags::NONE, None);
         }
     }
 
@@ -202,8 +157,7 @@ impl Sidebar {
             }
         }
         let (entries, hidden) = rows.into_iter().unzip();
-        self.set_entries(entries);
-        self.mark_hidden(hidden);
+        self.set_entries_and_hidden(entries, hidden);
         self.highlight_location();
         self.start_branch_probe();
         if let Some(target) = focused {
@@ -213,11 +167,8 @@ impl Sidebar {
                 .borrow()
                 .iter()
                 .position(|entry| entry.target == target);
-            if let Some(row) = index.and_then(|index| self.list().row_at_index(i32::try_from(index).ok()?)) {
-                if row.is_visible() {
-                    row.grab_focus();
-                    self.highlight_location();
-                }
+            if let Some(index) = index {
+                self.focus_entry(index);
             }
         }
     }
@@ -317,13 +268,15 @@ impl Sidebar {
         let expanded = self.imp().branches.borrow().expanded.contains(uri);
         for (index, entry) in self.imp().entries.borrow().iter().enumerate() {
             if self.drive_key(entry).as_deref() == Some(uri) {
-                if let Some(row) = i32::try_from(index)
-                    .ok()
-                    .and_then(|index| self.list().row_at_index(index))
+                if let Some(item) = self
+                    .visible_position_of(index)
+                    .and_then(|position| self.store().item(position))
+                    .and_downcast::<SidebarRowItem>()
+                    .filter(|item| item.branch_expanded().is_some())
                 {
-                    if let Some(chevron) = row::chevron(&row) {
-                        chevron.set_visible(visible);
-                        row.update_state(&[gtk::accessible::State::Expanded(visible.then_some(expanded))]);
+                    item.set_can_expand(visible);
+                    if let Some((_, row)) = self.realized_row_for_entry(index) {
+                        row.set_expanded_visual(&entry.label, expanded, visible);
                     }
                 }
             }
@@ -511,53 +464,7 @@ impl Sidebar {
         let Some((index, parent_label, parent_depth, parent_hidden)) = target_info else {
             return false;
         };
-        let Ok(parent_pos) = i32::try_from(index) else {
-            return false;
-        };
-        let Some(parent_row) = self.list().row_at_index(parent_pos) else {
-            return false;
-        };
-        if let Some(chevron) = row::chevron(&parent_row) {
-            row::draw_named_chevron(&chevron, &parent_label, expand);
-            parent_row.update_state(&[gtk::accessible::State::Expanded(Some(expand))]);
-        }
-
-        if !expand {
-            let descendant_count = {
-                let entries = self.imp().entries.borrow();
-                entries[index + 1..]
-                    .iter()
-                    .take_while(|entry| {
-                        entry.section == Section::ThisPc && entry.level.depth() > parent_depth
-                    })
-                    .count()
-            };
-            if descendant_count > 0 {
-                let list = self.list();
-                let mut next = parent_row.next_sibling();
-                for _ in 0..descendant_count {
-                    let Some(widget) = next else { break };
-                    next = widget.next_sibling();
-                    list.remove(&widget);
-                }
-                self.imp()
-                    .entries
-                    .borrow_mut()
-                    .drain(index + 1..index + 1 + descendant_count);
-                let mut hidden_rows = self.imp().hidden_rows.borrow_mut();
-                let end = (index + 1 + descendant_count).min(hidden_rows.len());
-                if index + 1 < end {
-                    hidden_rows.drain(index + 1..end);
-                }
-            }
-            self.highlight_location();
-            return true;
-        }
-
-        // Prime from persistent TreeCache into branches.folders if needed so
-        // cached folders expand in 0 ms without waiting for a rebuild.
-        let needs_prime = !self.imp().branches.borrow().folders.contains_key(uri);
-        if needs_prime {
+        if expand && !self.imp().branches.borrow().folders.contains_key(uri) {
             let hidden = self.branch_options().show_hidden;
             if let Some(folder) = self.tree_cache().and_then(|cache| cache.get(uri)) {
                 let entries = sidebar_entries_from_cached(&folder, hidden);
@@ -569,56 +476,87 @@ impl Sidebar {
             }
         }
 
-        let mut new_rows = Vec::new();
-        {
-            let branches = self.imp().branches.borrow();
-            branches.append(&mut new_rows, uri, parent_depth + 1, parent_hidden);
-        }
-        if new_rows.is_empty() {
-            return true;
-        }
-        let (new_entries, new_hidden): (Vec<_>, Vec<_>) = new_rows.into_iter().unzip();
-        let built: Vec<gtk::ListBoxRow> = new_entries
+        let start = index + 1;
+        let removed = self.imp().entries.borrow()[start..]
             .iter()
-            .zip(new_hidden.iter())
-            .map(|(entry, state)| {
-                let row = self.build_sidebar_row(entry);
-                if *state != HiddenRow::Shown {
-                    row.add_css_class(super::HIDDEN_ROW_CLASS);
-                }
-                row
-            })
+            .take_while(|entry| entry.section == Section::ThisPc && entry.level.depth() > parent_depth)
+            .count();
+        let mut rows = Vec::new();
+        if expand {
+            self.imp()
+                .branches
+                .borrow()
+                .append(&mut rows, uri, parent_depth + 1, parent_hidden);
+        }
+
+        let store = self.store();
+        let position = self.visible_position_of(index);
+        if let Some(item) = position
+            .and_then(|position| store.item(position))
+            .and_downcast::<SidebarRowItem>()
+        {
+            let can_expand = self.has_children(uri);
+            item.set_branch_expanded(Some(expand));
+            item.set_can_expand(can_expand);
+            if let Some((_, row)) = self.realized_row_for_entry(index) {
+                row.set_expanded_visual(&parent_label, expand, can_expand);
+            }
+        }
+
+        let removed_visible = if self.is_collapsed(Section::ThisPc) {
+            0
+        } else {
+            u32::try_from(removed).expect("visible descendants fit in the list model")
+        };
+        let items: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, (entry, _))| self.is_entry_visible(entry))
+            .map(|(offset, (entry, hidden))| self.make_row_item(entry, *hidden, start + offset))
             .collect();
-        // Update backing vectors before inserting so GTK's header_func sees the new entries.
+        let added = rows.len();
+        let (entries, hidden): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         self.imp()
             .entries
             .borrow_mut()
-            .splice(index + 1..index + 1, new_entries);
-        {
-            let mut hidden_rows = self.imp().hidden_rows.borrow_mut();
-            let pos = (index + 1).min(hidden_rows.len());
-            hidden_rows.splice(pos..pos, new_hidden);
-        }
-        let list = self.list();
-        for (offset, row) in built.iter().enumerate() {
-            if let Ok(insert_at) = i32::try_from(index + 1 + offset) {
-                list.insert(row, insert_at);
+            .splice(start..start + removed, entries);
+        self.imp()
+            .hidden_rows
+            .borrow_mut()
+            .splice(start..start + removed, hidden);
+
+        // Even a collapsed section changes the logical indices of later items.
+        let splice_at = position.map_or_else(
+            || {
+                (0..store.n_items())
+                    .find(|&pos| {
+                        store
+                            .item(pos)
+                            .and_downcast::<SidebarRowItem>()
+                            .is_some_and(|item| item.entry_index() >= start)
+                    })
+                    .unwrap_or_else(|| store.n_items())
+            },
+            |position| position + 1,
+        );
+        if added != removed {
+            for pos in splice_at + removed_visible..store.n_items() {
+                if let Some(item) = store.item(pos).and_downcast::<SidebarRowItem>() {
+                    item.set_entry_index(item.entry_index() - removed + added);
+                }
             }
+        }
+        if removed_visible > 0 || !items.is_empty() {
+            store.splice(splice_at, removed_visible, &items);
         }
         self.highlight_location();
         true
     }
 
-    /// Refreshes the rendered children of an already-expanded branch in place
-    /// without rebuilding the rest of the sidebar.
+    /// Refreshes an expanded branch with a single model splice.
     fn replace_branch_children_in_place(&self, uri: &str) -> bool {
-        if !self.imp().branches.borrow().expanded.contains(uri) {
-            return true;
-        }
-        if !self.toggle_branch_in_place(uri, false) {
-            return false;
-        }
-        self.toggle_branch_in_place(uri, true)
+        let expanded = self.imp().branches.borrow().expanded.contains(uri);
+        !expanded || self.toggle_branch_in_place(uri, true)
     }
 
     fn load_branch(&self, uri: String) {

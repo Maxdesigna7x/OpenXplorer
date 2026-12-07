@@ -299,13 +299,7 @@ impl BrowserWindow {
     /// nothing to focus.
     fn enter_stop(&self, stop: Stop, direction: gtk::DirectionType) -> bool {
         match stop {
-            Stop::Places => {
-                let list = self.sidebar().list();
-                match list.selected_row() {
-                    Some(row) => row.grab_focus(),
-                    None => list.child_focus(gtk::DirectionType::TabForward),
-                }
-            }
+            Stop::Places => self.sidebar().focus_selected_or_first(),
             // The tab in front, the strip's one stop (ACC-008), before its
             // Close button; GTK would go to the button first.
             Stop::Tabs => {

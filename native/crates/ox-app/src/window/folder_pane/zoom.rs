@@ -615,8 +615,8 @@ mod tests {
         test.window.show_view(FolderView::from_key("small").unwrap());
         wait_for_frames(pane, 3);
 
-        let sidebar_list = test.window.sidebar().list();
-        let first_row_before = sidebar_list.row_at_index(0).expect("sidebar has rows");
+        let sidebar = test.window.sidebar();
+        let first_row_before = sidebar.row_widget_at(0).expect("sidebar has rows");
         let places_changed = Rc::new(Cell::new(0u32));
         let count = Rc::clone(&places_changed);
         let handler = test.context.connect_places_changed(move || {
@@ -638,7 +638,7 @@ mod tests {
             0,
             "zooming should not emit places-changed and redraw the sidebar"
         );
-        let first_row_after = sidebar_list.row_at_index(0).expect("sidebar still has rows");
+        let first_row_after = sidebar.row_widget_at(0).expect("sidebar still has rows");
         assert_eq!(
             first_row_before, first_row_after,
             "sidebar row widgets must stay intact during zoom"

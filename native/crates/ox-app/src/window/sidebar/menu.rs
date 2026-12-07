@@ -226,11 +226,9 @@ impl Sidebar {
         y: f64,
         style: MenuStyle,
     ) -> Option<(Vec<MenuEntry>, Vec<MenuItem>)> {
-        #[expect(clippy::cast_possible_truncation, reason = "pointer positions are small")]
-        let Some(row) = self.list().row_at_y(y as i32) else {
+        let Some(index) = self.entry_index_at_y(y) else {
             return Some((empty_space_menu(self.imp().anything_hidden.get()), Vec::new()));
         };
-        let index = usize::try_from(row.index()).ok()?;
         let entries = self.imp().entries.borrow();
         let entry = entries.get(index)?;
         let hidden = self
