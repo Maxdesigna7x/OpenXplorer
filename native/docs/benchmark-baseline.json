@@ -1,0 +1,174 @@
+{
+  "commit": "6f733bf",
+  "timestamp": "2026-12-07T20:16:20.279177+00:00",
+  "metrics": {
+    "list_cold_1000_files": {
+      "p50_ms": 327.61,
+      "p95_ms": 327.61,
+      "min_ms": 327.61,
+      "max_ms": 327.61,
+      "n": 1,
+      "note": "cold enumerate + populate"
+    },
+    "list_cached_visible_1000_files": {
+      "p50_ms": 83.1,
+      "p95_ms": 83.1,
+      "min_ms": 83.1,
+      "max_ms": 83.1,
+      "n": 1,
+      "note": "DirectoryCache immediate rows"
+    },
+    "list_cached_reconcile_1000_files": {
+      "p50_ms": 227.76,
+      "p95_ms": 227.76,
+      "min_ms": 227.76,
+      "max_ms": 227.76,
+      "n": 1,
+      "note": "DirectoryCache + background reconcile"
+    },
+    "list_cold_5000_files": {
+      "p50_ms": 625.97,
+      "p95_ms": 625.97,
+      "min_ms": 625.97,
+      "max_ms": 625.97,
+      "n": 1,
+      "note": "cold enumerate + populate"
+    },
+    "list_cached_visible_5000_files": {
+      "p50_ms": 6.18,
+      "p95_ms": 6.18,
+      "min_ms": 6.18,
+      "max_ms": 6.18,
+      "n": 1,
+      "note": "DirectoryCache immediate rows"
+    },
+    "list_cached_reconcile_5000_files": {
+      "p50_ms": 558.73,
+      "p95_ms": 558.73,
+      "min_ms": 558.73,
+      "max_ms": 558.73,
+      "n": 1,
+      "note": "DirectoryCache + background reconcile"
+    },
+    "selected_count_5000_files": {
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "min_ms": 0.0,
+      "max_ms": 0.0,
+      "n": 5,
+      "note": "O(1) bitset.size()"
+    },
+    "selection_summary_5000_files": {
+      "p50_ms": 0.67,
+      "p95_ms": 0.7,
+      "min_ms": 0.63,
+      "max_ms": 0.7,
+      "n": 5,
+      "note": "BitsetIter summary()"
+    },
+    "invert_selection_5000_files": {
+      "p50_ms": 32.53,
+      "p95_ms": 33.08,
+      "min_ms": 27.97,
+      "max_ms": 33.08,
+      "n": 5,
+      "note": "invert selection on 5000 files"
+    },
+    "select_none_5000_files": {
+      "p50_ms": 0.02,
+      "p95_ms": 0.02,
+      "min_ms": 0.02,
+      "max_ms": 0.02,
+      "n": 5,
+      "note": "clear selection on 5000 files"
+    },
+    "scroll_step_large_icons_1000": {
+      "p50_ms": 70.63,
+      "p95_ms": 199.33,
+      "min_ms": 38.86,
+      "max_ms": 230.04,
+      "n": 20,
+      "note": "20 scroll steps in Large Icons"
+    },
+    "window_resize_reflow_1000": {
+      "p50_ms": 162.7,
+      "p95_ms": 177.55,
+      "min_ms": 114.37,
+      "max_ms": 177.55,
+      "n": 4,
+      "note": "resize reflow in Large Icons"
+    },
+    "sidebar_tree_first_expand_100": {
+      "p50_ms": 41.52,
+      "p95_ms": 41.52,
+      "min_ms": 41.52,
+      "max_ms": 41.52,
+      "n": 1,
+      "note": "cold expand 100 subfolders"
+    },
+    "sidebar_tree_collapse_100_inplace": {
+      "p50_ms": 8.2,
+      "p95_ms": 9.31,
+      "min_ms": 7.41,
+      "max_ms": 9.31,
+      "n": 10,
+      "note": "repeated collapse 100 subfolders"
+    },
+    "sidebar_tree_expand_100_inplace": {
+      "p50_ms": 35.67,
+      "p95_ms": 38.55,
+      "min_ms": 33.36,
+      "max_ms": 38.55,
+      "n": 10,
+      "note": "repeated expand 100 subfolders"
+    },
+    "tab_switch_8_tabs": {
+      "p50_ms": 296.18,
+      "p95_ms": 353.79,
+      "min_ms": 275.25,
+      "max_ms": 355.93,
+      "n": 16,
+      "note": "cycle across 8 populated tabs"
+    },
+    "tab_close": {
+      "p50_ms": 303.7,
+      "p95_ms": 321.66,
+      "min_ms": 286.64,
+      "max_ms": 321.66,
+      "n": 7,
+      "note": "close 7 tabs"
+    },
+    "tree_revalidate_unchanged_mtime": {
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "min_ms": 0.0,
+      "max_ms": 0.0,
+      "n": 20,
+      "note": "1-stat mtime check"
+    },
+    "tree_cache_sqlite_reopen_300_dirs": {
+      "p50_ms": 1.39,
+      "p95_ms": 1.39,
+      "min_ms": 1.39,
+      "max_ms": 1.39,
+      "n": 1,
+      "note": "SQLite WAL async warm load"
+    },
+    "zoom_step_500_files": {
+      "p50_ms": 297.2,
+      "p95_ms": 431.56,
+      "min_ms": 168.1,
+      "max_ms": 431.56,
+      "n": 8,
+      "note": "zoom_view(+1/-1) to next frame"
+    },
+    "window_close": {
+      "p50_ms": 2.18,
+      "p95_ms": 2.62,
+      "min_ms": 1.96,
+      "max_ms": 2.62,
+      "n": 5,
+      "note": "BrowserWindow close + settle"
+    }
+  }
+}
