@@ -19,7 +19,7 @@
 //! the folder itself only, by name. The caller runs it off the main
 //! thread and cancels it when the search changes.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::mem;
 
 use gio::prelude::*;
@@ -31,7 +31,7 @@ use super::mounts::read_mounts;
 use super::pattern::NamePattern;
 use super::policy::{IndexScope, RootStorage};
 use super::root::HiddenItems;
-use crate::entry::{entry_from_info, Entry, EntryError, EntryKind, ATTRIBUTES};
+use crate::entry::{entry_from_info, listing_attributes_for, Entry, EntryError};
 use crate::location::normalise;
 
 /// Deepest level walked below the searched folder (`MAX_DEPTH` of a scan).
@@ -82,6 +82,8 @@ pub fn walks_subfolders(folder: &str) -> bool {
 pub struct LiveSearchEnd {
     /// More items matched than the limit; the walk stopped early.
     pub is_truncated: bool,
+    /// Matching items before the requested page.
+    pub skipped: usize,
 }
 
 /// A folder waiting to be read, and how deep it is.
@@ -102,12 +104,37 @@ pub fn walk_search(
     cancellable: &gio::Cancellable,
     found: &mut dyn FnMut(Vec<Entry>),
 ) -> Result<LiveSearchEnd, SearchError> {
+    walk_search_page(search, cancellable, LiveSearchPage::default(), found)
+}
+
+/// Boundaries for the live portion of a search that has already consulted indexes.
+#[derive(Default)]
+pub struct LiveSearchPage<'a> {
+    /// Subtrees already covered by an index. The folder itself can still match.
+    pub covered_folders: Option<&'a HashSet<String>>,
+    /// Matches supplied by a preceding source, including those before the page.
+    pub indexed_hits: Option<&'a HashSet<String>>,
+    /// New matches to skip before reporting the page.
+    pub offset: usize,
+}
+
+/// Walks a folder, applying index coverage and an offset before emitting matches.
+///
+/// # Errors
+/// The folder could not be opened or the search was cancelled.
+pub fn walk_search_page(
+    search: &LiveSearch,
+    cancellable: &gio::Cancellable,
+    page: LiveSearchPage<'_>,
+    found: &mut dyn FnMut(Vec<Entry>),
+) -> Result<LiveSearchEnd, SearchError> {
     let folder = normalise(&search.folder)?;
     let mounts = read_mounts()?;
     let is_local = RootStorage::of(&folder, Some(&mounts)) == RootStorage::Local;
     let mut walk = Walk {
         search,
-        scope: IndexScope::for_walk(&folder, &mounts),
+        scope: IndexScope::for_walk(&folder, &mounts).cancelled_by(cancellable),
+        page,
         is_local,
         cancellable,
         found,
@@ -137,6 +164,7 @@ pub fn walk_search(
 /// The state of one walk.
 struct Walk<'a> {
     search: &'a LiveSearch,
+    page: LiveSearchPage<'a>,
     /// What a scan of the searched folder would index.
     scope: IndexScope,
     /// Whether the searched folder is on this computer's own disks; only
@@ -153,8 +181,24 @@ impl Walk<'_> {
     /// or `None` once more than the limit matched.
     fn read(&mut self, folder: &PendingFolder) -> Result<Option<Vec<PendingFolder>>, SearchError> {
         let file = gio::File::for_uri(&folder.uri);
+        let details = listing_attributes_for(&folder.uri);
+        // On a slow disk, asking for times, sizes and permissions on every
+        // entry needlessly reads metadata for the overwhelming majority of
+        // names. Read it for the matches that can actually be displayed.
+        let prefilter =
+            self.is_local && self.search.search_in == SearchIn::Names && !self.search.pattern.is_empty();
+        let attributes = if prefilter {
+            "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::is-virtual"
+        } else {
+            details
+        };
+        let flags = if prefilter {
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS
+        } else {
+            gio::FileQueryInfoFlags::NONE
+        };
         let enumerator = file
-            .enumerate_children(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, Some(self.cancellable))
+            .enumerate_children(attributes, flags, Some(self.cancellable))
             .map_err(EntryError::from)?;
         let mut subfolders = Vec::new();
         let outcome = loop {
@@ -168,13 +212,39 @@ impl Walk<'_> {
             if self.search.hidden_items == HiddenItems::Skip && info.boolean("standard::is-hidden") {
                 continue;
             }
-            let entry = entry_from_info(&enumerator.child(&info), &info);
-            if self.search.subfolders && self.enters(&entry) && folder.depth < MAX_DEPTH {
-                subfolders.push(PendingFolder {
-                    uri: entry.uri.clone(),
-                    depth: folder.depth + 1,
-                });
+            let child = enumerator.child(&info);
+            if self.search.subfolders
+                && folder.depth < MAX_DEPTH
+                && self.is_local
+                && info.file_type() == gio::FileType::Directory
+                && !info.is_symlink()
+                && !info.boolean("standard::is-virtual")
+            {
+                let uri = child.uri();
+                if self.enters(&uri) {
+                    subfolders.push(PendingFolder {
+                        uri: uri.into(),
+                        depth: folder.depth + 1,
+                    });
+                }
             }
+            let info = if prefilter {
+                if !self
+                    .search
+                    .pattern
+                    .matches_lowercase(&info.display_name().to_lowercase(), "")
+                {
+                    continue;
+                }
+                match child.query_info(details, gio::FileQueryInfoFlags::NONE, Some(self.cancellable)) {
+                    Ok(info) => info,
+                    Err(_) if self.cancellable.is_cancelled() => break Err(SearchError::Cancelled),
+                    Err(_) => continue,
+                }
+            } else {
+                info
+            };
+            let entry = entry_from_info(&child, &info);
             if self.matches(&entry) && !self.keep(entry) {
                 break Ok(None);
             }
@@ -184,18 +254,25 @@ impl Walk<'_> {
         Ok(outcome?.map(|()| subfolders))
     }
 
-    /// Whether the walk enters `entry`: a real folder, not a link, a share
-    /// or shortcut, inside what a scan would index.
-    fn enters(&self, entry: &Entry) -> bool {
-        let is_real_folder = entry.kind == EntryKind::Directory && !entry.is_symlink && !entry.is_virtual;
-        self.is_local && is_real_folder && self.scope.admits(&entry.uri)
+    /// Whether an actual directory lies inside the part of the disk being walked.
+    fn enters(&self, uri: &str) -> bool {
+        !self
+            .page
+            .covered_folders
+            .is_some_and(|folders| folders.contains(uri))
+            && self.scope.admits(uri)
     }
 
     /// Whether `entry` matches: by name, or, in a search of contents, by
     /// its name and its text together. Only local files are read.
     fn matches(&self, entry: &Entry) -> bool {
         let search = self.search;
-        if !search.filter.matches(entry) {
+        if self
+            .page
+            .indexed_hits
+            .is_some_and(|hits| hits.contains(&entry.uri))
+            || !search.filter.matches(entry)
+        {
             return false;
         }
         let name = entry.name.to_lowercase();
@@ -209,7 +286,11 @@ impl Walk<'_> {
     /// Keeps a match; false once more than the limit matched.
     fn keep(&mut self, entry: Entry) -> bool {
         self.matched += 1;
-        if self.matched > self.search.limit {
+        let position = self.matched.saturating_sub(self.page.offset);
+        if position == 0 {
+            return true;
+        }
+        if position > self.search.limit {
             return false;
         }
         self.batch.push(entry);
@@ -229,7 +310,10 @@ impl Walk<'_> {
     /// Hands the last matches over and says how the walk ended.
     fn end(mut self, is_truncated: bool) -> LiveSearchEnd {
         self.hand_over();
-        LiveSearchEnd { is_truncated }
+        LiveSearchEnd {
+            is_truncated,
+            skipped: self.matched.min(self.page.offset),
+        }
     }
 }
 

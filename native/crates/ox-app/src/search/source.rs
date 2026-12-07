@@ -96,7 +96,7 @@ impl SearchSource {
                 ox_core::i18n::gettext_static("Current folder + cached subfolders")
             }
             SearchSource::Cache => ox_core::i18n::gettext_static("Cached names & paths"),
-            SearchSource::LocalDisks => ox_core::i18n::gettext_static("Indexed local disks"),
+            SearchSource::LocalDisks => ox_core::i18n::gettext_static("Local disks"),
         }
     }
 }

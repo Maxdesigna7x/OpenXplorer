@@ -2724,7 +2724,7 @@ msgid "No items found in this folder or its subfolders."
 msgstr ""
 
 #: crates/ox-app/src/search/report.rs
-msgid "No matches on the indexed local disks. Check which disks are indexed in Search settings."
+msgid "No matches on the available local disks."
 msgstr ""
 
 #: crates/ox-app/src/search/report.rs
@@ -2765,7 +2765,7 @@ msgid "Current folder only"
 msgstr ""
 
 #: crates/ox-app/src/search/source.rs
-msgid "Indexed local disks"
+msgid "Local disks"
 msgstr ""
 
 #: crates/ox-app/src/search/source.rs
@@ -6434,7 +6434,7 @@ msgstr ""
 
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-app/src/window/folder_search.rs
-msgid "Indexed local disks · Page {page}"
+msgid "Local disks · Page {page}"
 msgstr ""
 
 #: crates/ox-app/src/window/folder_size_scan.rs

@@ -162,10 +162,12 @@ impl FolderSearch {
                 SearchSource::CurrentFolderOnly
             };
         }
-        if source == SearchSource::CurrentFolder && !walks_subfolders(folder) {
-            SearchSource::CurrentFolderOnly
-        } else {
-            source
+        match source {
+            SearchSource::CurrentFolder if !walks_subfolders(folder) => SearchSource::CurrentFolderOnly,
+            SearchSource::CurrentFolderAndCachedSubfolders if walks_subfolders(folder) => {
+                SearchSource::CurrentFolder
+            }
+            _ => source,
         }
     }
 

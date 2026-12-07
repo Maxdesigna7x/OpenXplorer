@@ -99,9 +99,12 @@ pub use contents::SearchIn;
 pub use error::SearchError;
 pub use facets::{DateFacet, FacetMatcher, KindFacet, SearchFacets, SizeFacet};
 pub use frequent::FrequentIndexing;
-pub use fsearch::FsearchSnapshot;
+pub use fsearch::{FsearchPage, FsearchScope, FsearchSnapshot};
 pub use index::SearchIndex;
-pub use live::{matches_by_contents, walk_search, walks_subfolders, LiveSearch, LiveSearchEnd};
+pub use live::{
+    matches_by_contents, walk_search, walk_search_page, walks_subfolders, LiveSearch, LiveSearchEnd,
+    LiveSearchPage,
+};
 pub use pattern::{is_wildcard, NamePattern};
 pub use pins::PinIndexing;
 pub use query::{

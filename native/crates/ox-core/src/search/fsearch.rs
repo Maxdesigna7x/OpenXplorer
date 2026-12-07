@@ -3,9 +3,10 @@
 //! The search keeps names and metadata in memory; it never copies the database
 //! to another disk or changes `FSearch`'s configuration.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, BufReader, Read};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,20 @@ use crate::location::file_uri;
 const MAX_SNAPSHOT_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000_000;
 const NO_PARENT: u32 = u32::MAX;
+const NAME_BLOCK_SIZE: usize = 256;
+const SIGNATURE_WORDS: usize = 64;
+type NameSignature = [u64; SIGNATURE_WORDS];
+
+// Collisions in this filter can only cause us to read extra blocks.
+// Every candidate still goes through the ordinary name matcher.
+fn signature_bits(text: &[u8]) -> impl Iterator<Item = (usize, u64)> + '_ {
+    text.windows(3).map(|gram| {
+        let code = u32::from_le_bytes([gram[0], gram[1], gram[2], 0]);
+        let hash = code.wrapping_mul(0x9e37_79b1);
+        let slot = (hash >> 20) as usize;
+        (slot / 64, 1 << (slot % 64))
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Revision {
@@ -48,6 +63,7 @@ struct Table {
     names: String,
     keys: String,
     rows: Vec<Record>,
+    name_blocks: Vec<NameSignature>,
 }
 
 #[derive(Debug)]
@@ -112,7 +128,50 @@ impl Table {
                 modified,
             });
         }
+        table.build_name_blocks();
         Ok(table)
+    }
+
+    fn build_name_blocks(&mut self) {
+        if self.rows.len() < NAME_BLOCK_SIZE {
+            return;
+        }
+        self.name_blocks = (0..self.rows.len())
+            .step_by(NAME_BLOCK_SIZE)
+            .map(|start| {
+                let mut signature = [0; SIGNATURE_WORDS];
+                let end = (start + NAME_BLOCK_SIZE).min(self.rows.len());
+                for row in start..end {
+                    for (word, bit) in signature_bits(self.key(row).as_bytes()) {
+                        signature[word] |= bit;
+                    }
+                }
+                signature
+            })
+            .collect();
+    }
+
+    fn candidates<'a>(
+        &'a self,
+        required: &'a [(usize, u64)],
+        cancellable: &'a gio::Cancellable,
+    ) -> impl Iterator<Item = (usize, &'a Record)> + 'a {
+        self.rows
+            .chunks(NAME_BLOCK_SIZE)
+            .enumerate()
+            .take_while(|_| !cancellable.is_cancelled())
+            .filter(move |(block, _)| {
+                self.name_blocks.get(*block).is_none_or(|signature| {
+                    required
+                        .iter()
+                        .all(|&(word, mask)| signature[word] & mask == mask)
+                })
+            })
+            .flat_map(|(block, rows)| {
+                rows.iter()
+                    .enumerate()
+                    .map(move |(offset, row)| (block * NAME_BLOCK_SIZE + offset, row))
+            })
     }
 }
 
@@ -151,40 +210,74 @@ fn invalid<T>() -> io::Result<T> {
     Err(invalid_error())
 }
 
-fn skip_string(input: &mut impl Read) -> io::Result<()> {
+fn read_string(input: &mut impl Read) -> io::Result<Vec<u8>> {
     let bytes = u32::from_le_bytes(take(input)?) as usize;
     if bytes > 16_384 {
         return invalid();
     }
-    input.read_exact(&mut vec![0; bytes])
+    let mut text = vec![0; bytes];
+    input.read_exact(&mut text)?;
+    Ok(text)
 }
 
-fn skip_rules(input: &mut impl Read, excludes: bool) -> io::Result<()> {
+fn rule_count(input: &mut impl Read) -> io::Result<u32> {
     let count = u32::from_le_bytes(take(input)?);
     if count > 4096 {
         return invalid();
     }
-    for _ in 0..count {
-        let _record_type = take::<4>(input)?;
-        if excludes {
-            let _kind_scope_target = take::<3>(input)?;
-            skip_string(input)?;
-            let _active = take::<1>(input)?;
-        } else {
-            skip_string(input)?;
-            let _options_and_scan_metadata = take::<37>(input)?;
+    Ok(count)
+}
+
+#[derive(Debug)]
+struct ScanRoot {
+    path: PathBuf,
+    one_filesystem: bool,
+}
+
+fn read_roots(input: &mut impl Read) -> io::Result<Vec<ScanRoot>> {
+    let mut roots = Vec::new();
+    for _ in 0..rule_count(input)? {
+        let kind = u32::from_le_bytes(take(input)?);
+        let path = PathBuf::from(std::ffi::OsString::from_vec(read_string(input)?));
+        let [one_filesystem, active, _, _] = take(input)?;
+        let last_scan = i64::from_le_bytes(take(input)?);
+        let _duration_and_rescan_interval = take::<12>(input)?;
+        let last_error = u32::from_le_bytes(take(input)?);
+        let _counts_and_reason = take::<9>(input)?;
+        if kind == 0
+            && active == 1
+            && last_scan > 0
+            && last_error == 0
+            && path.is_absolute()
+            && !path
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
+        {
+            roots.push(ScanRoot {
+                path,
+                one_filesystem: one_filesystem != 0,
+            });
         }
     }
-    if excludes {
-        let _hide_hidden = take::<1>(input)?;
+    Ok(roots)
+}
+
+fn read_hidden_rule(input: &mut impl Read) -> io::Result<bool> {
+    for _ in 0..rule_count(input)? {
+        let _kind_scope_target = take::<7>(input)?;
+        read_string(input)?;
+        let _active = take::<1>(input)?;
     }
-    Ok(())
+    Ok(take::<1>(input)? == [1])
 }
 
 #[derive(Debug)]
 struct Snapshot {
     folders: Table,
     files: Table,
+    roots: Vec<ScanRoot>,
+    hides_hidden: bool,
+    known_folders: Mutex<HashMap<PathBuf, bool>>,
 }
 
 impl Snapshot {
@@ -198,8 +291,8 @@ impl Snapshot {
         }
         let flags = u64::from_le_bytes(take(&mut input)?);
         let _sort_flags = take::<8>(&mut input)?;
-        skip_rules(&mut input, false)?;
-        skip_rules(&mut input, true)?;
+        let roots = read_roots(&mut input)?;
+        let hides_hidden = read_hidden_rule(&mut input)?;
         let folders = u32::from_le_bytes(take(&mut input)?) as usize;
         let files = u32::from_le_bytes(take(&mut input)?) as usize;
         let folder_bytes = u64::from_le_bytes(take(&mut input)?);
@@ -225,7 +318,48 @@ impl Snapshot {
         Ok(Self {
             folders: folder_table,
             files: file_table,
+            roots,
+            hides_hidden,
+            known_folders: Mutex::default(),
         })
+    }
+
+    fn covers(&self, path: &Path, mounts: &[PathBuf]) -> bool {
+        self.roots.iter().any(|root| {
+            path.starts_with(&root.path)
+                && (!root.one_filesystem
+                    || !mounts.iter().any(|mount| {
+                        mount != &root.path && mount.starts_with(&root.path) && path.starts_with(mount)
+                    }))
+        })
+    }
+
+    fn has_folder(&self, path: &Path, cancellable: &gio::Cancellable) -> bool {
+        if let Ok(cache) = self.known_folders.lock() {
+            if let Some(found) = cache.get(path) {
+                return *found;
+            }
+        }
+        let basename = path.file_name().unwrap_or(path.as_os_str());
+        let mut found = false;
+        for at in 0..self.folders.rows.len() {
+            if at % 1024 == 0 && cancellable.is_cancelled() {
+                return false;
+            }
+            let name = std::ffi::OsStr::new(self.folders.name(at));
+            if (name == basename || name == path.as_os_str()) && self.folder_path(at).as_deref() == Some(path)
+            {
+                found = true;
+                break;
+            }
+        }
+        if let Ok(mut cache) = self.known_folders.lock() {
+            if cache.len() >= 1024 {
+                cache.clear();
+            }
+            cache.insert(path.to_path_buf(), found);
+        }
+        found
     }
 
     // Parent chains can refer forward. The bound also guards against a
@@ -269,10 +403,21 @@ fn local_path(path: &Path, mounted: &[PathBuf], network: &[PathBuf]) -> bool {
     if network.iter().any(|root| path.starts_with(root)) {
         return false;
     }
-    let external = ["/media", "/mnt", "/run/media"]
-        .iter()
-        .any(|root| path.starts_with(root));
-    !external || mounted.iter().any(|root| path.starts_with(root))
+    ["/media", "/mnt", "/run/media"]
+        .into_iter()
+        .find(|root| path.starts_with(root))
+        .is_none_or(|prefix| {
+            mounted
+                .iter()
+                .any(|root| root.starts_with(prefix) && path.starts_with(root))
+        })
+}
+
+fn within_folder(path: &Path, folder: &Path, mounts: &[PathBuf]) -> bool {
+    path.starts_with(folder)
+        && !mounts
+            .iter()
+            .any(|mount| mount != folder && mount.starts_with(folder) && path.starts_with(mount))
 }
 
 #[derive(Debug, Default)]
@@ -326,6 +471,20 @@ impl Matcher {
         }
     }
 
+    fn required_signature(&self) -> Vec<(usize, u64)> {
+        let mut signature = [0; SIGNATURE_WORDS];
+        for term in &self.terms {
+            for (word, bit) in signature_bits(term.as_bytes()) {
+                signature[word] |= bit;
+            }
+        }
+        signature
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, bits)| bits != 0)
+            .collect()
+    }
+
     fn matches_name(&self, name: &str) -> bool {
         self.terms.iter().all(|term| name.contains(term))
             && self.wildcards.iter().all(|word| word.matches_lowercase(name, ""))
@@ -343,9 +502,31 @@ pub struct FsearchSnapshot {
     cached: Mutex<Option<(Revision, Option<Arc<Snapshot>>)>>,
 }
 
+/// A page from `FSearch` and the information needed to continue in another index.
+pub struct FsearchPage {
+    /// Matches from this snapshot.
+    pub results: SearchResults,
+    /// All matched URIs, including skipped hits, when this provider ran out.
+    pub exhausted_uris: Option<HashSet<String>>,
+    /// Mounted paths that fall under a successfully scanned `FSearch` root.
+    pub covered_mounts: Vec<PathBuf>,
+    /// Explicitly scanned subtrees that a fallback walk can skip.
+    pub covered_folders: Vec<PathBuf>,
+}
+
+/// Local path boundaries for a search of this snapshot.
+pub struct FsearchScope<'a> {
+    /// All mounted local disks, including the system disk.
+    pub mounted: &'a [PathBuf],
+    /// Network mounts to leave out.
+    pub network: &'a [PathBuf],
+    /// A physical folder whose descendants alone may match.
+    pub folder: Option<&'a Path>,
+}
+
 impl FsearchSnapshot {
-    /// Searches the current snapshot. Missing or incompatible files return
-    /// no source so callers can use their own index.
+    /// Searches the current snapshot. Missing or incompatible snapshots and
+    /// folders outside its scan roots return no source.
     ///
     /// # Errors
     /// An invalid or cancelled query.
@@ -355,9 +536,9 @@ impl FsearchSnapshot {
         query: &SearchQuery,
         offset: usize,
         facets: FacetMatcher,
-        local_paths: (&[PathBuf], &[PathBuf]),
+        scope: FsearchScope<'_>,
         cancellable: &gio::Cancellable,
-    ) -> Result<Option<SearchResults>, SearchError> {
+    ) -> Result<Option<FsearchPage>, SearchError> {
         if query.text.chars().count() > MAX_QUERY_CHARS {
             return Err(SearchError::QueryTooLong);
         }
@@ -368,22 +549,55 @@ impl FsearchSnapshot {
         let Some(snapshot) = self.load(file) else {
             return Ok(None);
         };
+        if cancellable.is_cancelled() {
+            return Err(SearchError::Cancelled);
+        }
+        let covers_hidden = query.hidden_items == HiddenItems::Skip || !snapshot.hides_hidden;
+        if scope.folder.is_some_and(|folder| {
+            !covers_hidden
+                || !local_path(folder, scope.mounted, scope.network)
+                || !snapshot.covers(folder, scope.mounted)
+                || !snapshot.has_folder(folder, cancellable)
+        }) {
+            return Ok(None);
+        }
+        if cancellable.is_cancelled() {
+            return Err(SearchError::Cancelled);
+        }
         let context = Selection {
             matcher: Matcher::parse(&query.text),
             facets,
-            mounted: local_paths.0,
-            network: local_paths.1,
+            scope,
             hidden: query.hidden_items == HiddenItems::Include,
             offset,
             limit: query.limit.clamp(1, MAX_RESULT_LIMIT),
         };
-        let hits = snapshot.find(&context, cancellable)?;
-        let is_truncated = hits.len() > context.limit;
-        Ok(Some(SearchResults {
-            hits: hits.into_iter().take(context.limit).collect(),
-            limit: context.limit,
-            is_truncated,
-            elapsed: started.elapsed(),
+        let (mut hits, exhausted_uris) = snapshot.find(&context, cancellable)?;
+        let is_truncated = exhausted_uris.is_none();
+        hits.truncate(context.limit);
+        let mut covered_mounts = Vec::new();
+        let mut covered_folders = Vec::new();
+        if covers_hidden && exhausted_uris.is_some() && context.scope.folder.is_none() {
+            for mount in context.scope.mounted {
+                if snapshot.covers(mount, context.scope.mounted) && snapshot.has_folder(mount, cancellable) {
+                    covered_mounts.push(mount.clone());
+                }
+            }
+            covered_folders.extend(snapshot.roots.iter().map(|root| root.path.clone()));
+        }
+        if cancellable.is_cancelled() {
+            return Err(SearchError::Cancelled);
+        }
+        Ok(Some(FsearchPage {
+            results: SearchResults {
+                hits,
+                limit: context.limit,
+                is_truncated,
+                elapsed: started.elapsed(),
+            },
+            exhausted_uris,
+            covered_mounts,
+            covered_folders,
         }))
     }
 
@@ -415,8 +629,7 @@ impl FsearchSnapshot {
 struct Selection<'a> {
     matcher: Matcher,
     facets: FacetMatcher,
-    mounted: &'a [PathBuf],
-    network: &'a [PathBuf],
+    scope: FsearchScope<'a>,
     hidden: bool,
     offset: usize,
     limit: usize,
@@ -427,9 +640,10 @@ impl Snapshot {
         &self,
         selection: &Selection<'_>,
         cancellable: &gio::Cancellable,
-    ) -> Result<Vec<SearchHit>, SearchError> {
+    ) -> Result<(Vec<SearchHit>, Option<HashSet<String>>), SearchError> {
         let mut seen = HashSet::new();
         let mut hits = Vec::new();
+        let required = selection.matcher.required_signature();
         let parent_terms: Vec<_> = selection
             .matcher
             .paths
@@ -439,7 +653,7 @@ impl Snapshot {
                 (!parent.is_empty()).then_some(parent)
             })
             .collect();
-        let mut viable_parents = if parent_terms.is_empty() {
+        let mut viable_parents = if parent_terms.is_empty() && selection.scope.folder.is_none() {
             Vec::new()
         } else {
             vec![None; self.folders.rows.len()]
@@ -448,17 +662,24 @@ impl Snapshot {
             if selection.matcher.directories.is_some_and(|only| only != dir) {
                 continue;
             }
-            for (at, row) in table.rows.iter().enumerate() {
-                if at % 1024 == 0 && cancellable.is_cancelled() {
-                    return Err(SearchError::Cancelled);
-                }
+            for (at, row) in table.candidates(&required, cancellable) {
                 if !selection.matcher.matches_name(table.key(at)) {
                     continue;
                 }
-                if !dir && !parent_terms.is_empty() && row.parent != NO_PARENT {
+                if !dir && !viable_parents.is_empty() && row.parent != NO_PARENT {
                     let parent = row.parent as usize;
                     if !*viable_parents[parent].get_or_insert_with(|| {
                         self.folder_path(parent).is_some_and(|path| {
+                            if selection
+                                .scope
+                                .folder
+                                .is_some_and(|folder| !within_folder(&path, folder, selection.scope.mounted))
+                            {
+                                return false;
+                            }
+                            if parent_terms.is_empty() {
+                                return true;
+                            }
                             let key = path.to_string_lossy().to_lowercase();
                             parent_terms.iter().all(|part| key.contains(part))
                         })
@@ -484,7 +705,12 @@ impl Snapshot {
                 let hidden = path
                     .components()
                     .any(|part| part.as_os_str().as_encoded_bytes().first() == Some(&b'.'));
-                if (!selection.hidden && hidden) || !local_path(&path, selection.mounted, selection.network) {
+                if (!selection.hidden && hidden)
+                    || !local_path(&path, selection.scope.mounted, selection.scope.network)
+                    || selection.scope.folder.is_some_and(|folder| {
+                        path == folder || !within_folder(&path, folder, selection.scope.mounted)
+                    })
+                {
                     continue;
                 }
                 if !selection.matcher.paths.is_empty() {
@@ -493,7 +719,9 @@ impl Snapshot {
                         continue;
                     }
                 }
-                if path.file_name().is_none() || !seen.insert(path.clone()) || seen.len() <= selection.offset
+                if path.file_name().is_none()
+                    || !seen.insert(file_uri(&path))
+                    || seen.len() <= selection.offset
                 {
                     continue;
                 }
@@ -501,11 +729,14 @@ impl Snapshot {
                     hits.push(hit);
                 }
                 if hits.len() > selection.limit {
-                    return Ok(hits);
+                    return Ok((hits, None));
                 }
             }
         }
-        Ok(hits)
+        if cancellable.is_cancelled() {
+            return Err(SearchError::Cancelled);
+        }
+        Ok((hits, Some(seen)))
     }
 }
 
@@ -564,13 +795,28 @@ mod tests {
     }
 
     fn fixture(path: &Path, files: &[(&str, u32)]) {
-        let folders = block(&[("/media/demo/disk", 0), ("/mnt/missing", 1), (".hidden", 0)]);
+        let folders = block(&[
+            ("/media/demo/disk", 0),
+            ("/mnt/missing", 1),
+            (".hidden", 0),
+            ("Reports", 0),
+            ("Reports-old", 0),
+            ("NestedDisk", 3),
+        ]);
         let names = block(files);
         let mut data = b"FSDB\x06\0\x01".to_vec();
         data.extend(15_u64.to_le_bytes());
         data.extend(0_u64.to_le_bytes());
-        data.extend([0; 9]);
-        data.extend(3_u32.to_le_bytes());
+        data.extend(1_u32.to_le_bytes());
+        data.extend(0_u32.to_le_bytes());
+        let root = b"/media/demo/disk";
+        data.extend(u32::try_from(root.len()).unwrap().to_le_bytes());
+        data.extend(root);
+        data.extend([1, 1, 0, 0]);
+        data.extend(1_730_000_000_i64.to_le_bytes());
+        data.extend([0; 25]);
+        data.extend([0; 5]);
+        data.extend(6_u32.to_le_bytes());
         data.extend(u32::try_from(files.len()).unwrap().to_le_bytes());
         data.extend((folders.len() as u64).to_le_bytes());
         data.extend((names.len() as u64).to_le_bytes());
@@ -595,7 +841,7 @@ mod tests {
             ],
         );
         let reader = FsearchSnapshot::default();
-        let mounted = [PathBuf::from("/media/demo/disk")];
+        let mounted = [PathBuf::from("/"), PathBuf::from("/media/demo/disk")];
         let cancellable = gio::Cancellable::new();
         let mut query = SearchQuery::new("file: ext:pdf");
         query.limit = 1;
@@ -606,11 +852,16 @@ mod tests {
                     &query,
                     offset,
                     FacetMatcher::default(),
-                    (&mounted, &[]),
+                    FsearchScope {
+                        mounted: &mounted,
+                        network: &[],
+                        folder: None,
+                    },
                     &cancellable,
                 )
                 .unwrap()
                 .unwrap()
+                .results
         };
         let first = search(0);
         assert!(first.is_truncated);
@@ -633,10 +884,138 @@ mod tests {
                 &query,
                 0,
                 FacetMatcher::default(),
-                (&mounted, &[]),
+                FsearchScope {
+                    mounted: &mounted,
+                    network: &[],
+                    folder: None
+                },
                 &cancellable,
             )
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn scopes_a_snapshot_to_a_real_indexed_folder_without_crossing_mounts_or_prefixes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fsearch.db");
+        fixture(&path, &[("Report.pdf", 3), ("Other.pdf", 4), ("Nested.pdf", 5)]);
+        let reader = FsearchSnapshot::default();
+        let mounted = [
+            PathBuf::from("/media/demo/disk"),
+            PathBuf::from("/media/demo/disk/Reports/NestedDisk"),
+        ];
+        let cancellable = gio::Cancellable::new();
+        let search = |folder| {
+            reader
+                .search(
+                    &path,
+                    &SearchQuery::new("pdf"),
+                    0,
+                    FacetMatcher::default(),
+                    FsearchScope {
+                        mounted: &mounted,
+                        network: &[],
+                        folder: Some(folder),
+                    },
+                    &cancellable,
+                )
+                .unwrap()
+        };
+        let page = search(Path::new("/media/demo/disk/Reports")).unwrap();
+        assert!(!page.results.is_truncated);
+        assert_eq!(page.results.hits.len(), 1);
+        assert_eq!(page.results.hits[0].name, "Report.pdf");
+        assert_eq!(
+            page.exhausted_uris.unwrap(),
+            HashSet::from(["file:///media/demo/disk/Reports/Report.pdf".to_owned(),])
+        );
+        assert!(search(Path::new("/media/demo/disk/Unavailable")).is_none());
+        assert!(
+            search(&mounted[1]).is_none(),
+            "the scan is limited to one filesystem"
+        );
+    }
+
+    #[test]
+    #[ignore = "synthetic timing sample with ten million names"]
+    fn benchmark_warm_snapshot_with_ten_million_names() {
+        use std::fmt::Write;
+
+        const FILES: u32 = 10_000_000;
+        const NAME_BYTES: usize = "document-0000000.pdf".len();
+        let mut files = Table {
+            names: String::with_capacity(FILES as usize * NAME_BYTES),
+            keys: String::with_capacity(FILES as usize * NAME_BYTES),
+            rows: Vec::with_capacity(FILES as usize),
+            name_blocks: Vec::new(),
+        };
+        for number in 0..FILES {
+            write!(&mut files.names, "document-{number:07}.pdf").unwrap();
+            let end = u32::try_from(files.names.len()).unwrap();
+            files.rows.push(Record {
+                name_end: end,
+                key_end: end,
+                parent: 0,
+                size: None,
+                modified: None,
+            });
+        }
+        files.keys.push_str(&files.names);
+        let mut snapshot = Snapshot {
+            folders: Table {
+                names: "/benchmark".to_owned(),
+                keys: "/benchmark".to_owned(),
+                rows: vec![Record {
+                    name_end: 10,
+                    key_end: 10,
+                    parent: 0,
+                    size: None,
+                    modified: None,
+                }],
+                name_blocks: Vec::new(),
+            },
+            files,
+            roots: Vec::new(),
+            hides_hidden: false,
+            known_folders: Mutex::default(),
+        };
+        for engine in ["full scan", "block filter"] {
+            if engine == "block filter" {
+                let started = Instant::now();
+                snapshot.files.build_name_blocks();
+                println!(
+                    "Built {} name blocks in {:?}",
+                    snapshot.files.name_blocks.len(),
+                    started.elapsed()
+                );
+            }
+            for (text, expected) in [("do", 51), ("document-9999999", 1), ("missing", 0)] {
+                let selection = Selection {
+                    matcher: Matcher::parse(text),
+                    facets: FacetMatcher::default(),
+                    scope: FsearchScope {
+                        mounted: &[],
+                        network: &[],
+                        folder: None,
+                    },
+                    hidden: false,
+                    offset: 0,
+                    limit: 50,
+                };
+                let mut timings = Vec::new();
+                for _ in 0..5 {
+                    let started = Instant::now();
+                    let (hits, _) = snapshot.find(&selection, &gio::Cancellable::new()).unwrap();
+                    timings.push(started.elapsed());
+                    assert_eq!(hits.len(), expected);
+                }
+                timings.sort_unstable();
+                println!(
+                    "10,000,000 names / {engine} / {text}: median {:?}, max {:?}",
+                    timings[2], timings[4]
+                );
+            }
+        }
     }
 }

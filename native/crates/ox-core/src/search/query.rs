@@ -4,6 +4,8 @@
 //! Ports `search` in `v2.0.0:desktop/search_index.py` (SRCH-007 to SRCH-011 and
 //! SRCH-017).
 
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
@@ -14,11 +16,12 @@ use rusqlite::{Connection, Row};
 use super::error::{check_cancelled, SearchError};
 use super::facets::FacetMatcher;
 use super::index::SearchIndex;
+use super::mounts::read_mounts;
 use super::pattern::{is_wildcard, wildcard_matches, word_in_name};
 use super::root::{HiddenItems, RootStatus, SearchEngine};
-use super::text::{display_path, fold, folder_prefix, whole_seconds};
+use super::text::{display_path, fold, folder_prefix, local_path, whole_seconds};
 use crate::entry::EntryKind;
-use crate::location::normalise;
+use crate::location::{file_uri, normalise};
 
 /// Longest search text, in characters.
 pub const MAX_QUERY_CHARS: usize = 512;
@@ -75,6 +78,8 @@ pub struct LocalSearchPage {
     pub offset: usize,
     /// Metadata filters applied before paging.
     pub facets: FacetMatcher,
+    /// Matches already supplied by a higher-priority index, excluded before paging.
+    pub excluded_uris: Arc<HashSet<String>>,
 }
 
 /// One cached item that matched.
@@ -185,9 +190,18 @@ impl SearchIndex {
                 elapsed: Duration::ZERO,
             });
         }
+        let nested_mounts: Vec<String> = if let Some(path) = scope.as_deref().and_then(local_path) {
+            read_mounts()?
+                .into_iter()
+                .filter(|mount| mount.path != path && mount.path.starts_with(&path))
+                .map(|mount| file_uri(&mount.path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let plan = QueryPlan::new(
             &words,
-            scope.as_deref(),
+            scope.as_deref().map(|uri| (uri, nested_mounts.as_slice())),
             query.hidden_items,
             self.engine(),
             limit,
@@ -198,6 +212,15 @@ impl SearchIndex {
         add_name_word_function(&connection)?;
         if let Some(page) = page.filter(|page| page.facets != FacetMatcher::default()) {
             add_page_facets_function(&connection, page.facets)?;
+        }
+        if let Some(page) = page.filter(|page| !page.excluded_uris.is_empty()) {
+            let excluded = Arc::clone(&page.excluded_uris);
+            connection.create_scalar_function(
+                "ox_page_is_new",
+                1,
+                FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+                move |context| Ok(!excluded.contains(context.get_raw(0).as_str()?)),
+            )?;
         }
         let mut hits = run_cancellable(&mut connection, &plan, cancellable)?;
         let is_truncated = hits.len() > limit;
@@ -243,7 +266,7 @@ impl QueryPlan {
     /// written into the SQL.
     fn new(
         words: &[String],
-        scope: Option<&str>,
+        scope: Option<(&str, &[String])>,
         hidden_items: HiddenItems,
         engine: SearchEngine,
         limit: usize,
@@ -276,8 +299,11 @@ impl QueryPlan {
                 plan.values.push(Value::Text(word.clone()));
             }
         }
-        if let Some(scope) = scope {
+        if let Some((scope, nested_mounts)) = scope {
             conditions.push(plan.scope_condition(scope));
+            for mount in nested_mounts {
+                conditions.push(format!("NOT {}", plan.scope_condition(mount)));
+            }
         }
         if hidden_items == HiddenItems::Skip {
             conditions.push("e.hidden=0".to_owned());
@@ -288,6 +314,9 @@ impl QueryPlan {
                 .join(",");
             conditions.push(format!("r.uri LIKE 'file:///%' AND e.root IN ({placeholders})"));
             plan.values.extend(page.roots.iter().cloned().map(Value::Text));
+            if !page.excluded_uris.is_empty() {
+                conditions.push("ox_page_is_new(e.uri)".to_owned());
+            }
             if page.facets != FacetMatcher::default() {
                 conditions.push("ox_page_facets(e.name, e.is_dir, e.size, e.modified)".to_owned());
             }
@@ -544,6 +573,21 @@ mod tests {
         assert!(!second.is_truncated);
         assert_eq!(
             second
+                .hits
+                .iter()
+                .map(|hit| hit.name.as_str())
+                .collect::<Vec<_>>(),
+            ["05-report.jpg", "06-report.jpg"]
+        );
+
+        // The FSearch match was already shown. It must be removed before
+        // the native offset is applied, even when several native roots hold it.
+        page.excluded_uris = Arc::new(HashSet::from(["file:///example/one/03-report.jpg".to_owned()]));
+        page.offset = 1;
+        let combined = share.index.search_local_disks(&query, &page, None).unwrap();
+        assert!(!combined.is_truncated);
+        assert_eq!(
+            combined
                 .hits
                 .iter()
                 .map(|hit| hit.name.as_str())

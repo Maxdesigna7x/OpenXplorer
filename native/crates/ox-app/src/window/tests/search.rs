@@ -89,11 +89,19 @@ fn typing_filters_a_folder_nobody_indexed_and_says_so() {
 fn this_pc_searches_across_local_roots_and_pages_through_every_match() {
     let left = Fixture::standard();
     let right = Fixture::standard();
+    let live = Fixture::standard();
+    fs::create_dir_all(live.path("outside-index/nested")).unwrap();
+    fs::write(live.path("outside-index/nested/cross-disk-501.jpg"), b"fixture").unwrap();
     for number in 0..500 {
         fs::write(left.path(&format!("cross-disk-{number:03}.jpg")), b"fixture").unwrap();
     }
     fs::write(right.path("cross-disk-500.jpg"), b"fixture").unwrap();
     let test = TestWindow::open(ox_core::location::PC_URI);
+    test.window.imp().search_mounts.replace(vec![
+        left.root().into(),
+        right.root().into(),
+        live.root().into(),
+    ]);
     test.start_search_cache();
     test.index_folder(&left.uri());
     test.index_folder(&right.uri());
@@ -107,9 +115,11 @@ fn this_pc_searches_across_local_roots_and_pages_through_every_match() {
     assert!(!imp.local_search_previous.is_sensitive());
     assert!(imp.local_search_next.is_sensitive());
     imp.local_search_next.emit_clicked();
-    wait_until("the last result from the second indexed root", || {
-        test.names() == ["cross-disk-500.jpg"]
-    });
+    wait_until(
+        "results from the second indexed root and the unindexed disk",
+        || test.names() == ["cross-disk-500.jpg", "cross-disk-501.jpg"],
+    );
+    wait_until("the search finishes", || !test.window.is_search_running());
     assert!(imp.local_search_previous.is_sensitive());
     assert!(!imp.local_search_next.is_sensitive());
     imp.local_search_previous.emit_clicked();
@@ -120,6 +130,116 @@ fn this_pc_searches_across_local_roots_and_pages_through_every_match() {
         test.window.folder_pane().page() == Some(PanePage::Landing)
     });
     assert!(!imp.local_search_paging.is_visible());
+}
+
+/// A small FSearch file in the isolated user's data directory.
+fn external_search_fixture(roots: &[&std::path::Path], files: &[(&str, u32)]) -> tempfile::TempPath {
+    use std::io::Write;
+
+    const MAGIC: &[u8] = b"FSDB\x06\0\x01";
+    let mut includes = Vec::new();
+    let mut folders = Vec::new();
+    for (index, path) in roots.iter().enumerate() {
+        let name = path.as_os_str().as_encoded_bytes();
+        includes.extend(0_u32.to_le_bytes());
+        includes.extend(u32::try_from(name.len()).unwrap().to_le_bytes());
+        includes.extend(name);
+        includes.extend([1, 1, 0, 0]);
+        includes.extend(1_730_000_000_i64.to_le_bytes());
+        includes.extend([0; 25]);
+        folders.extend(0_u16.to_le_bytes());
+        folders.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
+        folders.extend(name);
+        folders.extend(u32::try_from(index).unwrap().to_le_bytes());
+    }
+    let mut names = Vec::new();
+    for (name, parent) in files {
+        names.extend(0_u16.to_le_bytes());
+        names.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
+        names.extend(name.as_bytes());
+        names.extend(parent.to_le_bytes());
+    }
+
+    let location = gtk::glib::user_data_dir().join("fsearch");
+    fs::create_dir_all(&location).unwrap();
+    let mut snapshot = tempfile::NamedTempFile::new_in(&location).unwrap();
+    snapshot.write_all(MAGIC).unwrap();
+    snapshot.write_all(&[0; 16]).unwrap();
+    snapshot
+        .write_all(&u32::try_from(roots.len()).unwrap().to_le_bytes())
+        .unwrap();
+    snapshot.write_all(&includes).unwrap();
+    snapshot.write_all(&[0; 5]).unwrap();
+    snapshot
+        .write_all(&u32::try_from(roots.len()).unwrap().to_le_bytes())
+        .unwrap();
+    snapshot
+        .write_all(&u32::try_from(files.len()).unwrap().to_le_bytes())
+        .unwrap();
+    snapshot.write_all(&(folders.len() as u64).to_le_bytes()).unwrap();
+    snapshot.write_all(&(names.len() as u64).to_le_bytes()).unwrap();
+    snapshot.write_all(&[0; 16]).unwrap();
+    snapshot.write_all(&folders).unwrap();
+    snapshot.write_all(&names).unwrap();
+    let destination = location.join("fsearch.db");
+    snapshot.persist_noclobber(&destination).unwrap();
+    tempfile::TempPath::try_from_path(destination).unwrap()
+}
+
+#[gtk::test]
+fn this_pc_combines_the_external_native_and_live_sources_without_duplicates() {
+    let disks = tempfile::Builder::new()
+        .prefix("search-volumes-")
+        .tempdir()
+        .unwrap();
+    let external_root = disks.path().join("external");
+    let indexed_root = disks.path().join("indexed");
+    let live = disks.path().join("live");
+    for root in [&external_root, &indexed_root, &live] {
+        fs::create_dir(root).unwrap();
+    }
+    fs::write(indexed_root.join("joined-shared.pdf"), b"fixture").unwrap();
+    fs::write(indexed_root.join("joined-native.pdf"), b"fixture").unwrap();
+    fs::write(live.join("joined-live.pdf"), b"fixture").unwrap();
+    let external_uri = ox_core::location::file_uri(&external_root);
+    let indexed_uri = ox_core::location::file_uri(&indexed_root);
+    let _snapshot = external_search_fixture(
+        &[&external_root, &indexed_root],
+        &[("joined-external.pdf", 0), ("joined-shared.pdf", 1)],
+    );
+    let test = TestWindow::open(ox_core::location::PC_URI);
+    test.window
+        .imp()
+        .search_mounts
+        .replace(vec![external_root, indexed_root, live]);
+    test.start_search_cache();
+    test.index_folder(&indexed_uri);
+
+    let entry = test.window.search_box().entry();
+    entry.set_text("joined");
+    entry.emit_activate();
+    let expected = [
+        "joined-external.pdf",
+        "joined-live.pdf",
+        "joined-native.pdf",
+        "joined-shared.pdf",
+    ];
+    wait_until("the combined results from all three sources", || {
+        let imp = test.window.imp();
+        let search = imp.search.borrow();
+        if let Some(report) = search.report() {
+            if !test.window.is_search_running() && test.names() != expected {
+                panic!("unexpected results {:?} for {report:?}", test.names());
+            }
+        }
+        test.names() == expected && !test.window.is_search_running()
+    });
+
+    let scoped = test.open_beside(&external_uri);
+    scoped.window.search_box().entry().set_text("joined");
+    wait_until("only the external result in the selected folder", || {
+        scoped.names() == ["joined-external.pdf"] && !scoped.window.is_search_running()
+    });
 }
 
 /// A folder nobody indexed is searched live with its subfolders, and
@@ -339,13 +459,15 @@ fn this_pc_search_shows_a_thumbnail_for_an_indexed_picture() {
 }
 
 /// A folder with only an indexed subfolder shows its own matches and the
-/// cached ones below it (the 1.1.0 fix).
+/// cached ones below it, plus other subfolders on the same local disk.
 ///
 /// parity: SRCH-007, SRCH-012
 #[gtk::test]
-fn a_folder_with_an_indexed_subfolder_shows_both() {
+fn a_folder_with_an_indexed_subfolder_also_searches_unindexed_siblings() {
     let fixture = Fixture::standard();
     fs::write(fixture.path("Documents/notes inside.txt"), b"x").expect("fixture file");
+    fs::create_dir_all(fixture.path("Unindexed/Deep")).unwrap();
+    fs::write(fixture.path("Unindexed/Deep/notes outside.txt"), b"x").unwrap();
     let test = TestWindow::open(&fixture.uri());
     test.show_search_filter_bar(true);
     test.start_search_cache();
@@ -353,14 +475,19 @@ fn a_folder_with_an_indexed_subfolder_shows_both() {
 
     test.search_for("notes");
 
-    assert_eq!(test.names(), ["Notes 2.txt", "Notes 10.txt", "notes inside.txt"]);
-    let strip = test.window.search_strip();
-    assert_eq!(strip.caption(), "Current folder + cached subfolders");
-    assert!(strip.offers_to_cache_folder());
     assert_eq!(
-        strip.shown_note().as_deref(),
-        Some("Other subfolders are not indexed.")
+        test.names(),
+        [
+            "Notes 2.txt",
+            "Notes 10.txt",
+            "notes inside.txt",
+            "notes outside.txt"
+        ]
     );
+    let strip = test.window.search_strip();
+    assert_eq!(strip.caption(), "Current folder + subfolders");
+    assert!(strip.offers_to_cache_folder());
+    assert_eq!(strip.shown_note(), None);
 }
 
 /// parity: SRCH-011

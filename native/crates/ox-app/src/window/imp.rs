@@ -207,6 +207,8 @@ pub(crate) struct BrowserWindow {
     pub(super) service_actions: RefCell<Vec<ox_core::service_actions::ServiceAction>>,
     /// The drives and devices the volume monitor reported last.
     pub(super) volumes: RefCell<Vec<VolumeRow>>,
+    #[cfg(test)]
+    pub(super) search_mounts: RefCell<Vec<std::path::PathBuf>>,
     /// The type-to-select prefix of the folder views.
     /// The group heading the heading menu opened on, which its commands
     /// act on (VIEW-022).

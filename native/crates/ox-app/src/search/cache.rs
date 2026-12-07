@@ -25,7 +25,10 @@ use ox_core::search::{CacheStatus, IndexRoot, IndexSettings};
 use ox_core::settings::Bookmark;
 use ox_core::LOG_DOMAIN;
 
+mod local;
 mod operations;
+
+pub(crate) use local::{LocalProgress, LocalSearch};
 
 use super::error::CacheError;
 use super::indexer::{Indexer, IndexerStart};
