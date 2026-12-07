@@ -11,6 +11,7 @@ use ox_core::location::file_uri;
 use ox_core::settings::{PreferencesUpdate, Settings};
 
 use super::panes_layout::save_expandable_folders;
+use super::sidebar::section_chevron;
 use crate::test_support::harness::{descendants, wait_for_frames, wait_until, Fixture, TestWindow};
 
 /// Saves `hidden` as Settings or another window would, and lets the
@@ -38,6 +39,10 @@ fn window_with_every_arrow(fixture: &Fixture) -> TestWindow {
     test.window
         .navigate(&file_uri(&reports))
         .expect("the fixture folder");
+    wait_until("drive chevron", || {
+        section_chevron(&test, "Fixture drive").is_visible()
+    });
+    section_chevron(&test, "Fixture drive").emit_clicked();
     // The file list's folder arrows, which are off by default.
     save_expandable_folders(&test, true);
     wait_until("the tree expands the folder shown", || {
