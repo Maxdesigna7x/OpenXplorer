@@ -374,7 +374,9 @@ fn scroll_to(list: &gtk::ListBox, row: &gtk::ListBoxRow) {
 
 /// The number of rows in `list`.
 fn row_count(list: &gtk::ListBox) -> usize {
-    (0..).map_while(|index| list.row_at_index(index)).count()
+    std::iter::successors(list.first_child(), WidgetExt::next_sibling)
+        .filter(|child| child.is::<gtk::ListBoxRow>())
+        .count()
 }
 
 /// The row after `current` (none selected) `step` rows on in a list of

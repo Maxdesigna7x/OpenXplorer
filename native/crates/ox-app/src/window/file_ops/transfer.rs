@@ -75,7 +75,9 @@ impl BrowserWindow {
     /// selected folder (Dolphin's "Paste into folder", CMD-019), or
     /// without one into the folder shown (`paste`).
     pub(crate) async fn paste(&self, into: Option<String>) {
-        let content = self.refresh_file_clipboard().await;
+        // Capture the intended destination BEFORE awaiting the clipboard so
+        // navigating to another folder while another app answers never pastes
+        // (or cuts/moves) into the wrong directory.
         if into.is_none() && self.is_searching() {
             self.show_message(ox_core::i18n::gettext_static(
                 "Open the destination folder before pasting.",
@@ -91,6 +93,7 @@ impl BrowserWindow {
         let Some(destination_folder) = into.or_else(|| self.current_uri()) else {
             return;
         };
+        let content = self.refresh_file_clipboard().await;
         self.paste_content(content, destination_folder).await;
     }
 

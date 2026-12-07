@@ -96,9 +96,8 @@ impl BrowserWindow {
         self.save_selection();
         self.update_selection_state();
         let model = self.folder_pane().model();
-        let positions = model.selected_positions();
-        if let [only] = positions.as_slice() {
-            if let Some(item) = model.item(*only) {
+        if model.selected_count() == 1 {
+            if let Some(item) = model.first_selected().and_then(|pos| model.item(pos)) {
                 let entry = item.entry();
                 if entry.kind == ox_core::entry::EntryKind::Directory
                     && !entry.is_symlink
@@ -114,7 +113,7 @@ impl BrowserWindow {
     fn update_selection_state(&self) {
         self.update_status();
         self.update_details_pane();
-        let selected = self.folder_pane().model().summary().count;
+        let selected = self.folder_pane().model().selected_count();
         self.set_action_enabled(WindowAction::Open, selected >= 1);
         self.set_action_enabled(WindowAction::PinSelected, selected == 1);
         self.update_file_commands();

@@ -121,12 +121,41 @@ fn label(text: &str, css_class: &str) -> gtk::Label {
         .build()
 }
 
+/// How long a drive's measured capacity is reused before re-querying GIO.
+const CAPACITY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+thread_local! {
+    static CAPACITY_CACHE: std::cell::RefCell<std::collections::HashMap<String, (Capacity, std::time::Instant)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn append_capacity_widgets(texts: &gtk::Box, capacity: Capacity, host_root: bool, with_text: bool) {
+    let bar = capacity_bar(capacity);
+    texts.append(&bar);
+    if with_text {
+        texts.append(&label(&capacity.text(host_root), "card-sub"));
+    } else {
+        bar.set_tooltip_text(Some(&capacity.text(host_root)));
+    }
+}
+
 /// Adds a bar under `texts` once GIO has measured the file system at
 /// `uri`, and "N free of M" as a line under it `with_text`, else as the
-/// bar's tooltip. Never blocks: the tile or row is drawn first.
+/// bar's tooltip. Never blocks: the tile or row is drawn first, and a fresh
+/// cached measurement is painted immediately without re-querying slow disks.
 pub(super) fn show_capacity(texts: &gtk::Box, uri: &str, with_text: bool) {
-    let file = gio::File::for_uri(uri);
     let host_root = uri == "file:///" && ox_core::integration::Sandbox::detect().is_flatpak();
+    let cached = CAPACITY_CACHE.with_borrow(|cache| {
+        cache
+            .get(uri)
+            .and_then(|(cap, at)| (at.elapsed() <= CAPACITY_CACHE_TTL).then_some(*cap))
+    });
+    if let Some(capacity) = cached {
+        append_capacity_widgets(texts, capacity, host_root, with_text);
+        return;
+    }
+    let file = gio::File::for_uri(uri);
+    let uri_key = uri.to_owned();
     // Held weakly until GIO answers, so measuring never keeps a tile that
     // was replaced meanwhile.
     let texts = texts.downgrade();
@@ -139,17 +168,14 @@ pub(super) fn show_capacity(texts: &gtk::Box, uri: &str, with_text: bool) {
         let Some(capacity) = capacity else {
             return;
         };
+        CAPACITY_CACHE.with_borrow_mut(|cache| {
+            cache.insert(uri_key, (capacity, std::time::Instant::now()));
+        });
         // A tile replaced while GIO measured shows nothing.
         let Some(texts) = texts.upgrade() else {
             return;
         };
-        let bar = capacity_bar(capacity);
-        texts.append(&bar);
-        if with_text {
-            texts.append(&label(&capacity.text(host_root), "card-sub"));
-        } else {
-            bar.set_tooltip_text(Some(&capacity.text(host_root)));
-        }
+        append_capacity_widgets(&texts, capacity, host_root, with_text);
     });
 }
 

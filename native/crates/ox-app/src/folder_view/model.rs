@@ -321,12 +321,23 @@ impl FolderModel {
         changed
     }
 
+    /// Number of selected items in O(1) without allocating or cloning GObjects.
+    pub(crate) fn selected_count(&self) -> u32 {
+        u32::try_from(self.selection.selection().size()).unwrap_or(u32::MAX)
+    }
+
     /// Display positions of the selected items, ascending.
     pub(crate) fn selected_positions(&self) -> Vec<u32> {
         let bitset = self.selection.selection();
-        // A list model has at most u32::MAX positions.
-        let count = u32::try_from(bitset.size()).unwrap_or(u32::MAX);
-        (0..count).map(|nth| bitset.nth(nth)).collect()
+        let count = usize::try_from(bitset.size()).unwrap_or(0);
+        let mut positions = Vec::with_capacity(count);
+        if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) {
+            positions.push(first);
+            while let Some(pos) = iter.next() {
+                positions.push(pos);
+            }
+        }
+        positions
     }
 
     /// The selected items in display order.
@@ -346,17 +357,25 @@ impl FolderModel {
         Some(bitset.minimum())
     }
 
-    /// Count and size of the selection.
+    /// Count and size of the selection in a single pass without intermediate Vec allocations.
     pub(crate) fn summary(&self) -> SelectionSummary {
+        let bitset = self.selection.selection();
         let mut summary = SelectionSummary {
             all_files: true,
             ..SelectionSummary::default()
         };
-        for item in self.selected_items() {
+        let mut accumulate = |position: u32| {
+            let Some(item) = self.item(position) else { return };
             summary.count += 1;
             match item.file_size() {
                 Some(size) => summary.bytes += size,
                 None => summary.all_files = false,
+            }
+        };
+        if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) {
+            accumulate(first);
+            while let Some(pos) = iter.next() {
+                accumulate(pos);
             }
         }
         summary.all_files &= summary.count > 0;

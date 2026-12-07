@@ -51,15 +51,14 @@ impl Sidebar {
         }
         {
             let entries = self.imp().entries.borrow();
-            let in_section = entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.section == section);
-            for (index, entry) in in_section {
-                let Some(row) = i32::try_from(index)
-                    .ok()
-                    .and_then(|index| self.list().row_at_index(index))
-                else {
+            let mut child = self.list().first_child();
+            for entry in entries.iter() {
+                let Some(widget) = child else { break };
+                child = widget.next_sibling();
+                if entry.section != section {
+                    continue;
+                }
+                let Ok(row) = widget.downcast::<gtk::ListBoxRow>() else {
                     continue;
                 };
                 match entry.level {

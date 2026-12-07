@@ -609,6 +609,18 @@ impl Sidebar {
         true
     }
 
+    /// Refreshes the rendered children of an already-expanded branch in place
+    /// without rebuilding the rest of the sidebar.
+    fn replace_branch_children_in_place(&self, uri: &str) -> bool {
+        if !self.imp().branches.borrow().expanded.contains(uri) {
+            return true;
+        }
+        if !self.toggle_branch_in_place(uri, false) {
+            return false;
+        }
+        self.toggle_branch_in_place(uri, true)
+    }
+
     fn load_branch(&self, uri: String) {
         let cache = self.tree_cache();
         let cached = cache.as_ref().and_then(|cache| cache.get(&uri));
@@ -674,12 +686,14 @@ impl Sidebar {
                             .has_children
                             .insert(uri.clone(), folder.has_children(hidden));
                         if branches.folders.get(&uri) != Some(&entries) {
-                            branches.folders.insert(uri, entries);
+                            branches.folders.insert(uri.clone(), entries);
                             changed = true;
                         }
                     }
                     if changed {
-                        sidebar.queue_branch_redraw();
+                        if !sidebar.replace_branch_children_in_place(&uri) {
+                            sidebar.queue_branch_redraw();
+                        }
                     }
                 }
                 None if uri.starts_with("file://") => {
@@ -696,9 +710,11 @@ impl Sidebar {
                     }
                     branches.loading.remove(&uri);
                     if let Some(folders) = folders {
-                        branches.folders.insert(uri, folders);
+                        branches.folders.insert(uri.clone(), folders);
                         drop(branches);
-                        sidebar.queue_branch_redraw();
+                        if !sidebar.replace_branch_children_in_place(&uri) {
+                            sidebar.queue_branch_redraw();
+                        }
                     }
                 }
             }
