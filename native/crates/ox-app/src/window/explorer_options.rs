@@ -18,7 +18,7 @@ use super::BrowserWindow;
 impl BrowserWindow {
     /// Follows the saved choices of Folder Options that only it sets.
     pub(super) fn follow_folder_options(&self, preferences: &Preferences) {
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.owners().set_hides_infotips(preferences.hide_infotips);
         }
         self.fit_status_bar();

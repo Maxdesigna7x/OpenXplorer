@@ -436,6 +436,10 @@ impl BrowserWindow {
         };
         let had_focus =
             focus == FocusOnShow::Restore && self.folder_panes().iter().any(|pane| pane.view_has_focus());
+        let previous_view = self.folder_pane().view();
+        if Self::uses_start_pool(view.side) {
+            self.select_start_pane_for_tab(id);
+        }
         self.imp().active_side.set(view.side);
         // A pane that shows this tab at its location already keeps the
         // style it shows, as the pane beside does: the pane just left when
@@ -446,6 +450,10 @@ impl BrowserWindow {
         if let Some(uri) = self.current_uri() {
             if !self.folder_pane().is_styled_for(&view.store, &uri) {
                 self.follow_folder_style(&view.store, &uri);
+            } else if !self.context().settings_data().preferences.per_folder_views
+                && self.folder_pane().view() != previous_view
+            {
+                self.folder_pane().show_view(previous_view);
             }
         }
         let already_shown = self.folder_pane().model().shows_store(&view.store);
@@ -539,6 +547,7 @@ impl BrowserWindow {
     /// in front.
     fn remove_tab(&self, id: TabId) {
         self.forget_snapshot_tab(id);
+        self.release_pooled_pane(id);
         let was_active = self.imp().session.borrow().is_active(id);
         self.imp().session.borrow_mut().remove(id);
         if !was_active {

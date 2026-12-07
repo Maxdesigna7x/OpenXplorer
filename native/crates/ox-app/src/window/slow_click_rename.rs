@@ -152,18 +152,24 @@ impl BrowserWindow {
             ));
         }
         for pane in self.folder_panes() {
-            let selection = pane.model().selection().clone();
-            selection.connect_selection_changed(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                move |_, _, _| window.drop_stale_slow_click_rename()
-            ));
-            selection.connect_items_changed(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                move |_, _, _, _| window.drop_stale_slow_click_rename()
-            ));
+            self.follow_slow_click_rename_of(pane);
         }
+    }
+
+    /// Cancels a scheduled slow-click rename when `pane`'s selection or items
+    /// change.
+    pub(super) fn follow_slow_click_rename_of(&self, pane: &super::folder_pane::FolderPane) {
+        let selection = pane.model().selection().clone();
+        selection.connect_selection_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |_, _, _| window.drop_stale_slow_click_rename()
+        ));
+        selection.connect_items_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |_, _, _, _| window.drop_stale_slow_click_rename()
+        ));
     }
 
     /// Watches primary presses on `view` for a slow second click on a

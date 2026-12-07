@@ -54,7 +54,7 @@ impl BrowserWindow {
     /// The folder pane on `side`.
     pub(super) fn pane_on(&self, side: PaneSide) -> &FolderPane {
         match side {
-            PaneSide::Start => &self.imp().folder_pane,
+            PaneSide::Start => self.active_start_pane(),
             PaneSide::End => &self.imp().split_pane,
         }
     }

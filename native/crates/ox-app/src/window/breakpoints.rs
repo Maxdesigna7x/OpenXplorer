@@ -212,7 +212,7 @@ impl BrowserWindow {
         } else {
             DetailsColumns::All
         };
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.details().show_columns(details_columns);
         }
         self.settings_page().fit_to_width(band.settings_page_width());

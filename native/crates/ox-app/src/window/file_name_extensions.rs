@@ -52,7 +52,7 @@ impl BrowserWindow {
     /// Shows names with or without the extensions of known types in both
     /// panes, the details pane and the address.
     fn show_file_name_extensions(&self, shown: bool) {
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.owners().set_extensions(extensions(shown));
         }
         self.update_details_pane();
@@ -76,7 +76,7 @@ impl BrowserWindow {
             self.show_file_name_extensions(saved);
             return;
         }
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.owners().set_extensions(extensions(shown));
         }
     }

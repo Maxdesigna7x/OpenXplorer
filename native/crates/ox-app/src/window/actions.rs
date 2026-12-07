@@ -357,7 +357,7 @@ impl BrowserWindow {
     /// choice.
     pub(super) fn follow_hidden_files(&self, shown: bool) {
         let mut changed = false;
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             changed |= pane.model().set_show_hidden(shown);
         }
         self.set_action_state(WindowAction::Hidden, &shown.to_variant());

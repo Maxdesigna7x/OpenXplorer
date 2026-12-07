@@ -19,7 +19,7 @@ impl BrowserWindow {
     /// Groups the folders shown again when the day has changed since they
     /// were grouped.
     pub(crate) fn follow_the_day(&self) {
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             if pane.model().day_changed() {
                 super::view_style::group_pane(pane, pane.model().grouping());
             }

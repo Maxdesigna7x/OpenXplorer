@@ -149,6 +149,11 @@ pub(crate) struct StyledFor {
 }
 
 impl FolderPane {
+    /// Creates a new `FolderPane` for the window's LRU tab pane pool.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
     /// Notes that the pane shows the folder style of `uri` for the tab
     /// whose items are `store`.
     pub(crate) fn set_styled_for(&self, store: &gio::ListStore, uri: &str) {

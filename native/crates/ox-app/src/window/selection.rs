@@ -60,31 +60,36 @@ impl BrowserWindow {
     /// or the shown items of the active pane change.
     pub(super) fn follow_selection(&self) {
         for pane in self.folder_panes() {
-            let model = pane.model();
-            model.selection().connect_selection_changed(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                pane,
-                move |_, _, _| {
-                    if window.is_active_pane(&pane) {
-                        window.selection_changed();
-                    }
-                }
-            ));
-            model.selection().connect_items_changed(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                pane,
-                move |_, _, _, _| {
-                    if window.is_active_pane(&pane) && !window.imp().changing_model.get() {
-                        window.update_status();
-                        window.update_pane_count();
-                    }
-                }
-            ));
+            self.follow_selection_of(pane);
         }
+    }
+
+    /// Connects selection and item-count notifications for `pane`.
+    pub(super) fn follow_selection_of(&self, pane: &super::folder_pane::FolderPane) {
+        let model = pane.model();
+        model.selection().connect_selection_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            pane,
+            move |_, _, _| {
+                if window.is_active_pane(&pane) {
+                    window.selection_changed();
+                }
+            }
+        ));
+        model.selection().connect_items_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            pane,
+            move |_, _, _, _| {
+                if window.is_active_pane(&pane) && !window.imp().changing_model.get() {
+                    window.update_status();
+                    window.update_pane_count();
+                }
+            }
+        ));
     }
 
     fn selection_changed(&self) {

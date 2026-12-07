@@ -149,66 +149,72 @@ impl BrowserWindow {
         let choose = plain_action(WindowAction::ChooseDetails, BrowserWindow::open_choose_details);
         self.add_action_entries([toggle, fit_one, fit_all, choose]);
         for pane in self.folder_panes() {
-            let details = pane.details();
-            details.connect_columns_chosen(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                pane,
-                move |_| window.remember_pane_style(&pane)
-            ));
-            let Some(header) = details.header() else { continue };
-            let column_view = details.column_view().clone();
-            let click = gtk::GestureClick::new();
-            click.set_button(gdk::BUTTON_SECONDARY);
-            // A real right-click on a title never reached a gesture in the
-            // bubble phase, so the menu did not open: it takes the press
-            // before the titles do. It sits on the column view, not the
-            // titles' row, which ends at the last column: a right-click
-            // on the empty part of the row beyond opens the menu too, as
-            // in Windows.
-            click.set_propagation_phase(gtk::PropagationPhase::Capture);
-            // The press is claimed, so the titles do not take it, and the
-            // menu opens on the release, as Windows opens it and as the
-            // file list's menu opens: opened on the press, the menu lost
-            // the keyboard to the list when the button came up.
-            let in_titles = glib::clone!(
-                #[weak]
-                header,
-                #[weak]
-                column_view,
-                #[upgrade_or]
-                None,
-                move |x: f64, y: f64| {
-                    #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits in f32")]
-                    let press = gtk::graphene::Point::new(x as f32, y as f32);
-                    let at = column_view.compute_point(&header, &press)?;
-                    #[expect(clippy::cast_precision_loss, reason = "a row of titles is a few pixels high")]
-                    let height = header.height() as f32;
-                    (0.0..height).contains(&at.y()).then_some(at)
-                }
-            );
-            let in_titles_on_press = in_titles.clone();
-            click.connect_pressed(move |gesture, _, x, y| {
-                if in_titles_on_press(x, y).is_some() {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                }
-            });
-            click.connect_released(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                header,
-                move |_, _, x, y| {
-                    let Some(at) = in_titles(x, y) else { return };
-                    if let Some(side) = window.side_holding(&header) {
-                        window.activate_pane(side);
-                    }
-                    window.show_column_menu(&header, f64::from(at.x()), f64::from(at.y()));
-                }
-            ));
-            column_view.add_controller(click);
+            self.wire_column_menu_of(pane);
         }
+    }
+
+    /// Connects column-choice notifications and the column-header context menu
+    /// for `pane`.
+    pub(super) fn wire_column_menu_of(&self, pane: &super::folder_pane::FolderPane) {
+        let details = pane.details();
+        details.connect_columns_chosen(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            pane,
+            move |_| window.remember_pane_style(&pane)
+        ));
+        let Some(header) = details.header() else { return };
+        let column_view = details.column_view().clone();
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_SECONDARY);
+        // A real right-click on a title never reached a gesture in the
+        // bubble phase, so the menu did not open: it takes the press
+        // before the titles do. It sits on the column view, not the
+        // titles' row, which ends at the last column: a right-click
+        // on the empty part of the row beyond opens the menu too, as
+        // in Windows.
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // The press is claimed, so the titles do not take it, and the
+        // menu opens on the release, as Windows opens it and as the
+        // file list's menu opens: opened on the press, the menu lost
+        // the keyboard to the list when the button came up.
+        let in_titles = glib::clone!(
+            #[weak]
+            header,
+            #[weak]
+            column_view,
+            #[upgrade_or]
+            None,
+            move |x: f64, y: f64| {
+                #[expect(clippy::cast_possible_truncation, reason = "a pointer position fits in f32")]
+                let press = gtk::graphene::Point::new(x as f32, y as f32);
+                let at = column_view.compute_point(&header, &press)?;
+                #[expect(clippy::cast_precision_loss, reason = "a row of titles is a few pixels high")]
+                let height = header.height() as f32;
+                (0.0..height).contains(&at.y()).then_some(at)
+            }
+        );
+        let in_titles_on_press = in_titles.clone();
+        click.connect_pressed(move |gesture, _, x, y| {
+            if in_titles_on_press(x, y).is_some() {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        click.connect_released(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            header,
+            move |_, _, x, y| {
+                let Some(at) = in_titles(x, y) else { return };
+                if let Some(side) = window.side_holding(&header) {
+                    window.activate_pane(side);
+                }
+                window.show_column_menu(&header, f64::from(at.x()), f64::from(at.y()));
+            }
+        ));
+        column_view.add_controller(click);
     }
 
     /// The titles' menu at (`x`, `y`) in `header`. It belongs to the

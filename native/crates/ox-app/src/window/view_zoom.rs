@@ -28,7 +28,7 @@ impl BrowserWindow {
 
     /// Lets Ctrl+wheel over `pane` step through its layouts; a split tab's
     /// other pane becomes active first.
-    fn zoom_with_wheel(&self, pane: &FolderPane) {
+    pub(super) fn zoom_with_wheel(&self, pane: &FolderPane) {
         let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
         let pending = Rc::new(Cell::new(0.0_f64));

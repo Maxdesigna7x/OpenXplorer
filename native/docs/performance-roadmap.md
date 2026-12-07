@@ -11,6 +11,7 @@ Baseline commit: `8080e7f` (`native/docs/benchmark-baseline.json`, 59 isolated r
 | `MoreStrict`/`LessStrict` filter notifications in `FilterState::set_query_change` | `filter_keystroke_5000` | 50.57 ms | **37.75–43.79 ms** | **-13.4% to -25.4%** |
 | Short-circuit `FolderModel::set_store`, skip preview capture in `leave_pane`, skip redundant `select_uris`/`restore_scroll_position` | `split_view_focus_switch_1000` | 83.36 ms | **70.51–78.29 ms** | **-6.1% to -15.4%** |
 | Cache `FileItem::group_in` per `(Grouping, GroupClocks)` | `group_by_5000_tiles` / `collapse_expand` | 102.43 / 71.88 ms | **94.77 / 67.76 ms** | **-2.6% to -7.5%** |
+| LRU `PanePool` (8 start `FolderPane`s in `GtkStack`) | `tab_switch_2000_files_details` / `large_icons` / `8_tabs` / `tab_close` | 344.67 / 317.61 / 258.47 / 284.10 ms | **136.04 / 133.04 / 121.58 / 153.20 ms** | **-60.5% / -58.1% / -53.0% / -46.1%** |
 
 Run the full suite or a subset at any time with:
 
@@ -60,11 +61,24 @@ python3 native/tools/bench.py --filter extended --compare native/docs/benchmark-
 
 ---
 
-## Tier 3 — Architectural Improvement
+## Tier 3 — Architectural Improvements
 
-### 8. Large-Folder Tab Switching (`tab_switch_2000_files_details`: 344.67 ms, `tab_switch_2000_files_large_icons`: 317.23 ms, `tab_switch_8_tabs`: 258.61 ms)
-- **Root cause:** All tabs share a single `FolderPane` and `FolderModel`. Switching tabs swaps the `gio::ListStore` inside `GtkFilterListModel`, forcing a full re-filter, re-sort, `GtkTreeListModel` rebuild, and `GtkColumnView`/`GtkGridView` rebind + relayout.
-- **Solution:** Maintain an LRU pool of `FolderPane`s (e.g., up to 6–8 recent tabs) inside a `GtkStack` so switching between open tabs becomes an instant `stack.set_visible_child(pane)` (<10 ms) with zero model rebuilds.
+### 8. LRU Pool of `FolderPane`s in `GtkStack` (`tab_switch_2000_files_details`: 344.67 ms → target `<15 ms`)
+- **Root cause:** All tabs share a single `FolderPane` and `FolderModel` (`start_pane_column` holds one template `FolderPane`). Switching tabs swaps the `gio::ListStore` inside `GtkFilterListModel`, forcing a full re-filter, re-sort, `GtkTreeListModel` rebuild, and `GtkColumnView`/`GtkGridView` teardown/rebind + relayout on every tab switch.
+- **Architectural design:**
+  1. **Host container:** Replace the single `folder_pane` child in `start_pane_column` with a `gtk::Stack` (`transition_type = None`, `vexpand = true`, `hexpand = true`) managed by a dedicated `PanePool` (`window/pane_pool.rs`), initialized with the template's `folder_pane` as slot 0 (zero extra startup cost for single-tab windows).
+  2. **Unified wiring (`wire_folder_pane`):** Extract every per-pane controller and signal installed in `BrowserWindow::constructed()` (`install_view_zoom`, `follow_selection`, `attach_context_menu`, `install_file_drag`, `install_file_drop`, `install_rubber_band`, `install_view_keys`, `install_grid_keys`, `install_selection_keys`, `install_type_to_select`, `install_inline_rename`, `install_activation`, `install_details_hover`, `install_group_headings`, `install_split_focus`) into a single `wire_folder_pane(&self, pane: &FolderPane)` invoked once per pane created by the pool.
+  3. **LRU allocation (max 8 panes):** On `show_tab_with(id, ...)`, `PanePool::activate(id)` either reveals the tab's existing `FolderPane` in `GtkStack` (O(1) visibility flip, skipping `set_store`/`select_uris`/`restore_scroll_position` because `pane.model().shows_store(&view.store)` is already true), allocates a new wired `FolderPane` if `pool.len() < 8`, or recycles the least-recently-used inactive pane.
+  4. **Memory hygiene:** On `remove_tab(id)`, detach the closed tab's `TabId` from its pooled pane and call `pane.model().set_store(None)` so closed tab stores are immediately freed (preserving +0.2 MiB RSS in `memory_tab_churn_20_x_1000`).
+  5. **Global preference propagation:** Operations that update all panes (theme, text size, hidden files, compact density, column widths, cut/dragged URI dimming, item check boxes) iterate `self.all_folder_panes()` (pool + `split_pane`).
+
+### 9. Virtualized `Sidebar` (`GtkListBox` → `GtkListView` + `gio::ListStore`) (`sidebar_tree_expand_500_inplace`: 193.50 ms → target `<15 ms`)
+- **Root cause:** `Sidebar` uses `gtk::ListBox` (non-virtualized). Expanding a drive with 500 subfolders inserts 500 `ListBoxRow` widgets (2,500 child widgets) into the DOM, paying full GTK CSS resolution and layout for all 500 rows even though only ~25 fit in the viewport. Benchmarking confirmed that neither row caching nor suspending `header_func` bypasses `GtkListBox`'s O(N) layout cost.
+- **Architectural design:**
+  1. **Model object:** Introduce `SidebarRowItem` (a lightweight `glib::Object` wrapping `SidebarEntry`, `HiddenRow`, `section_starts_group: bool`, `expanded: Option<bool>`, `can_expand: bool`) stored in a `gio::ListStore` wrapped by `gtk::SingleSelection`.
+  2. **Virtualized view:** Replace `gtk::ListBox` with `gtk::ListView` + `gtk::SignalListItemFactory` that recycles ~30 row widgets regardless of tree size.
+  3. **Surgical branch updates:** `toggle_branch_in_place` becomes a single `store.splice(index + 1, removed, &added)` call — O(1) widget work for the visible viewport.
+  4. **Compatibility layer:** Preserve `Sidebar`'s public API (`set_rows`, `select`, `labels`, `set_branch`, `seed_branch_folders`, `prefetch_subfolders`, context menus, drag-and-drop, keyboard collapse/expand) so existing `sidebar` and `folder_tree` GTK tests continue to pass.
 
 ---
 
