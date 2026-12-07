@@ -14,7 +14,7 @@ use gtk::subclass::prelude::*;
 use crate::locations::Page;
 
 use super::empty_page::EmptyState;
-use super::folder_pane::{FolderPane, PanePage};
+use super::folder_pane::{FolderPane, FolderView, PanePage};
 use super::session::Tab;
 use super::BrowserWindow;
 
@@ -43,6 +43,8 @@ pub(super) struct PaneState {
     listing: Listing,
     /// It is going to another location, still looked up or mounted.
     opening: bool,
+    /// The view chosen during the lookup, before any destination rows.
+    opening_layout: Option<FolderView>,
     /// Its location has taken longer than the delay to open and list.
     slow: bool,
     /// Why its last listing failed.
@@ -62,6 +64,11 @@ impl PaneState {
                 (true, true) => Listing::Again,
             },
             opening: tab.opening.is_some(),
+            opening_layout: tab
+                .opening
+                .as_ref()
+                .and(tab.opening_layout.as_ref())
+                .map(|(_, view)| *view),
             slow: tab.is_slow(),
             error: tab.error.as_ref().map(ToString::to_string),
         }
@@ -82,21 +89,29 @@ pub(super) fn show_pane_state(
         page,
         listing,
         opening,
+        opening_layout,
         slow,
         error,
     } = state;
-    pane.hide_rows(false);
     // VIEW-068: once the tab's location has taken a moment (see
     // `slow_delay.rs`), the file area says "Working on it..." in place of
     // the previous folder, as Windows Explorer does. A reload keeps its
     // rows, and a location that answers sooner shows nothing.
     let loading = listing != Listing::Idle;
     let is_first_listing = listing == Listing::First && page.is_none() && error.is_none();
-    if slow && (opening || (is_first_listing && pane.model().n_items() == 0)) {
+    if opening_layout.is_some() || (slow && (opening || (is_first_listing && pane.model().n_items() == 0))) {
+        pane.hide_rows(opening);
+        pane.show_opening_layout(opening_layout);
         pane.show_page(PanePage::Listing);
-        pane.show_working_note(opening);
+        if slow {
+            pane.show_working_note(opening);
+        } else {
+            pane.show_empty_note(false);
+        }
         return None;
     }
+    pane.show_opening_layout(None);
+    pane.hide_rows(false);
     let shows_empty = pane.page() == Some(PanePage::Empty) || pane.shows_empty_note();
     if page.is_some() {
         pane.show_empty_note(false);
@@ -141,9 +156,14 @@ impl BrowserWindow {
         self.folder_pane()
             .details()
             .show_listing(self.details_listing(&state.uri));
-        let error = show_pane_state(self.folder_pane(), state, || self.search_empty_state());
+        let pane = self.folder_pane();
+        let previous_view = pane.view();
+        let error = show_pane_state(pane, state, || self.search_empty_state());
         if let Some(error) = error {
             self.show_message(&error);
+        }
+        if pane.view() != previous_view {
+            self.show_layout_state();
         }
         self.apply_view_options();
         self.update_status();

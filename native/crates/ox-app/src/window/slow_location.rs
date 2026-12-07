@@ -29,6 +29,7 @@ use gtk::subclass::prelude::*;
 
 use crate::folder_view::loader::Listing;
 
+use super::folder_pane::FolderView;
 use super::session::TabId;
 use super::BrowserWindow;
 
@@ -157,6 +158,9 @@ impl BrowserWindow {
             {
                 tab.is_activating = false;
             }
+            if tab.opening_layout.as_ref().is_some_and(|(uri, _)| uri != target) {
+                tab.opening_layout = None;
+            }
             tab.opening.replace(Opening {
                 target: target.to_owned(),
                 kind,
@@ -186,7 +190,6 @@ impl BrowserWindow {
         if let Some(opening) = opening {
             opening.work.detach();
         }
-        self.redraw_pane(id);
         true
     }
 
@@ -195,7 +198,15 @@ impl BrowserWindow {
     pub(super) fn after_opening(&self, id: TabId) {
         if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
             tab.busy_clock.end_hand_over();
+            if tab
+                .opening_layout
+                .as_ref()
+                .is_some_and(|(uri, _)| !ox_core::location::same_location(uri, tab.uri()))
+            {
+                tab.opening_layout = None;
+            }
         }
+        self.redraw_pane(id);
     }
 
     /// Cancels the lookup tab `id` has running, if any; true when there
@@ -207,6 +218,9 @@ impl BrowserWindow {
                 return false;
             };
             let opening = tab.opening.take();
+            if opening.is_some() {
+                tab.opening_layout = None;
+            }
             if opening
                 .as_ref()
                 .is_some_and(|opening| opening.kind == OpeningKind::Item)
@@ -223,6 +237,27 @@ impl BrowserWindow {
             self.redraw_pane(id);
         }
         cancelled
+    }
+
+    /// Shows a per-folder view choice while the destination is still
+    /// being checked. A failed or cancelled lookup leaves its old style.
+    pub(super) fn choose_opening_layout(&self, view: FolderView) -> bool {
+        if !self.context().settings_data().preferences.per_folder_views {
+            return false;
+        }
+        let id = {
+            let mut session = self.imp().session.borrow_mut();
+            let Some(tab) = session.active_mut() else {
+                return false;
+            };
+            let Some(opening) = tab.opening.as_ref() else {
+                return false;
+            };
+            tab.opening_layout = Some((opening.target.clone(), view));
+            tab.id
+        };
+        self.redraw_pane(id);
+        true
     }
 
     /// Escape in the address bar: a typed address being opened in the

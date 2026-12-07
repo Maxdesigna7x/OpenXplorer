@@ -501,9 +501,7 @@ impl BrowserWindow {
     /// Sort menus and the status bar: each pane of a split tab keeps its
     /// own, as in Dolphin.
     pub(super) fn show_pane_view_state(&self) {
-        let view = self.folder_pane().view();
-        self.status_bar().show_view(view);
-        self.set_action_state(WindowAction::View, &view.as_str().to_variant());
+        self.show_layout_state();
         self.show_sort_state();
         let model = self.folder_pane().model();
         let group_by = model
@@ -512,6 +510,12 @@ impl BrowserWindow {
         self.set_action_state(WindowAction::GroupBy, &group_by.as_str().to_variant());
         self.set_action_state(WindowAction::FoldersFirst, &model.folders_first().to_variant());
         self.set_action_state(WindowAction::Hidden, &model.shows_hidden().to_variant());
+    }
+
+    pub(super) fn show_layout_state(&self) {
+        let view = self.folder_pane().view();
+        self.status_bar().show_view(view);
+        self.set_action_state(WindowAction::View, &view.as_str().to_variant());
     }
 }
 
