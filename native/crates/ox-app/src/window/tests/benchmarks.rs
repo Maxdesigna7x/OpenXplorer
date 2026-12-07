@@ -19,6 +19,9 @@ use crate::folder_view::grid::IconSize;
 use crate::test_support::harness::{settle, wait_for_frames, wait_until, Fixture, TestWindow};
 use crate::window::folder_pane::FolderView;
 
+#[path = "benchmarks_extended.rs"]
+mod extended;
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -32,7 +35,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn report_samples(name: &str, samples: &[Duration], note: &str) {
+pub(super) fn report_samples(name: &str, samples: &[Duration], note: &str) {
     let mut ms: Vec<f64> = samples.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
     ms.sort_by(f64::total_cmp);
     let p50 = percentile(&ms, 0.50);
@@ -45,7 +48,7 @@ fn report_samples(name: &str, samples: &[Duration], note: &str) {
     );
 }
 
-fn report_single(name: &str, elapsed: Duration, note: &str) {
+pub(super) fn report_single(name: &str, elapsed: Duration, note: &str) {
     report_samples(name, &[elapsed], note);
 }
 
