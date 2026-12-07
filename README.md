@@ -38,7 +38,7 @@ Modificaciones de esta edición al 24 de noviembre de 2026.
 - Inicio y pestañas nuevas en **This PC** por defecto. Incluye activación de ventanas al pasar por la barra de Zorin durante un arrastre en X11.
 - Uso de las asociaciones del escritorio y del selector del sistema en Flatpak, miniaturas compartidas con GNOME Archivos y acceso al Google Drive de las Cuentas en línea de GNOME desde **Network** y la sección **Network locations** de **This PC**.
 - **Local Disk** muestra la capacidad real del disco raíz. Al abrirlo desde el Flatpak, lleva a tu carpeta personal dentro de OpenXplorer RANDY.
-- Búsqueda en **This PC** con páginas de resultados y miniaturas de archivos compatibles. Usa el índice compatible de FSearch en modo de solo lectura para evitar guardar otra copia en el disco. Si FSearch no tiene un índice compatible, usa las carpetas indexadas en OpenXplorer.
+- Búsqueda en **This PC** con resultados paginados y miniaturas. El índice de OpenXplorer abarca discos locales montados. En **Settings → Search** puedes configurar qué archivos y carpetas se omiten.
 - Árbol de carpetas integrado bajo cada disco en la barra lateral. En **This PC**, **Quick access** aparece encima de los discos y recuerda si se dejó desplegado. También incluye vista previa de las pestañas visitadas al pasar el cursor.
 - El lanzador `--this-pc` abre directamente la vista de discos. El árbol oculta la flecha de las carpetas sin subcarpetas.
 - **View → Calculate folder sizes** calcula los tamaños a demanda para ordenar la vista por tamaño.

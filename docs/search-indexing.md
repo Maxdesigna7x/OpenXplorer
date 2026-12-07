@@ -6,7 +6,7 @@ Search names and paths from a local index. Keep the boundaries clear.
 
 Settings → Search → Indexed folders → Manage lists folders, SMB shares and mounted volumes. Check a root or add a custom path to index its filenames and metadata. The initial scan does not download file contents. Settings → Search → Cache this folder for search indexes the folder you opened Settings from, as a folder's right-click menu does.
 
-Each mounted filesystem is selected separately. Selecting Local Disk does not automatically traverse every other mounted volume. In This PC, the search bar can reuse a compatible FSearch snapshot, including its indexed local disks, without creating another on-disk index. Refresh the snapshot in FSearch. If the snapshot is unavailable, This PC searches the folders enabled in OpenXplorer under Indexed folders.
+This PC searches mounted local disks through OpenXplorer’s SQLite index. Searches from a disk or folder stay within its filesystem. Use Settings → Search → Indexing rules to configure automatic disk discovery, filename patterns, omitted folders and folder-specific size limits. Search options → Include omitted files bypasses those rules for a single search without adding the files to the index.
 
 ## Local events, network checks
 
@@ -34,4 +34,4 @@ Click the current file list and type SC to select a loaded filename beginning wi
 
 ---
 
-OpenXplorer 2.0.21. Project-authored documentation: AGPL-3.0-only.
+OpenXplorer 2.0.22. Project-authored documentation: AGPL-3.0-only.
