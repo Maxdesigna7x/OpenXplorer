@@ -2,11 +2,18 @@
 //! Folders expanded directly beneath mounted drives in the navigation pane.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
+use ox_core::entry::{Entry, EntryKind};
 use ox_core::settings::FolderTreeOptions;
+use ox_core::tree_cache::{
+    local_dir_mtime, revalidate_subfolders_fast, scan_subfolders_fast, CachedSubfolder, CachedTreeFolder,
+    TreeCache,
+};
 
 use crate::icons::{Art, Icon};
 use crate::volumes::VolumeKind;
@@ -14,6 +21,11 @@ use crate::window::place_menus::PlaceMenu;
 
 use super::entries::{RowLevel, RowTarget, Section, SidebarEntry};
 use super::{row, BrowserWindow, HiddenRow, Sidebar};
+
+/// Maximum direct subfolders proactively pre-cached after a folder finishes listing.
+const MAX_PREFETCH_SUBFOLDERS: usize = 12;
+/// Quiet delay before proactive background lookahead starts.
+const PREFETCH_DEBOUNCE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Default)]
 pub(super) struct Branches {
@@ -25,6 +37,7 @@ pub(super) struct Branches {
     probing: bool,
     rebuild_pending: bool,
     next_request: u64,
+    prefetch_gen: u64,
 }
 
 impl Sidebar {
@@ -98,12 +111,25 @@ impl Sidebar {
         row
     }
 
+    fn tree_cache(&self) -> Option<Arc<TreeCache>> {
+        self.root()
+            .and_downcast::<BrowserWindow>()
+            .map(|window| window.context().tree_cache())
+    }
+
     fn has_children(&self, uri: &str) -> bool {
+        let show_hidden = self.branch_options().show_hidden;
         let branches = self.imp().branches.borrow();
-        branches.folders.get(uri).map_or_else(
-            || branches.has_children.get(uri) == Some(&true),
-            |children| !children.is_empty(),
-        )
+        if let Some(children) = branches.folders.get(uri) {
+            return !children.is_empty();
+        }
+        if let Some(&known) = branches.has_children.get(uri) {
+            return known;
+        }
+        drop(branches);
+        self.tree_cache()
+            .and_then(|cache| cache.get(uri))
+            .is_some_and(|folder| folder.has_children(show_hidden))
     }
 
     fn queue_branch_redraw(&self) {
@@ -210,9 +236,49 @@ impl Sidebar {
                     break;
                 };
                 let hidden = sidebar.branch_options().show_hidden;
+                let cache = sidebar.tree_cache();
+                if let Some(cached) = cache.as_ref().and_then(|cache| cache.get(&uri)) {
+                    let has_any = cached.has_children(hidden);
+                    let entries = sidebar_entries_from_cached(&cached, hidden);
+                    {
+                        let mut branches = sidebar.imp().branches.borrow_mut();
+                        branches.has_children.insert(uri.clone(), has_any);
+                        branches.folders.entry(uri.clone()).or_insert(entries);
+                    }
+                    sidebar.update_branch_chevrons(&uri);
+                    continue;
+                }
                 let weak = sidebar.downgrade();
                 drop(sidebar);
-                let result = probe_folders(&uri, hidden).await;
+                let scanned = if uri.starts_with("file://") {
+                    let scan_uri = uri.clone();
+                    gio::spawn_blocking(move || scan_subfolders_fast(&scan_uri))
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                let result = if let Some(folder) = scanned {
+                    let has_any = folder.has_children(hidden);
+                    if let Some(cache) = cache {
+                        cache.put(&uri, folder.clone());
+                    }
+                    let Some(sidebar) = weak.upgrade() else { break };
+                    if sidebar.branch_options().show_hidden != hidden {
+                        continue;
+                    }
+                    let entries = sidebar_entries_from_cached(&folder, hidden);
+                    {
+                        let mut branches = sidebar.imp().branches.borrow_mut();
+                        branches.has_children.insert(uri.clone(), has_any);
+                        branches.folders.entry(uri.clone()).or_insert(entries);
+                    }
+                    sidebar.update_branch_chevrons(&uri);
+                    continue;
+                } else {
+                    probe_folders(&uri, hidden).await
+                };
                 let Some(sidebar) = weak.upgrade() else { break };
                 if sidebar.branch_options().show_hidden != hidden {
                     continue;
@@ -416,31 +482,235 @@ impl Sidebar {
     }
 
     fn load_branch(&self, uri: String) {
-        let (request, hidden) = {
+        let cache = self.tree_cache();
+        let cached = cache.as_ref().and_then(|cache| cache.get(&uri));
+        let (request, hidden, cached_mtime) = {
             let mut branches = self.imp().branches.borrow_mut();
             if branches.loading.contains_key(&uri) || branches.folders.contains_key(&uri) {
                 return;
             }
+            let hidden = branches.options.show_hidden;
+            if let Some(folder) = cached.as_ref() {
+                let entries = sidebar_entries_from_cached(folder, hidden);
+                branches
+                    .has_children
+                    .insert(uri.clone(), folder.has_children(hidden));
+                branches.folders.insert(uri.clone(), entries);
+            }
             branches.next_request += 1;
             let request = branches.next_request;
             branches.loading.insert(uri.clone(), request);
-            (request, branches.options.show_hidden)
+            (request, hidden, cached.as_ref().and_then(|f| f.parent_mtime))
         };
+        if cached.is_some() {
+            self.queue_branch_redraw();
+        }
         let sidebar = self.downgrade();
         glib::spawn_future_local(async move {
-            let folders = read_folders(&uri, hidden).await;
-            let Some(sidebar) = sidebar.upgrade() else { return };
-            {
-                let mut branches = sidebar.imp().branches.borrow_mut();
-                if branches.loading.get(&uri) != Some(&request) {
-                    return;
+            let fresh_folder = if uri.starts_with("file://") {
+                let scan_uri = uri.clone();
+                if cached.is_some() {
+                    match gio::spawn_blocking(move || revalidate_subfolders_fast(&scan_uri, cached_mtime))
+                        .await
+                    {
+                        Ok(Ok(Some(fresh))) => Some(Some(fresh)),
+                        Ok(Ok(None)) => None, // Unchanged on disk (single stat).
+                        _ => Some(None),
+                    }
+                } else {
+                    Some(
+                        gio::spawn_blocking(move || scan_subfolders_fast(&scan_uri))
+                            .await
+                            .ok()
+                            .flatten(),
+                    )
                 }
-                branches.loading.remove(&uri);
-                if let Some(folders) = folders {
-                    branches.folders.insert(uri, folders);
+            } else {
+                None
+            };
+            let Some(sidebar) = sidebar.upgrade() else { return };
+            match fresh_folder {
+                Some(Some(folder)) => {
+                    if let Some(cache) = cache {
+                        cache.put(&uri, folder.clone());
+                    }
+                    let entries = sidebar_entries_from_cached(&folder, hidden);
+                    let mut changed = false;
+                    {
+                        let mut branches = sidebar.imp().branches.borrow_mut();
+                        if branches.loading.get(&uri) != Some(&request) {
+                            return;
+                        }
+                        branches.loading.remove(&uri);
+                        branches
+                            .has_children
+                            .insert(uri.clone(), folder.has_children(hidden));
+                        if branches.folders.get(&uri) != Some(&entries) {
+                            branches.folders.insert(uri, entries);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        sidebar.queue_branch_redraw();
+                    }
+                }
+                None if uri.starts_with("file://") => {
+                    let mut branches = sidebar.imp().branches.borrow_mut();
+                    if branches.loading.get(&uri) == Some(&request) {
+                        branches.loading.remove(&uri);
+                    }
+                }
+                _ => {
+                    let folders = read_folders(&uri, hidden).await;
+                    let mut branches = sidebar.imp().branches.borrow_mut();
+                    if branches.loading.get(&uri) != Some(&request) {
+                        return;
+                    }
+                    branches.loading.remove(&uri);
+                    if let Some(folders) = folders {
+                        branches.folders.insert(uri, folders);
+                        drop(branches);
+                        sidebar.queue_branch_redraw();
+                    }
                 }
             }
-            sidebar.queue_branch_redraw();
+        });
+    }
+
+    /// Seeds the sidebar tree and persistent `TreeCache` from entries already
+    /// listed by the main folder pane, avoiding duplicate disk reads.
+    pub(in crate::window) fn seed_branch_folders(&self, parent_uri: &str, entries: &[Entry]) {
+        if !parent_uri.starts_with("file://") {
+            return;
+        }
+        let key = gio::File::for_uri(parent_uri).uri().to_string();
+        let mut children: Vec<CachedSubfolder> = entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Directory && !entry.is_symlink)
+            .map(|entry| CachedSubfolder {
+                name: entry.name.clone(),
+                uri: gio::File::for_uri(&entry.uri).uri().to_string(),
+                is_hidden: entry.is_hidden,
+            })
+            .collect();
+        children.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let show_hidden = self.branch_options().show_hidden;
+        let cached = CachedTreeFolder {
+            parent_mtime: None,
+            children,
+        };
+        let sidebar_entries = sidebar_entries_from_cached(&cached, show_hidden);
+        let has_any = cached.has_children(show_hidden);
+        let mut redraw = false;
+        {
+            let mut branches = self.imp().branches.borrow_mut();
+            branches.has_children.insert(key.clone(), has_any);
+            if branches.expanded.contains(&key) && branches.folders.get(&key) != Some(&sidebar_entries) {
+                redraw = true;
+            }
+            branches.folders.insert(key.clone(), sidebar_entries);
+        }
+        self.update_branch_chevrons(&key);
+        if redraw {
+            self.queue_branch_redraw();
+        }
+        if let Some(cache) = self.tree_cache() {
+            let mtime_uri = key.clone();
+            let children_for_cache = cached.children;
+            glib::spawn_future_local(async move {
+                let mtime = gio::spawn_blocking(move || local_dir_mtime(&mtime_uri))
+                    .await
+                    .ok()
+                    .flatten();
+                cache.put(
+                    &key,
+                    CachedTreeFolder {
+                        parent_mtime: mtime,
+                        children: children_for_cache,
+                    },
+                );
+            });
+        }
+    }
+
+    /// Cancels any pending or in-flight proactive lookahead prefetch so it
+    /// never competes with an active user navigation.
+    pub(in crate::window) fn cancel_prefetch(&self) {
+        let mut branches = self.imp().branches.borrow_mut();
+        branches.prefetch_gen = branches.prefetch_gen.wrapping_add(1);
+    }
+
+    /// Proactively pre-caches direct subfolders (one level inward) in the
+    /// background at low priority after a brief debounce, one folder at a time.
+    pub(in crate::window) fn prefetch_subfolders(&self, uris: Vec<String>) {
+        let targets: Vec<String> = uris
+            .into_iter()
+            .filter(|uri| uri.starts_with("file://"))
+            .take(MAX_PREFETCH_SUBFOLDERS)
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let gen = {
+            let mut branches = self.imp().branches.borrow_mut();
+            branches.prefetch_gen = branches.prefetch_gen.wrapping_add(1);
+            branches.prefetch_gen
+        };
+        let weak_sidebar = self.downgrade();
+        glib::spawn_future_local(async move {
+            glib::timeout_future(PREFETCH_DEBOUNCE).await;
+            for uri in targets {
+                let Some(sidebar) = weak_sidebar.upgrade() else {
+                    return;
+                };
+                if sidebar.imp().branches.borrow().prefetch_gen != gen {
+                    return;
+                }
+                let Some(cache) = sidebar.tree_cache() else { return };
+                let key = gio::File::for_uri(&uri).uri().to_string();
+                let cached_mtime = cache.get(&key).and_then(|f| f.parent_mtime);
+                let hidden = sidebar.branch_options().show_hidden;
+                drop(sidebar);
+
+                let scan_uri = key.clone();
+                let fresh = if cached_mtime.is_some() {
+                    gio::spawn_blocking(move || revalidate_subfolders_fast(&scan_uri, cached_mtime))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                } else {
+                    gio::spawn_blocking(move || scan_subfolders_fast(&scan_uri))
+                        .await
+                        .ok()
+                        .flatten()
+                };
+
+                if let Some(folder) = fresh {
+                    cache.put(&key, folder.clone());
+                    let Some(sidebar) = weak_sidebar.upgrade() else {
+                        return;
+                    };
+                    if sidebar.imp().branches.borrow().prefetch_gen != gen {
+                        return;
+                    }
+                    let has_any = folder.has_children(hidden);
+                    let entries = sidebar_entries_from_cached(&folder, hidden);
+                    {
+                        let mut branches = sidebar.imp().branches.borrow_mut();
+                        branches.has_children.insert(key.clone(), has_any);
+                        branches.folders.entry(key.clone()).or_insert(entries);
+                    }
+                    sidebar.update_branch_chevrons(&key);
+                }
+                // Yield between prefetched folders so UI events stay responsive.
+                glib::timeout_future_with_priority(glib::Priority::LOW, Duration::from_millis(15)).await;
+            }
         });
     }
 }
@@ -533,4 +803,29 @@ async fn read_folders(uri: &str, show_hidden: bool) -> Option<Vec<SidebarEntry>>
         .collect();
     keyed.sort_by(|(left, a), (right, b)| left.natural_cmp(right).then_with(|| a.label.cmp(&b.label)));
     Some(keyed.into_iter().map(|(_, entry)| entry).collect())
+}
+
+fn sidebar_entries_from_cached(folder: &CachedTreeFolder, show_hidden: bool) -> Vec<SidebarEntry> {
+    let mut keyed: Vec<_> = folder
+        .children
+        .iter()
+        .filter(|child| show_hidden || !child.is_hidden)
+        .map(|child| {
+            let file = gio::File::for_uri(&child.uri);
+            let entry = SidebarEntry {
+                section: Section::ThisPc,
+                level: RowLevel::Descendant(2),
+                label: child.name.clone(),
+                icon: Art::Glyph(Icon::Folder),
+                target: RowTarget::Location(child.uri.clone()),
+                tooltip: file.parse_name().to_string(),
+                pinned: false,
+                menu: None,
+                eject: None,
+            };
+            (crate::folder_view::sorting::SortKey::new(&entry.label), entry)
+        })
+        .collect();
+    keyed.sort_by(|(left, a), (right, b)| left.natural_cmp(right).then_with(|| a.label.cmp(&b.label)));
+    keyed.into_iter().map(|(_, entry)| entry).collect()
 }

@@ -95,6 +95,19 @@ impl BrowserWindow {
         self.forget_results_view();
         self.save_selection();
         self.update_selection_state();
+        let model = self.folder_pane().model();
+        let positions = model.selected_positions();
+        if let [only] = positions.as_slice() {
+            if let Some(item) = model.item(*only) {
+                let entry = item.entry();
+                if entry.kind == ox_core::entry::EntryKind::Directory
+                    && !entry.is_symlink
+                    && entry.uri.starts_with("file://")
+                {
+                    self.sidebar().prefetch_subfolders(vec![entry.uri.clone()]);
+                }
+            }
+        }
     }
 
     /// Refreshes derived UI once the complete model change is visible.

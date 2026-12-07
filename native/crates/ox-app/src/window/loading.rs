@@ -134,6 +134,7 @@ impl BrowserWindow {
             }
         }
         if mode == LoadMode::Navigate {
+            self.sidebar().cancel_prefetch();
             // The user took the tab elsewhere: what an application asked
             // to show no longer holds back a mount.
             if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
@@ -353,6 +354,7 @@ impl BrowserWindow {
             uri
         };
         self.imp().directory_cache.borrow_mut().invalidate(&changed_uri);
+        self.context().tree_cache().invalidate(&changed_uri);
         let timing = {
             let mut session = self.imp().session.borrow_mut();
             let Some(tab) = session.tab_mut(id) else { return };
@@ -594,7 +596,9 @@ impl BrowserWindow {
         self.change_model(|| reconcile::update_in_place(&store, entries));
     }
 
-    /// Snapshots tab `id`'s listed rows into the window's bounded directory cache.
+    /// Snapshots tab `id`'s listed rows into the window's bounded directory cache,
+    /// seeds the sidebar's persistent folder tree cache, and schedules low-priority
+    /// one-level lookahead prefetching for the active local folder.
     fn cache_listed_store(&self, id: TabId, uri: &str) {
         let Some(store) = self.tab_store(id) else { return };
         let entries: Vec<Entry> = store
@@ -602,6 +606,21 @@ impl BrowserWindow {
             .filter_map(Result::ok)
             .map(|item| item.entry().clone())
             .collect();
+        self.sidebar().seed_branch_folders(uri, &entries);
+        let is_active = self.imp().session.borrow().is_active(id);
+        if is_active && uri.starts_with("file://") {
+            let show_hidden = self.sidebar().branch_options().show_hidden;
+            let subfolders: Vec<String> = entries
+                .iter()
+                .filter(|entry| {
+                    entry.kind == ox_core::entry::EntryKind::Directory
+                        && !entry.is_symlink
+                        && (show_hidden || !entry.is_hidden)
+                })
+                .map(|entry| entry.uri.clone())
+                .collect();
+            self.sidebar().prefetch_subfolders(subfolders);
+        }
         self.imp().directory_cache.borrow_mut().put(uri, entries);
     }
 

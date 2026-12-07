@@ -38,6 +38,16 @@ This document summarizes the architectural improvements implemented on branch `f
   - Switched `sort_by_key`, `sort_in_direction`, and `group_by_key` to `remember_layout()` (silent persistence).
 - **Files:** `window/loading.rs`, `window/view_style.rs`.
 
+## 5. Persistent SQLite WAL Folder Tree Cache & Proactive Lookahead (`ox-core` + Sidebar)
+
+- **Problem:** The navigation pane's drive tree probed each visible folder serially with GIO `enumerate_children` just to compute a boolean chevron, discarding the children and re-reading the same folder when expanded. State lived only in per-window RAM, so every app restart or new `Ctrl+E` window re-scanned slow drives from scratch.
+- **Solution:**
+  - Added [`ox-core/src/tree_cache.rs`](../crates/ox-core/src/tree_cache.rs): a shared in-memory (`RwLock`) + bounded SQLite WAL cache (`~/.cache/winspace/tree-cache.sqlite`, capped at 10,000 folders ≈ 1–2 MB) loaded asynchronously at startup and flushed in batched transactions by a background writer thread so the UI thread never blocks on SQLite.
+  - Replaced GIO enumeration for local `file://` tree scans with zero-stat `std::fs::read_dir` (`d_type` from `getdents64`) and single-`stat()` `mtime` revalidation (`revalidate_subfolders_fast`), caching full subfolder lists during probes to eliminate double reads.
+  - Connected the main folder pane (`loading.rs`) to seed the sidebar and `TreeCache` (`seed_branch_folders`) whenever a folder finishes listing.
+  - Added a debounced (200 ms), cancellable, one-at-a-time low-priority lookahead prefetcher (`prefetch_subfolders`) that warms up to 12 direct subfolders of the active folder or the currently selected folder without competing with active navigation.
+- **Files:** `ox-core/src/tree_cache.rs`, `ox-core/src/lib.rs`, `ox-app/src/app_context.rs`, `ox-app/src/window/sidebar/branches.rs`, `ox-app/src/window/loading.rs`, `ox-app/src/window/selection.rs`.
+
 ## Verification
 
 All checks ran in an isolated Xvfb/D-Bus test session with temporary fixtures:
@@ -45,5 +55,5 @@ All checks ran in an isolated Xvfb/D-Bus test session with temporary fixtures:
 - `git diff --check` — passed
 - `python3 native/parity/check.py` — passed
 - `python3 native/tools/i18n.py check` — passed
-- `ox-core` entry unit tests (`cargo test -p ox-core --lib entry`) — **84 passed, 0 failed**
-- `ox-app` isolated GTK tests (`directory_cache`, `slow_locations`, `folder_pane::zoom`, `folder_view::loader`) — **33 passed, 0 failed**
+- `ox-core` unit tests (`entry` + `tree_cache`) — **86 passed, 0 failed**
+- `ox-app` isolated GTK tests (`directory_cache`, `slow_locations`, `folder_pane::zoom`, `folder_view::loader`, `folder_tree`) — **36 passed, 0 failed**

@@ -128,6 +128,8 @@ mod imp {
         pub(super) previous_versions: OnceCell<Arc<PreviousVersions>>,
         /// The search cache and its index service.
         pub(super) search_cache: SearchCache,
+        /// Shared in-memory + SQLite WAL folder tree cache for the sidebar and lookahead prefetch.
+        pub(super) tree_cache: OnceCell<Arc<ox_core::tree_cache::TreeCache>>,
         /// The searches saved to the sidebar, as last read (SRCH-038).
         pub(super) saved_searches: RefCell<Vec<ox_core::search::SavedSearch>>,
         /// The number of the reading the saved searches come from; an
@@ -229,10 +231,24 @@ impl AppContext {
         imp.settings
             .set(SettingsStore::new(settings))
             .expect("a new AppContext has no settings yet");
+        let tree_cache_path = glib::user_cache_dir().join("winspace").join("tree-cache.sqlite");
+        imp.tree_cache
+            .set(ox_core::tree_cache::TreeCache::open(tree_cache_path))
+            .expect("a new AppContext has no tree cache yet");
         context.watch_known_folders(folder_locations);
         context.read_saved_searches();
         context.follow_recent_privacy();
         context
+    }
+
+    /// Shared in-memory + SQLite WAL folder tree cache.
+    pub(crate) fn tree_cache(&self) -> Arc<ox_core::tree_cache::TreeCache> {
+        Arc::clone(
+            self.imp()
+                .tree_cache
+                .get()
+                .expect("AppContext::new is the only constructor and sets the tree cache"),
+        )
     }
 
     /// The display skin shared by every window.
