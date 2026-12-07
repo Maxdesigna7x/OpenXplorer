@@ -18,7 +18,7 @@ use ox_core::search::SearchFacets;
 use crate::folder_view::details::GroupTitle;
 use crate::folder_view::filter::{ChooserListing, FilterState};
 use crate::folder_view::grid::CollapsedGroups;
-use crate::folder_view::groups::{self, GroupClocks, Grouping};
+use crate::folder_view::groups::{GroupClocks, Grouping};
 use crate::folder_view::item::FileItem;
 use crate::folder_view::sort_roles::SortRole;
 use crate::folder_view::sorting::SortDirection;
