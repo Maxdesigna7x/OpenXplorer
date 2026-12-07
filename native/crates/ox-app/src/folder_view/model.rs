@@ -188,7 +188,7 @@ impl FolderModel {
         let options = Rc::clone(&self.sort_options);
         Rc::new(move |item| {
             let (grouping, clocks) = options.get().grouping?;
-            Some(groups::group_in(grouping, item, &clocks).title)
+            Some(item.group_in(grouping, &clocks).title)
         })
     }
 
@@ -235,11 +235,20 @@ impl FolderModel {
         &self.tree
     }
 
+    /// True when `store` is already the active store mounted on `filter_model`.
+    pub(crate) fn shows_store(&self, store: &gio::ListStore) -> bool {
+        let shown = self.store.borrow().as_ref().and_then(glib::WeakRef::upgrade);
+        shown.as_ref() == Some(store) && self.filter_model.model().is_some()
+    }
+
     /// Shows another tab's items, with no folder expanded and, unless the
     /// store is the one shown, no group collapsed: Windows keeps groups
     /// collapsed only while the folder stays open.
     pub(crate) fn set_store(&self, store: Option<&gio::ListStore>) {
         let shown = self.store.borrow().as_ref().and_then(glib::WeakRef::upgrade);
+        if shown.as_ref() == store && self.filter_model.model().is_some() == store.is_some() {
+            return;
+        }
         if shown.as_ref() != store {
             self.collapsed.borrow_mut().clear();
             self.store.replace(store.map(ObjectExt::downgrade));
@@ -284,7 +293,13 @@ impl FolderModel {
 
     /// Sets the search text; returns true when the shown items changed.
     pub(crate) fn set_query(&self, query: &str) -> bool {
-        self.update_filter(|state| state.set_query(query))
+        let change = self.filter_state.borrow_mut().set_query_change(query);
+        if let Some(change) = change {
+            self.filter.changed(change);
+            true
+        } else {
+            false
+        }
     }
 
     /// Sets the search options chosen (SRCH-037, SRCH-043) and typed

@@ -112,8 +112,8 @@ pub(super) fn group_sorter(options: &SharedOptions) -> gtk::CustomSorter {
         let Some((grouping, clocks)) = options.get().grouping else {
             return gtk::Ordering::Equal;
         };
-        let a = groups::group_in(grouping, as_item(a), &clocks);
-        let b = groups::group_in(grouping, as_item(b), &clocks);
+        let a = as_item(a).group_in(grouping, &clocks);
+        let b = as_item(b).group_in(grouping, &clocks);
         groups::compare_groups(grouping, &a, &b).into()
     })
 }

@@ -271,7 +271,7 @@ impl BrowserWindow {
         if self.is_searching() {
             self.change_model(|| self.end_search());
         }
-        self.save_tab_view();
+        self.save_tab_view_without_preview();
     }
 
     /// Remembers where the pane beside the active one was scrolled and
@@ -321,13 +321,16 @@ impl BrowserWindow {
         let shows_it_already = location
             .as_deref()
             .is_some_and(|uri| pane.is_styled_for(&beside.store, uri));
-        self.change_model(|| {
-            let model = pane.model();
-            model.set_query("");
-            model.set_store(Some(&beside.store));
-            model.select_uris(&beside.selected);
-        });
-        pane.restore_scroll_position(beside.scroll);
+        let already_shown = pane.model().shows_store(&beside.store);
+        if !already_shown {
+            self.change_model(|| {
+                let model = pane.model();
+                model.set_query("");
+                model.set_store(Some(&beside.store));
+                model.select_uris(&beside.selected);
+            });
+            pane.restore_scroll_position(beside.scroll);
+        }
         // Another tab's pane shows its folder's style, with the groups of
         // Downloads (VIEW-022).
         if !shows_it_already {

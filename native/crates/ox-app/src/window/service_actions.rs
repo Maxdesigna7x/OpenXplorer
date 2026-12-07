@@ -89,21 +89,25 @@ impl BrowserWindow {
 
     pub(super) fn append_service_actions(&self, entries: &mut Vec<MenuEntry>, with_configure: bool) {
         let enabled = self.context().settings_data().preferences.enabled_service_actions;
-        let selection = self.service_selection();
         let actions = self.imp().service_actions.borrow();
-        let available: Vec<MenuEntry> = actions
-            .iter()
-            .filter(|action| enabled.contains(&action.id) && action.accepts(&selection))
-            .map(|action| {
-                MenuItem::with_text_target(
-                    &action.name,
-                    Icon::Apps,
-                    WindowAction::RunServiceAction,
-                    &action.id,
-                )
-                .into()
-            })
-            .collect();
+        let available: Vec<MenuEntry> = if enabled.is_empty() || actions.is_empty() {
+            Vec::new()
+        } else {
+            let selection = self.service_selection();
+            actions
+                .iter()
+                .filter(|action| enabled.contains(&action.id) && action.accepts(&selection))
+                .map(|action| {
+                    MenuItem::with_text_target(
+                        &action.name,
+                        Icon::Apps,
+                        WindowAction::RunServiceAction,
+                        &action.id,
+                    )
+                    .into()
+                })
+                .collect()
+        };
         if !available.is_empty() {
             entries.push(
                 MenuItem::submenu(

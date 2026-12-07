@@ -36,8 +36,11 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use ox_core::LOG_DOMAIN;
 
-/// Quiet time before a burst of change notifications triggers a refresh.
-const CHANGE_DEBOUNCE: Duration = Duration::from_millis(350);
+/// Quiet time before a burst of local `file://` notifications triggers a refresh.
+const LOCAL_CHANGE_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Quiet time before a burst of remote/GVfs/MTP notifications triggers a refresh.
+const REMOTE_CHANGE_DEBOUNCE: Duration = Duration::from_millis(350);
 
 /// Hands out watch ids; an id is never reused in one process.
 static NEXT_WATCH_ID: AtomicU64 = AtomicU64::new(0);
@@ -56,8 +59,10 @@ impl WatchId {
 /// The change callback of one watch and its pending debounce timer.
 struct Subscriber {
     on_change: Rc<dyn Fn()>,
-    /// Runs `on_change` once the changes have been quiet for
-    /// [`CHANGE_DEBOUNCE`]; restarted by every change.
+    /// Debounce quiet window for this watch's location kind.
+    debounce: Duration,
+    /// Runs `on_change` once the changes have been quiet for `debounce`;
+    /// restarted by every change.
     debounce_timer: Option<glib::SourceId>,
     /// Set once the folder turned out not to be watchable.
     unwatched: Rc<Cell<bool>>,
@@ -124,11 +129,11 @@ pub(crate) fn report_gone(id: WatchId) {
 /// timer, so a burst of changes refreshes once. A watch dropped after its
 /// monitor thread sent the change is no longer registered and is skipped.
 fn folder_changed(id: WatchId) {
-    let is_watched = SUBSCRIBERS.with_borrow(|subscribers| subscribers.contains_key(&id));
-    if !is_watched {
+    let Some(debounce) = SUBSCRIBERS.with_borrow(|subscribers| subscribers.get(&id).map(|s| s.debounce))
+    else {
         return;
-    }
-    let timer = glib::timeout_add_local_once(CHANGE_DEBOUNCE, move || debounce_elapsed(id));
+    };
+    let timer = glib::timeout_add_local_once(debounce, move || debounce_elapsed(id));
     let previous_timer = SUBSCRIBERS.with_borrow_mut(|subscribers| {
         let subscriber = subscribers.get_mut(&id)?;
         subscriber.debounce_timer.replace(timer)
@@ -313,8 +318,14 @@ impl MonitorThread {
 pub(crate) fn watch_folder(uri: &str, on_change: impl Fn() + 'static) -> Watch {
     let id = WatchId::next();
     let unwatched = Rc::new(Cell::new(false));
+    let debounce = if uri.starts_with("file:") {
+        LOCAL_CHANGE_DEBOUNCE
+    } else {
+        REMOTE_CHANGE_DEBOUNCE
+    };
     let subscriber = Subscriber {
         on_change: Rc::new(on_change),
+        debounce,
         debounce_timer: None,
         unwatched: Rc::clone(&unwatched),
         fallback: None,
@@ -397,7 +408,7 @@ mod tests {
         report_gone(watch.id());
 
         assert!(gone.get(), "the unmount is reported without waiting");
-        wait_for(CHANGE_DEBOUNCE * 2);
+        wait_for(REMOTE_CHANGE_DEBOUNCE * 2);
         assert_eq!(changes.get(), 0, "the pending change was dropped");
     }
 
@@ -445,7 +456,7 @@ mod tests {
             fs::write(folder.path().join(name), b"burst").expect("fixture file");
         }
         wait_until("the change report", || reports.get() > 0);
-        wait_for(CHANGE_DEBOUNCE * 2);
+        wait_for(REMOTE_CHANGE_DEBOUNCE * 2);
         assert_eq!(reports.get(), 1, "one report for the whole burst");
     }
 }

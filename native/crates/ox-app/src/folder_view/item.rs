@@ -95,6 +95,7 @@ mod imp {
     use gtk::subclass::prelude::*;
 
     use super::PreparedEntry;
+    use crate::folder_view::groups::{Group, GroupClocks, Grouping};
     use crate::properties::FolderSizeState;
 
     /// Private state of [`super::FileItem`]: the entry, set once at
@@ -108,6 +109,10 @@ mod imp {
         pub(super) folder_size: RefCell<Option<FolderSizeState>>,
         /// How many items a folder holds, once counted (VIEW-037).
         pub(super) item_count: Cell<Option<u32>>,
+        /// Cached group key for the active `(Grouping, GroupClocks)` so
+        /// `GtkSortListModel` does not recompute date buckets and titles on
+        /// every comparison.
+        pub(super) cached_group: RefCell<Option<(Grouping, GroupClocks, Group)>>,
     }
 
     #[glib::object_subclass]
@@ -253,6 +258,24 @@ impl FileItem {
                 .map_or(0, FolderSizeState::sort_bytes);
         }
         self.entry().size.unwrap_or(0)
+    }
+
+    /// The item's group for `(grouping, clocks)`, cached on the item so
+    /// repeated sort comparisons avoid recomputing date buckets and titles.
+    pub(crate) fn group_in(
+        &self,
+        grouping: crate::folder_view::groups::Grouping,
+        clocks: &crate::folder_view::groups::GroupClocks,
+    ) -> crate::folder_view::groups::Group {
+        let imp = self.imp();
+        if let Some((cached_grouping, cached_clocks, group)) = imp.cached_group.borrow().as_ref() {
+            if *cached_grouping == grouping && cached_clocks == clocks {
+                return group.clone();
+            }
+        }
+        let group = crate::folder_view::groups::group_in(grouping, self, clocks);
+        imp.cached_group.replace(Some((grouping, *clocks, group.clone())));
+        group
     }
 }
 
