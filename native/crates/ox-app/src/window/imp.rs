@@ -195,6 +195,9 @@ pub(crate) struct BrowserWindow {
     pub(super) network: OnceCell<WindowNetwork>,
     /// The tabs and which one is active.
     pub(super) session: RefCell<Session>,
+    /// Bounded LRU cache of recently listed local folders for instant
+    /// stale-while-revalidate navigation on slow disks.
+    pub(super) directory_cache: RefCell<super::directory_cache::DirectoryCache>,
     /// The lookups still running per tab, so one that answers after its
     /// tab moved on is dropped (SAFE-013).
     pub(super) activations: RefCell<Activations>,

@@ -99,12 +99,22 @@ struct LoadRun {
     /// Results of an older generation are ignored.
     generation: u64,
     mode: LoadMode,
+    /// True when a `Navigate` was primed from the in-memory directory cache
+    /// and should reconcile incoming rows in place once enumeration finishes.
+    reconcile_cached: bool,
     /// The previous listing of the location succeeded, so it was shown.
     was_shown: bool,
     /// Whether an unmounted share may still be mounted.
     mount_retry: MountRetry,
-    /// A reload's rows, held back until the listing is complete.
+    /// A reload's (or cached navigation's) rows, held back until the listing is complete.
     held_rows: RefCell<Vec<Entry>>,
+}
+
+impl LoadRun {
+    /// Whether incoming batches are buffered and reconciled in place at the end.
+    const fn holds_rows(&self) -> bool {
+        matches!(self.mode, LoadMode::Reload) || self.reconcile_cached
+    }
 }
 
 impl BrowserWindow {
@@ -141,6 +151,7 @@ impl BrowserWindow {
             self.finish_page(id);
             return;
         }
+        let mut reconcile_cached = false;
         if mode == LoadMode::Navigate {
             self.clear_rows(id);
             if is_active {
@@ -153,6 +164,16 @@ impl BrowserWindow {
                 }
             }
             self.apply_opening_layout(id, &start.uri);
+            if let Some(cached) = self.imp().directory_cache.borrow_mut().get(&start.uri) {
+                if let Some(store) = self.tab_store(id) {
+                    let items: Vec<FileItem> = cached.into_iter().map(FileItem::new).collect();
+                    self.change_model(|| store.splice(0, 0, &items));
+                    reconcile_cached = true;
+                    if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
+                        tab.reloading = true;
+                    }
+                }
+            }
         }
         let signing_out = self.context().network().sign_out_registry();
         if let Err(refusal) = signing_out.check_listing(&start.uri) {
@@ -168,7 +189,7 @@ impl BrowserWindow {
             self.keep_watching(id, &start.uri);
         }
         self.redraw_pane(id);
-        let listing = self.start_listing(id, &start, mode, MountRetry::Allowed);
+        let listing = self.start_listing(id, &start, mode, reconcile_cached, MountRetry::Allowed);
         if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
             tab.listing = Some(listing);
         }
@@ -320,15 +341,18 @@ impl BrowserWindow {
     /// listing that is running now. A network folder in a background tab
     /// waits until the tab is shown (TAB-056).
     pub(super) fn folder_changed(&self, id: TabId) {
-        {
+        let changed_uri = {
             let mut session = self.imp().session.borrow_mut();
             let is_visible = session.is_active(id) || session.beside_active() == Some(id);
             let Some(tab) = session.tab_mut(id) else { return };
-            if waits_until_shown(is_visible, tab.uri()) {
+            let uri = tab.uri().to_owned();
+            if waits_until_shown(is_visible, &uri) {
                 tab.changed_while_hidden = true;
                 return;
             }
-        }
+            uri
+        };
+        self.imp().directory_cache.borrow_mut().invalidate(&changed_uri);
         let timing = {
             let mut session = self.imp().session.borrow_mut();
             let Some(tab) = session.tab_mut(id) else { return };
@@ -348,6 +372,7 @@ impl BrowserWindow {
         id: TabId,
         start: &LoadStart,
         mode: LoadMode,
+        reconcile_cached: bool,
         mount_retry: MountRetry,
     ) -> loader::Listing {
         let run = Rc::new(LoadRun {
@@ -356,6 +381,7 @@ impl BrowserWindow {
             generation: start.generation,
             was_shown: start.was_shown,
             mode,
+            reconcile_cached,
             mount_retry,
             held_rows: RefCell::default(),
         });
@@ -399,7 +425,7 @@ impl BrowserWindow {
             &start.uri,
             async move |entries| {
                 let mut remaining = entries.into_iter();
-                while remaining.len() > ROWS_PER_TURN && batch_run.mode == LoadMode::Navigate {
+                while remaining.len() > ROWS_PER_TURN && !batch_run.holds_rows() {
                     let Some(window) = window.upgrade() else { return };
                     if !window.append_listing_rows(&batch_run, remaining.by_ref().take(ROWS_PER_TURN)) {
                         return;
@@ -421,7 +447,7 @@ impl BrowserWindow {
     }
 
     fn receive_batch(&self, run: &LoadRun, entries: Vec<Entry>) {
-        if run.mode == LoadMode::Reload {
+        if run.holds_rows() {
             if self.imp().session.borrow().accepts(run.tab, run.generation) {
                 run.held_rows.borrow_mut().extend(entries);
             }
@@ -458,27 +484,40 @@ impl BrowserWindow {
             .is_some_and(|tab| tab.waits_to_mount);
         let may_mount = run.mount_retry == MountRetry::Allowed && !waits_to_mount;
         match result {
-            Ok(()) if run.mode == LoadMode::Reload => self.merge_rows(id, run.held_rows.take()),
+            Ok(()) if run.holds_rows() => self.merge_rows(id, run.held_rows.take()),
             Ok(()) | Err(EntryError::Cancelled) => {}
             Err(EntryError::NotDirectory(_)) => {
+                self.imp().directory_cache.borrow_mut().invalidate(&run.uri);
                 self.open_folder_of_file(id, run.mode);
                 return;
             }
             Err(error @ EntryError::NotFound(_)) if run.mode == LoadMode::Reload && run.was_shown => {
+                self.imp().directory_cache.borrow_mut().invalidate(&run.uri);
                 self.leave_removed_folder(run, error);
                 return;
             }
             Err(error) if error.needs_mount() && may_mount => {
+                self.imp().directory_cache.borrow_mut().invalidate(&run.uri);
                 self.mount_and_list_again(run);
                 return;
             }
             Err(error @ EntryError::PermissionDenied(_)) if self.may_leave_denied_folder(run) => {
+                self.imp().directory_cache.borrow_mut().invalidate(&run.uri);
                 self.leave_denied_folder(run, &error);
                 return;
             }
-            Err(error) => self.fail_load(id, run.mode, error),
+            Err(error) => {
+                self.imp().directory_cache.borrow_mut().invalidate(&run.uri);
+                let fail_mode = if run.reconcile_cached {
+                    LoadMode::Reload
+                } else {
+                    run.mode
+                };
+                self.fail_load(id, fail_mode, error);
+            }
         }
         if is_listed {
+            self.cache_listed_store(id, &run.uri);
             // NET-016: a listed share joins Network for the session only.
             self.context().remember_network(&run.uri);
             // OPEN-025: a folder on disk or on a share that was visited and
@@ -553,6 +592,17 @@ impl BrowserWindow {
     fn merge_rows(&self, id: TabId, entries: Vec<Entry>) {
         let Some(store) = self.tab_store(id) else { return };
         self.change_model(|| reconcile::update_in_place(&store, entries));
+    }
+
+    /// Snapshots tab `id`'s listed rows into the window's bounded directory cache.
+    fn cache_listed_store(&self, id: TabId, uri: &str) {
+        let Some(store) = self.tab_store(id) else { return };
+        let entries: Vec<Entry> = store
+            .iter::<FileItem>()
+            .filter_map(Result::ok)
+            .map(|item| item.entry().clone())
+            .collect();
+        self.imp().directory_cache.borrow_mut().put(uri, entries);
     }
 
     /// Records why a listing failed and stops watching a folder that cannot

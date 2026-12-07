@@ -73,6 +73,7 @@ mod crumb_menus;
 mod desktop_link;
 mod details_hover;
 mod details_pane;
+mod directory_cache;
 mod disabled_reasons;
 mod disk_tools;
 mod drag_surface;

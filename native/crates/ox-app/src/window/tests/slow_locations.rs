@@ -1000,6 +1000,40 @@ fn cancelling_a_slow_lookup_restores_the_current_folders_layout() {
     drop(hold);
 }
 
+#[gtk::test]
+fn revisiting_a_slow_folder_shows_cached_rows_immediately_and_reconciles() {
+    let fixture = Fixture::standard();
+    fixture.write("Documents/Plan.txt");
+    let documents = fixture.uri_of("Documents");
+    let test = TestWindow::open(&fixture.uri());
+    test.wait_for_listing("the first folder");
+
+    // First visit populates the directory cache.
+    test.window.navigate(&documents).expect("a folder");
+    test.wait_for_listing("Documents first visit");
+    assert_eq!(test.names(), ["Plan.txt"]);
+
+    // Leave to parent, then add a new file on disk before returning.
+    test.activate("back", None);
+    test.wait_for_listing("parent folder");
+    fixture.write("Documents/Added.txt");
+
+    // Hold the background enumeration of Documents to simulate a slow disk.
+    let listing = held::hold(&held::listing_key(&documents));
+    test.window.navigate(&documents).expect("revisit Documents");
+    settle();
+
+    // Cached rows show immediately while the slow revalidation is still held.
+    assert_eq!(test.names(), ["Plan.txt"]);
+    assert!(test.window.is_loading());
+    assert!(!says_working(&test));
+
+    // Releasing the slow enumeration reconciles the newly created file in place.
+    drop(listing);
+    test.wait_for_listing("Documents revalidation");
+    assert_eq!(test.names(), ["Added.txt", "Plan.txt"]);
+}
+
 fn enable_folder_views(test: &TestWindow) {
     test.context.update_preferences(
         PreferencesUpdate {
