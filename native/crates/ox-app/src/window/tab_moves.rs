@@ -87,6 +87,7 @@ pub(super) struct MovedTab {
     /// A location the tab was still going to, looked up or mounted,
     /// which the destination goes on to (VIEW-068).
     opening: Option<String>,
+    opening_layout: Option<(String, FolderView)>,
 }
 
 /// The menu that moves tab `id` into one of `windows`, which lists each
@@ -182,6 +183,7 @@ impl BrowserWindow {
             sort,
             settings_view: is_settings.then(|| self.settings_page().view()),
             opening: tab.opening.as_ref().map(|opening| opening.target().to_owned()),
+            opening_layout: tab.opening_layout.clone(),
         })
     }
 
@@ -214,6 +216,9 @@ impl BrowserWindow {
         self.folder_pane().details().sort_by(tab.sort);
         self.show_tab(id);
         if let Some(target) = tab.opening {
+            if let Some(received) = self.imp().session.borrow_mut().tab_mut(id) {
+                received.opening_layout = tab.opening_layout;
+            }
             self.resume_opening(id, &target);
         }
         Ok(())

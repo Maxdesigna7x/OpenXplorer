@@ -144,11 +144,15 @@ impl BrowserWindow {
         if mode == LoadMode::Navigate {
             self.clear_rows(id);
             if is_active {
+                if !self.folder_pane().shows_rows() {
+                    self.folder_pane().restore_scroll_position(0.0);
+                }
                 let store = self.imp().session.borrow().tab(id).map(|tab| tab.store.clone());
                 if let Some(store) = store {
                     self.follow_folder_style(&store, &start.uri);
                 }
             }
+            self.apply_opening_layout(id, &start.uri);
         }
         let signing_out = self.context().network().sign_out_registry();
         if let Err(refusal) = signing_out.check_listing(&start.uri) {
@@ -167,6 +171,27 @@ impl BrowserWindow {
         let listing = self.start_listing(id, &start, mode, MountRetry::Allowed);
         if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
             tab.listing = Some(listing);
+        }
+    }
+
+    fn apply_opening_layout(&self, id: TabId, uri: &str) {
+        let (side, picked) = {
+            let mut session = self.imp().session.borrow_mut();
+            let shown = session.is_active(id) || session.beside_active() == Some(id);
+            let Some(tab) = session.tab_mut(id) else { return };
+            (shown.then_some(tab.side), tab.opening_layout.take())
+        };
+        let (Some(side), Some((target, view))) = (side, picked) else {
+            return;
+        };
+        if ox_core::location::same_location(&target, uri) {
+            let pane = self.pane_on(side);
+            pane.show_view(view);
+            self.update_expandability_for(pane);
+            if self.is_active_pane(pane) {
+                self.show_layout_state();
+            }
+            self.remember_pane_layout(pane);
         }
     }
 

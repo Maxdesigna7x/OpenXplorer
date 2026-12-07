@@ -161,6 +161,8 @@ pub(super) struct Tab {
     /// A location the tab is going to, looked up or mounted before the
     /// tab moves there (see [`super::slow_location`]).
     pub opening: Option<Opening>,
+    /// A view chosen during the lookup, waiting for its destination to list.
+    pub(super) opening_layout: Option<(String, super::folder_pane::FolderView)>,
     /// Since when the tab has been opening or listing its location, which
     /// decides when it says it is working (VIEW-068).
     pub busy_clock: BusyClock,
@@ -197,6 +199,7 @@ impl Tab {
             waits_to_mount: false,
             is_activating: false,
             opening: None,
+            opening_layout: None,
             busy_clock: BusyClock::default(),
             side: PaneSide::Start,
             beside: None,

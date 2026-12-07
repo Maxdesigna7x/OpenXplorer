@@ -57,6 +57,7 @@
     "Publishing on Flathub", lists the remaining steps.
   -->
   <releases>
+    <release version="2.0.22" date="2026-12-07" type="stable"><description><p>Change the folder view and icon size while a slow location opens.</p></description></release>
     <release version="2.0.21" date="2026-12-06" type="stable"><description><p>This PC keeps its drive tiles and capacity bars while the window is resized.</p></description></release>
     <release version="2.0.20" date="2026-12-05" type="stable"><description><p>Large folders appear in smaller batches, and address bar clipboard shortcuts keep text focus.</p></description></release>
     <release version="2.0.19" date="2026-11-26" type="stable"><description><p>OpenXplorer RANDY checks for updates from its own Debian and Flatpak release channels.</p></description></release>

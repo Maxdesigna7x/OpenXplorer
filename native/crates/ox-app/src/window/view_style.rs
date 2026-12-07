@@ -200,6 +200,7 @@ impl BrowserWindow {
         let preferences = self.context().settings_data().preferences;
         let downloads = self.downloads_location();
         let style = preferences.view_in(uri, downloads.as_deref());
+        self.folder_pane().show_opening_layout(None);
         self.folder_pane().set_styled_for(store, uri);
         if preferences.per_folder_views {
             self.apply_style(&style);
@@ -226,6 +227,7 @@ impl BrowserWindow {
         let preferences = self.context().settings_data().preferences;
         let downloads = self.downloads_location();
         let style = preferences.view_in(uri, downloads.as_deref());
+        pane.show_opening_layout(None);
         pane.set_styled_for(store, uri);
         if preferences.per_folder_views {
             self.apply_style_to(pane, &style);
@@ -260,10 +262,13 @@ impl BrowserWindow {
         self.remember_pane_style(self.folder_pane());
     }
 
-    /// Saves the zoomed view style without emitting `places-changed`, so
-    /// stepping through layouts does not redraw the sidebar or chrome mid-animation.
-    pub(super) fn remember_zoom_style(&self) {
-        self.remember_pane_style_with_notification(self.folder_pane(), false);
+    /// Saves the layout without redrawing unrelated window controls as it changes.
+    pub(super) fn remember_layout(&self) {
+        self.remember_pane_layout(self.folder_pane());
+    }
+
+    pub(super) fn remember_pane_layout(&self, pane: &FolderPane) {
+        self.remember_pane_style_with_notification(pane, false);
     }
 
     /// A delayed header resize belongs to the pane that emitted it, even
