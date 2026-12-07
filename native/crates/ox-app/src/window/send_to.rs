@@ -105,7 +105,7 @@ impl BrowserWindow {
 
     /// Enables Send to and its entries while something is selected.
     pub(super) fn update_send_to_actions(&self) {
-        let selected = self.folder_pane().model().summary().count > 0;
+        let selected = self.folder_pane().model().selected_count() > 0;
         for action in [
             WindowAction::SendTo,
             WindowAction::SendToDesktop,

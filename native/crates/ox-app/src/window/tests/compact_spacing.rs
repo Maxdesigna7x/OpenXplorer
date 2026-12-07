@@ -180,14 +180,21 @@ fn second_line_gap(test: &TestWindow, name: &str, second: &str) -> i32 {
 /// top and whether a separator stands above it.
 fn navigation_rows(test: &TestWindow) -> Vec<(i32, bool)> {
     let list = test.window.sidebar().list().clone();
-    let mut rows: Vec<(i32, bool)> = descendants::<gtk::ListBoxRow>(&list)
+    let mut rows: Vec<(i32, bool)> = test
+        .window
+        .sidebar()
+        .realized_rows()
         .into_iter()
         .filter(|row| row.is_mapped() && row.height() > 0)
         .filter_map(|row| {
             let top = row
                 .compute_point(&list, &gtk::graphene::Point::new(0.0, 0.0))?
                 .y();
-            let separated = row.header().is_some_and(|header| header.is_visible());
+            let separated = row
+                .prev_sibling()
+                .and_then(|header| header.first_child())
+                .and_downcast::<gtk::Separator>()
+                .is_some_and(|line| line.is_mapped());
             Some((super::geometry::pixels(top), separated))
         })
         .collect();
@@ -423,7 +430,7 @@ fn a_drive_with_an_eject_button_compacts_as_the_other_rows() {
         drive("USB", true),
         drive("Archive", false),
     ]);
-    let row = |index| sidebar.list().row_at_index(index).expect("a drive's row");
+    let row = |index| sidebar.row_widget_at(index).expect("a drive's row");
     wait_until("the drives' rows", || (0..3).all(|index| row(index).is_mapped()));
     wait_for_frames(&test.window, 3);
     // The least height each row asks for with its 1-pixel margin above:

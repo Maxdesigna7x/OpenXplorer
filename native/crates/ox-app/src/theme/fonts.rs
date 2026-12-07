@@ -67,7 +67,7 @@ const FONT_SIZES: &[FontSize] = &[
     font(".address entry", 13.0),
     font(".search-wrap entry", 12.0),
     font(".commandbar .text-command", 12.0),
-    font(".sidebar list.places > row", 12.0),
+    font(".sidebar listview.places > row", 12.0),
     font("columnview.files", 12.0),
     font("columnview.files > header > button", 12.0),
     font("gridview.files", 12.0),
@@ -214,14 +214,18 @@ const fn grows(selector: &'static str, floor: i32, per_scale: f64, fixed: f64) -
 /// A sidebar row (`.side-entry`): 31 pixels at 100%, 32 apart with the
 /// 1-pixel gap, as Windows 11's navigation pane rows are (owner decision
 /// 2026-11-06; the web's were 35).
-const SIDEBAR_ROW: ScaledHeight = grows(".sidebar list.places > row", 31, 20.0, 11.0);
+const SIDEBAR_ROW: ScaledHeight = grows(".sidebar listview.places > row", 31, 20.0, 11.0);
 
 /// A sidebar row in Compact view: 23 pixels at 100% instead of 31, 24
 /// apart with the 1-pixel gap, as Windows 11's Compact view packs them,
 /// growing with the text as the usual rows do. A separator keeps its 24
 /// pixels, one row's room, as in Windows.
-const COMPACT_SIDEBAR_ROW: ScaledHeight =
-    grows("window.compact-density .sidebar list.places > row", 23, 20.0, 3.0);
+const COMPACT_SIDEBAR_ROW: ScaledHeight = grows(
+    "window.compact-density .sidebar listview.places > row",
+    23,
+    20.0,
+    3.0,
+);
 
 /// The column titles in Compact view: 25 pixels at 100% instead of 31,
 /// so with the header's line the header is 26 tall, as Windows 11's
@@ -515,7 +519,7 @@ mod tests {
              { min-height: 27px; margin-top: 2px; padding-bottom: 1px; }",
             "window.compact-density columnview.files > header > button { min-height: 25px; }",
             "window.compact-density columnview.files.grouped > listview { padding-top: 4px; }",
-            "window.compact-density .sidebar list.places > row { min-height: 23px; }",
+            "window.compact-density .sidebar listview.places > row { min-height: 23px; }",
             "window.compact-density gridview.files.tiles > child > .item-cell:not(.group-slot) \
              { min-height: 48px; padding-top: 4px; padding-bottom: 4px; margin: 0 4px 1px 4px; }",
             "window.compact-density gridview.files.tiles > child > .item-cell.group-slot.heading-row \
@@ -531,8 +535,8 @@ mod tests {
         for rule in [
             "window.compact-density columnview.files > listview > row { min-height: 31px; }",
             "window.compact-density columnview.files > header > button { min-height: 37px; }",
-            "window.compact-density .sidebar list.places > row { min-height: 33px; }",
-            ".sidebar list.places > row { min-height: 41px; }",
+            "window.compact-density .sidebar listview.places > row { min-height: 33px; }",
+            ".sidebar listview.places > row { min-height: 41px; }",
             "columnview.files > listview > row { min-height: 42px; }",
         ] {
             assert!(larger.contains(rule), "{rule}");
@@ -558,7 +562,7 @@ mod tests {
             "columnview.files > listview > row > cell > .group-slot, \
              columnview.files > listview > row > cell > .group-rule { min-height: 30px; }",
             "columnview.files > header > button { min-height: 31px; }",
-            ".sidebar list.places > row { min-height: 31px; }",
+            ".sidebar listview.places > row { min-height: 31px; }",
             ".sidebar .pill { margin-top: 8px; }",
             "gridview.files.tiles > child > .item-cell:not(.group-slot) { min-height: 53px; }",
             "gridview.files.content > child > .item-cell:not(.group-slot) { min-height: 35px; }",
@@ -666,7 +670,7 @@ mod tests {
         let normal = css_at(100);
         let large = css_at(200);
         for (selector, at_100, at_200) in [
-            (".sidebar list.places > row", 31, 51),
+            (".sidebar listview.places > row", 31, 51),
             (".commandbar", 47, 72),
             ("columnview.files > header > button", 31, 55),
             (".statusbar", 29, 39),

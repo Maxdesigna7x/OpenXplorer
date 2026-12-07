@@ -82,11 +82,10 @@ impl Sidebar {
     /// Where a drop at `y` of the list goes; `None` between sections and
     /// on a drive that is not mounted.
     pub(in crate::window) fn drop_spot_at(&self, y: f64) -> Option<SidebarDropSpot> {
-        #[expect(clippy::cast_possible_truncation, reason = "pointer positions are small")]
-        let row = self.list().row_at_y(y as i32)?;
-        let index = row.index();
+        let (row, entry_index) = self.row_widget_at_y(y)?;
+        let index = i32::try_from(entry_index).ok()?;
         let entries = self.imp().entries.borrow();
-        let entry = entries.get(usize::try_from(index).ok()?)?;
+        let entry = entries.get(entry_index)?;
         let uri = match &entry.target {
             RowTarget::Location(uri) => uri,
             RowTarget::PinDropTail | RowTarget::QuickAccess => {
@@ -160,19 +159,39 @@ impl Sidebar {
 
     /// Highlights `spot`, or nothing.
     pub(in crate::window) fn show_drop_spot(&self, spot: Option<&SidebarDropSpot>) {
-        let list = self.list();
-        let mut index = 0;
-        while let Some(row) = list.row_at_index(index) {
-            for class in [FOLDER_DROP_CLASS, PIN_BEFORE_CLASS, PIN_END_CLASS] {
-                row.remove_css_class(class);
+        let next = spot.and_then(|spot| {
+            let (index, class) = spot.highlight();
+            let position = self.visible_position_of(usize::try_from(index).ok()?)?;
+            let item = self
+                .store()
+                .item(position)
+                .and_downcast::<super::SidebarRowItem>()?;
+            Some((item, class))
+        });
+        let previous = self.imp().drop_item.upgrade();
+        if let Some((item, class)) = &next {
+            if previous.as_ref() == Some(item) && item.drop_class() == Some(*class) {
+                return;
             }
-            index += 1;
         }
-        let Some((index, class)) = spot.map(SidebarDropSpot::highlight) else {
-            return;
-        };
-        if let Some(row) = list.row_at_index(index) {
-            row.add_css_class(class);
+        if let Some(item) = previous {
+            item.set_drop_class(None);
+            if let Some((_, row)) = self
+                .realized_row_for_entry(item.entry_index())
+                .filter(|(_, row)| row.is_bound_to(&item))
+            {
+                row.set_drop_class_visual(None);
+            }
+        }
+        self.imp().drop_item.set(next.as_ref().map(|(item, _)| item));
+        if let Some((item, class)) = next {
+            item.set_drop_class(Some(class));
+            if let Some((_, row)) = self
+                .realized_row_for_entry(item.entry_index())
+                .filter(|(_, row)| row.is_bound_to(&item))
+            {
+                row.set_drop_class_visual(Some(class));
+            }
         }
     }
 
@@ -180,10 +199,12 @@ impl Sidebar {
     #[cfg(test)]
     pub(in crate::window) fn drop_highlight_of(&self, label: &str) -> Option<&'static str> {
         let index = self.labels().iter().position(|shown| shown == label)?;
-        let row = self.list().row_at_index(i32::try_from(index).ok()?)?;
-        [FOLDER_DROP_CLASS, PIN_BEFORE_CLASS, PIN_END_CLASS]
-            .into_iter()
-            .find(|class| row.has_css_class(class))
+        let vis_pos = self.visible_position_of(index)?;
+        let item = self
+            .store()
+            .item(vis_pos)
+            .and_downcast::<super::model::SidebarRowItem>()?;
+        item.drop_class()
     }
 
     /// The vertical middle of the row labelled `label`, in the list's
@@ -195,10 +216,9 @@ impl Sidebar {
             .iter()
             .position(|shown| shown == label)
             .unwrap_or_else(|| panic!("the sidebar shows {label}"));
-        let row = i32::try_from(index)
-            .ok()
-            .and_then(|index| self.list().row_at_index(index))
-            .expect("every entry has a row");
+        let (row, _) = self
+            .realized_row_for_entry(index)
+            .expect("every shown entry has a row");
         let bounds = row.compute_bounds(self.list()).expect("a shown row has bounds");
         f64::from(bounds.y() + bounds.height() / 2.0)
     }
@@ -212,10 +232,9 @@ impl Sidebar {
             .iter()
             .position(|shown| shown == label)
             .unwrap_or_else(|| panic!("the sidebar shows {label}"));
-        let row = i32::try_from(index)
-            .ok()
-            .and_then(|index| self.list().row_at_index(index))
-            .expect("every entry has a row");
+        let (row, _) = self
+            .realized_row_for_entry(index)
+            .expect("every shown entry has a row");
         let bounds = row.compute_bounds(self.list()).expect("a shown row has bounds");
         f64::from(bounds.y()) + 1.0
     }

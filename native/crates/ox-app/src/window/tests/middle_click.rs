@@ -149,10 +149,7 @@ fn middle_clicking_a_sidebar_place_opens_it_in_a_background_tab() {
         .iter()
         .position(|label| label == "Home")
         .expect("the sidebar lists Home");
-    let row = sidebar
-        .list()
-        .row_at_index(i32::try_from(home).expect("a short sidebar"))
-        .expect("a row for every label");
+    let row = sidebar.row_widget_at(home).expect("a row for every label");
 
     middle_click_at(sidebar.list(), middle_of(&row, sidebar.list()));
 

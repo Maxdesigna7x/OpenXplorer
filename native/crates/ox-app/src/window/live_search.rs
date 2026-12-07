@@ -14,7 +14,8 @@ use std::collections::{HashMap, HashSet};
 
 use ox_core::entry::Entry;
 use ox_core::search::{
-    matches_by_contents, walk_search, walks_subfolders, LiveSearch, NamePattern, SearchError, SearchIn,
+    matches_by_contents, walk_search_page, walks_subfolders, LiveSearch, LiveSearchPage, NamePattern,
+    SearchError, SearchIn,
 };
 
 use crate::folder_view::filter::Visibility;
@@ -61,6 +62,10 @@ impl BrowserWindow {
         let mut is_truncated = false;
         let active = self.imp().session.borrow().active_id();
         let mut checked = HashMap::new();
+        let rules = self.search_index_rules();
+        let active_rules = (!run.include_omitted).then_some(rules.as_ref());
+        let pattern = NamePattern::new(&run.text);
+        let mut excludes_listed_match = false;
         if let Some(store) = active.and_then(|id| self.tab_store(id)) {
             let shows_hidden = self.hidden_files_shown();
             // The walk reads each of these: a later listing tells the
@@ -70,10 +75,19 @@ impl BrowserWindow {
                     .map(|entry| (entry.uri.clone(), stamp(&entry)))
                     .collect();
             }
+            excludes_listed_match = active_rules.is_some_and(|rules| {
+                store.iter::<FileItem>().filter_map(Result::ok).any(|item| {
+                    let entry = item.entry();
+                    (shows_hidden || item.visibility() == Visibility::Visible)
+                        && pattern.matches_lowercase(item.lowercase_name(), "")
+                        && !rules.allows(&entry.uri, &entry.name, entry.is_dir, entry.size)
+                })
+            });
             let listing = Listing {
                 items: &store,
                 folder: &run.folder,
                 shows_hidden,
+                rules: active_rules,
             };
             let listed = listed_matches_passing(listing, &run.text, &filter);
             is_truncated = listed.is_truncated;
@@ -86,14 +100,15 @@ impl BrowserWindow {
         // more. A search of contents keeps its rows from the start, since
         // it finds the folder's own files by their text too, and so does
         // one with more matches than are shown.
-        let mut shows_rows = run.search_in == SearchIn::NamesAndContents || is_truncated;
+        let mut shows_rows =
+            run.search_in == SearchIn::NamesAndContents || is_truncated || excludes_listed_match;
         if shows_rows {
             self.imp().search.borrow_mut().show_found(&run, rows.clone());
             self.show_searched_items();
         }
         let search = LiveSearch {
             folder: run.folder.clone(),
-            pattern: NamePattern::new(&run.text),
+            pattern,
             hidden_items: self.hidden_items(),
             limit: RESULT_LIMIT,
             search_in: run.search_in,
@@ -102,8 +117,14 @@ impl BrowserWindow {
         };
         let (sender, batches) = async_channel::unbounded::<Vec<Entry>>();
         let cancellable = run.cancellable.clone();
+        let include_omitted = run.include_omitted;
         let walk = gio::spawn_blocking(move || {
-            walk_search(&search, &cancellable, &mut |batch| {
+            let page = LiveSearchPage {
+                rules: (!include_omitted).then_some(rules.as_ref()),
+                include_generated: include_omitted,
+                ..LiveSearchPage::default()
+            };
+            walk_search_page(&search, &cancellable, page, &mut |batch| {
                 // Fails only once the window stopped listening.
                 let _ = sender.send_blocking(batch);
             })
@@ -149,6 +170,9 @@ impl BrowserWindow {
         };
         let search = self.imp().search.borrow();
         let text = search.words().to_owned();
+        let include_omitted = search.includes_omitted();
+        let rules = self.search_index_rules();
+        let active_rules = (!include_omitted).then_some(rules.as_ref());
         let filter = search.typed_facets().matcher(&local_now());
         drop(search);
         let Some(folder) = self.current_uri() else {
@@ -163,6 +187,7 @@ impl BrowserWindow {
             items: &store,
             folder: &folder,
             shows_hidden,
+            rules: active_rules,
         };
         let listed = listed_matches_passing(listing, &text, &filter).items;
         let listed_uris: HashSet<String> = listed.iter().map(|item| item.entry().uri.clone()).collect();
@@ -171,6 +196,10 @@ impl BrowserWindow {
         let searches_contents = self.imp().search.borrow().search_in() == SearchIn::NamesAndContents;
         let still_listed: HashMap<String, Entry> = if searches_contents {
             searched_entries(&store, shows_hidden)
+                .filter(|entry| {
+                    active_rules
+                        .is_none_or(|rules| rules.allows(&entry.uri, &entry.name, entry.is_dir, entry.size))
+                })
                 .map(|entry| (entry.uri.clone(), entry))
                 .collect()
         } else {

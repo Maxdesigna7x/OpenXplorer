@@ -18,7 +18,7 @@ use ox_core::search::SearchFacets;
 use crate::folder_view::details::GroupTitle;
 use crate::folder_view::filter::{ChooserListing, FilterState};
 use crate::folder_view::grid::CollapsedGroups;
-use crate::folder_view::groups::{self, GroupClocks, Grouping};
+use crate::folder_view::groups::{GroupClocks, Grouping};
 use crate::folder_view::item::FileItem;
 use crate::folder_view::sort_roles::SortRole;
 use crate::folder_view::sorting::SortDirection;
@@ -188,7 +188,7 @@ impl FolderModel {
         let options = Rc::clone(&self.sort_options);
         Rc::new(move |item| {
             let (grouping, clocks) = options.get().grouping?;
-            Some(groups::group_in(grouping, item, &clocks).title)
+            Some(item.group_in(grouping, &clocks).title)
         })
     }
 
@@ -235,11 +235,20 @@ impl FolderModel {
         &self.tree
     }
 
+    /// True when `store` is already the active store mounted on `filter_model`.
+    pub(crate) fn shows_store(&self, store: &gio::ListStore) -> bool {
+        let shown = self.store.borrow().as_ref().and_then(glib::WeakRef::upgrade);
+        shown.as_ref() == Some(store) && self.filter_model.model().is_some()
+    }
+
     /// Shows another tab's items, with no folder expanded and, unless the
     /// store is the one shown, no group collapsed: Windows keeps groups
     /// collapsed only while the folder stays open.
     pub(crate) fn set_store(&self, store: Option<&gio::ListStore>) {
         let shown = self.store.borrow().as_ref().and_then(glib::WeakRef::upgrade);
+        if shown.as_ref() == store && self.filter_model.model().is_some() == store.is_some() {
+            return;
+        }
         if shown.as_ref() != store {
             self.collapsed.borrow_mut().clear();
             self.store.replace(store.map(ObjectExt::downgrade));
@@ -284,7 +293,13 @@ impl FolderModel {
 
     /// Sets the search text; returns true when the shown items changed.
     pub(crate) fn set_query(&self, query: &str) -> bool {
-        self.update_filter(|state| state.set_query(query))
+        let change = self.filter_state.borrow_mut().set_query_change(query);
+        if let Some(change) = change {
+            self.filter.changed(change);
+            true
+        } else {
+            false
+        }
     }
 
     /// Sets the search options chosen (SRCH-037, SRCH-043) and typed
@@ -321,12 +336,23 @@ impl FolderModel {
         changed
     }
 
+    /// Number of selected items in O(1) without allocating or cloning GObjects.
+    pub(crate) fn selected_count(&self) -> u32 {
+        u32::try_from(self.selection.selection().size()).unwrap_or(u32::MAX)
+    }
+
     /// Display positions of the selected items, ascending.
     pub(crate) fn selected_positions(&self) -> Vec<u32> {
         let bitset = self.selection.selection();
-        // A list model has at most u32::MAX positions.
-        let count = u32::try_from(bitset.size()).unwrap_or(u32::MAX);
-        (0..count).map(|nth| bitset.nth(nth)).collect()
+        let count = usize::try_from(bitset.size()).unwrap_or(0);
+        let mut positions = Vec::with_capacity(count);
+        if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) {
+            positions.push(first);
+            while let Some(pos) = iter.next() {
+                positions.push(pos);
+            }
+        }
+        positions
     }
 
     /// The selected items in display order.
@@ -346,21 +372,47 @@ impl FolderModel {
         Some(bitset.minimum())
     }
 
-    /// Count and size of the selection.
+    /// Count and size of the selection in a single pass without intermediate Vec allocations.
     pub(crate) fn summary(&self) -> SelectionSummary {
+        let bitset = self.selection.selection();
         let mut summary = SelectionSummary {
             all_files: true,
             ..SelectionSummary::default()
         };
-        for item in self.selected_items() {
+        let mut accumulate = |position: u32| {
+            let Some(item) = self.item(position) else { return };
             summary.count += 1;
             match item.file_size() {
                 Some(size) => summary.bytes += size,
                 None => summary.all_files = false,
             }
+        };
+        if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) {
+            accumulate(first);
+            while let Some(pos) = iter.next() {
+                accumulate(pos);
+            }
         }
         summary.all_files &= summary.count > 0;
         summary
+    }
+
+    /// Returns true if any selected item matches `predicate`, without
+    /// allocating a `Vec<FileItem>` and stopping at the first match.
+    pub(crate) fn any_selected(&self, mut predicate: impl FnMut(&FileItem) -> bool) -> bool {
+        let bitset = self.selection.selection();
+        let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) else {
+            return false;
+        };
+        if self.item(first).is_some_and(|item| predicate(&item)) {
+            return true;
+        }
+        while let Some(pos) = iter.next() {
+            if self.item(pos).is_some_and(|item| predicate(&item)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Selects only `position`.

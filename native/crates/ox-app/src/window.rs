@@ -73,6 +73,7 @@ mod crumb_menus;
 mod desktop_link;
 mod details_hover;
 mod details_pane;
+mod directory_cache;
 mod disabled_reasons;
 mod disk_tools;
 mod drag_surface;
@@ -124,6 +125,7 @@ mod network_session;
 mod network_sign_out;
 mod open_several;
 mod pane_content;
+mod pane_pool;
 mod picker;
 mod place_commands;
 mod place_editor;
@@ -242,6 +244,7 @@ impl BrowserWindow {
             .context
             .set(context.clone())
             .expect("a new window has no context yet");
+        window.install_pane_pool();
         window.start_network();
         window.install_actions();
         window.install_split_view();

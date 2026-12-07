@@ -1,3 +1,9 @@
+# 2.0.22 — 2026-12-07
+
+* **Indexed search** uses OpenXplorer's built-in SQLite index. Search from **This PC** across mounted local disks or from a folder within its filesystem. Set indexing rules in **Settings → Search** and use **Include omitted files** for a one-off search.
+* **Folder loading** keeps view changes responsive while slow storage opens. Recently visited directories can display cached contents while they refresh.
+* **Tabs and navigation** reuse folder panes and sidebar rows. Large folder branches take less work to expand and collapse.
+
 # 2.0.21 — 2026-12-06
 
 - **This PC** conserva las tarjetas y las barras de espacio de los discos al cambiar el ancho de la ventana.

@@ -34,7 +34,8 @@ pub(super) fn build_entry(
     fallback_name: impl FnOnce() -> Option<String>,
 ) -> Entry {
     let kind = file_kind(info);
-    let content_type = string_attribute(info, "standard::content-type");
+    let content_type = string_attribute(info, "standard::content-type")
+        .or_else(|| string_attribute(info, "standard::fast-content-type"));
     let classification = classify_info(uri, info, kind, content_type.as_deref());
     let name = display_name(uri, info, fallback_name);
     let is_symlink = info.boolean("standard::is-symlink");
@@ -51,6 +52,7 @@ pub(super) fn build_entry(
     let is_dir = classification.is_dir();
     // A folder's own size is not the size of its contents, so none is shown.
     let size = if is_dir { None } else { reported_size(info) };
+    let serialized_icon = serialized_icon(info, content_type.as_deref());
     Entry {
         uri: uri.to_owned(),
         name,
@@ -71,7 +73,7 @@ pub(super) fn build_entry(
         can_trash: optional_boolean(info, "access::can-trash"),
         can_delete: optional_boolean(info, "access::can-delete"),
         can_write: optional_boolean(info, "access::can-write"),
-        serialized_icon: serialized_icon(info),
+        serialized_icon,
         meta: Box::new(EntryMeta {
             recent_target: recent_target(uri, info),
             ..EntryMeta::from_info(info)
@@ -175,11 +177,17 @@ fn deletion_date(info: &gio::FileInfo) -> Option<u64> {
 }
 
 /// `standard::icon` in a thread-safe form; see [`Entry::icon`].
-fn serialized_icon(info: &gio::FileInfo) -> Option<glib::Variant> {
-    if !info.has_attribute("standard::icon") {
-        return None;
+///
+/// When fast local listing omitted `standard::icon` to avoid content sniffing
+/// on slow disks, derive the themed icon in memory from `fast-content-type`.
+fn serialized_icon(info: &gio::FileInfo, content_type: Option<&str>) -> Option<glib::Variant> {
+    if info.has_attribute("standard::icon") {
+        return info.icon()?.serialize();
     }
-    info.icon()?.serialize()
+    if info.has_attribute("standard::fast-content-type") {
+        return content_type.and_then(|ct| gio::content_type_get_icon(ct).serialize());
+    }
+    None
 }
 
 #[cfg(test)]

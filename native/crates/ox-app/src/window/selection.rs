@@ -60,31 +60,36 @@ impl BrowserWindow {
     /// or the shown items of the active pane change.
     pub(super) fn follow_selection(&self) {
         for pane in self.folder_panes() {
-            let model = pane.model();
-            model.selection().connect_selection_changed(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                pane,
-                move |_, _, _| {
-                    if window.is_active_pane(&pane) {
-                        window.selection_changed();
-                    }
-                }
-            ));
-            model.selection().connect_items_changed(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                pane,
-                move |_, _, _, _| {
-                    if window.is_active_pane(&pane) && !window.imp().changing_model.get() {
-                        window.update_status();
-                        window.update_pane_count();
-                    }
-                }
-            ));
+            self.follow_selection_of(pane);
         }
+    }
+
+    /// Connects selection and item-count notifications for `pane`.
+    pub(super) fn follow_selection_of(&self, pane: &super::folder_pane::FolderPane) {
+        let model = pane.model();
+        model.selection().connect_selection_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            pane,
+            move |_, _, _| {
+                if window.is_active_pane(&pane) {
+                    window.selection_changed();
+                }
+            }
+        ));
+        model.selection().connect_items_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            pane,
+            move |_, _, _, _| {
+                if window.is_active_pane(&pane) && !window.imp().changing_model.get() {
+                    window.update_status();
+                    window.update_pane_count();
+                }
+            }
+        ));
     }
 
     fn selection_changed(&self) {
@@ -95,13 +100,25 @@ impl BrowserWindow {
         self.forget_results_view();
         self.save_selection();
         self.update_selection_state();
+        let model = self.folder_pane().model();
+        if model.selected_count() == 1 {
+            if let Some(item) = model.first_selected().and_then(|pos| model.item(pos)) {
+                let entry = item.entry();
+                if entry.kind == ox_core::entry::EntryKind::Directory
+                    && !entry.is_symlink
+                    && entry.uri.starts_with("file://")
+                {
+                    self.sidebar().prefetch_subfolders(vec![entry.uri.clone()]);
+                }
+            }
+        }
     }
 
     /// Refreshes derived UI once the complete model change is visible.
     fn update_selection_state(&self) {
         self.update_status();
         self.update_details_pane();
-        let selected = self.folder_pane().model().summary().count;
+        let selected = self.folder_pane().model().selected_count();
         self.set_action_enabled(WindowAction::Open, selected >= 1);
         self.set_action_enabled(WindowAction::PinSelected, selected == 1);
         self.update_file_commands();
@@ -190,7 +207,7 @@ impl BrowserWindow {
     fn update_pane_count(&self) {
         let pane = self.details_pane();
         let counting =
-            pane.is_visible() && pane.hovered().is_none() && self.folder_pane().model().summary().count == 0;
+            pane.is_visible() && pane.hovered().is_none() && self.folder_pane().model().selected_count() == 0;
         if counting {
             self.update_details_pane();
         }
@@ -200,6 +217,9 @@ impl BrowserWindow {
     /// pane.
     pub(super) fn update_details_pane(&self) {
         let pane = self.details_pane();
+        if !pane.is_visible() {
+            return;
+        }
         let selection = match pane.hovered() {
             Some(hovered) => vec![hovered],
             None => self.folder_pane().model().selected_items(),

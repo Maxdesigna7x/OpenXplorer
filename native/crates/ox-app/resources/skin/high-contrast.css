@@ -9,11 +9,11 @@
    tiles and the navigation pane is drawn opaque in the text and
    background colours. */
 
-.sidebar list.places > row:selected { outline: 1px solid @ox_accent; outline-offset: -1px; }
+.sidebar listview.places > row:selected { outline: 1px solid @ox_accent; outline-offset: -1px; }
 popover.ox-menu list.address-suggestions > row:selected { outline: 1px solid @ox_accent; outline-offset: -1px; }
-.sidebar list.places > row.file-drop-active { box-shadow: inset 0 0 0 3px @ox_accent; }
-.sidebar list.places > row.drop-before { box-shadow: inset 0 3px @ox_accent; }
-.sidebar list.places > row.drop-end { box-shadow: inset 0 -3px @ox_accent; }
+.sidebar listview.places > row.file-drop-active { box-shadow: inset 0 0 0 3px @ox_accent; }
+.sidebar listview.places > row.drop-before { box-shadow: inset 0 3px @ox_accent; }
+.sidebar listview.places > row.drop-end { box-shadow: inset 0 -3px @ox_accent; }
 columnview.files.file-drop-active > listview, gridview.files.file-drop-active,
 .empty-folder-area.file-drop-active,
 columnview.files > listview > row.file-drop-active,
@@ -28,7 +28,7 @@ gridview.files.tiles.keyboard-in > child:focus:not(:focus-visible):not(.file-dro
 gridview.files.content.keyboard-in > child:focus:not(:focus-visible):not(.file-drop-active) > .item-cell:not(.group-slot) { outline: 2px solid @ox_text; outline-offset: -2px; }
 gridview.files.tiles.keyboard-in > child:focus:not(:focus-visible):not(.file-drop-active),
 gridview.files.content.keyboard-in > child:focus:not(:focus-visible):not(.file-drop-active) { outline: none; }
-.sidebar list.places > row:focus-visible,
+.sidebar listview.places > row:focus-visible,
 .folder-tree listview > row:focus-visible,
 columnview.files > listview > row:focus-visible,
 gridview.files > child:focus-visible,

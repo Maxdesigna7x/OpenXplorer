@@ -14,8 +14,17 @@ const WIDTH: i32 = 260;
 const HEIGHT: i32 = 156;
 const KEPT: usize = 16;
 
+#[derive(Debug, Clone)]
+enum CachedPreview {
+    Pending {
+        node: gsk::RenderNode,
+        bounds: graphene::Rect,
+    },
+    Ready(gdk::Texture),
+}
+
 #[derive(Debug, Default)]
-pub(super) struct Previews(VecDeque<(TabId, String, gdk::Texture)>);
+pub(super) struct Previews(VecDeque<(TabId, String, CachedPreview)>);
 
 impl Previews {
     pub(super) fn retain(&mut self, tabs: &[TabView]) {
@@ -23,17 +32,25 @@ impl Previews {
             .retain(|(id, uri, _)| tabs.iter().any(|tab| tab.id == *id && tab.uri == *uri));
     }
 
-    fn insert(&mut self, id: TabId, uri: String, texture: gdk::Texture) {
+    fn insert(&mut self, id: TabId, uri: String, preview: CachedPreview) {
         self.0.retain(|(kept, _, _)| *kept != id);
-        self.0.push_front((id, uri, texture));
+        self.0.push_front((id, uri, preview));
         self.0.truncate(KEPT);
     }
 
-    fn get(&self, tab: &TabView) -> Option<gdk::Texture> {
-        self.0
-            .iter()
-            .find(|(id, uri, _)| *id == tab.id && *uri == tab.uri)
-            .map(|(_, _, texture)| texture.clone())
+    fn take_or_get(&mut self, tab: &TabView, display: &gdk::Display) -> Option<gdk::Texture> {
+        let entry = self
+            .0
+            .iter_mut()
+            .find(|(id, uri, _)| *id == tab.id && *uri == tab.uri)?;
+        match &entry.2 {
+            CachedPreview::Ready(texture) => Some(texture.clone()),
+            CachedPreview::Pending { node, bounds } => {
+                let texture = rasterize(display, node, bounds)?;
+                entry.2 = CachedPreview::Ready(texture.clone());
+                Some(texture)
+            }
+        }
     }
 }
 
@@ -45,12 +62,12 @@ impl BrowserWindow {
             .borrow()
             .active()
             .map(|tab| (tab.id, tab.uri().to_owned()));
-        if let Some(((id, uri), texture)) = active.zip(picture(self.folder_pane())) {
-            self.tab_strip()
-                .imp()
-                .previews
-                .borrow_mut()
-                .insert(id, uri, texture);
+        if let Some(((id, uri), (node, bounds))) = active.zip(capture_node(self.folder_pane())) {
+            self.tab_strip().imp().previews.borrow_mut().insert(
+                id,
+                uri,
+                CachedPreview::Pending { node, bounds },
+            );
         }
     }
 
@@ -58,7 +75,12 @@ impl BrowserWindow {
         if self.imp().session.borrow().active_id() == Some(tab.id) {
             return picture(self.folder_pane());
         }
-        self.tab_strip().imp().previews.borrow().get(tab)
+        let display = WidgetExt::display(self);
+        self.tab_strip()
+            .imp()
+            .previews
+            .borrow_mut()
+            .take_or_get(tab, &display)
     }
 }
 
@@ -103,7 +125,7 @@ pub(super) fn attach(widget: &gtk::Box, tab: TabView) {
     clippy::cast_precision_loss,
     reason = "widget sizes are exact as f32 in this range"
 )]
-fn picture(widget: &impl IsA<gtk::Widget>) -> Option<gdk::Texture> {
+fn capture_node(widget: &impl IsA<gtk::Widget>) -> Option<(gsk::RenderNode, graphene::Rect)> {
     if !widget.is_mapped() {
         return None;
     }
@@ -118,14 +140,27 @@ fn picture(widget: &impl IsA<gtk::Widget>) -> Option<gdk::Texture> {
     let paintable = gtk::WidgetPaintable::new(Some(widget));
     paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
     let node = snapshot.to_node()?;
-    // Tab changes can run while the window renderer is busy. Rasterize the
-    // small preview independently, without asking the live GPU for a texture.
-    let renderer = gsk::CairoRenderer::new();
-    renderer.realize_for_display(&widget.display()).ok()?;
     let bounds = graphene::Rect::new(0.0, 0.0, (width * scale).ceil(), (height * scale).ceil());
-    let texture = renderer.render_texture(&node, Some(&bounds));
+    Some((node, bounds))
+}
+
+fn rasterize(
+    display: &gdk::Display,
+    node: &gsk::RenderNode,
+    bounds: &graphene::Rect,
+) -> Option<gdk::Texture> {
+    // Rasterize the small preview independently on demand, without asking the
+    // live GPU renderer for a texture while a tab switch is in progress.
+    let renderer = gsk::CairoRenderer::new();
+    renderer.realize_for_display(display).ok()?;
+    let texture = renderer.render_texture(node, Some(bounds));
     renderer.unrealize();
     Some(texture)
+}
+
+fn picture(widget: &impl IsA<gtk::Widget>) -> Option<gdk::Texture> {
+    let (node, bounds) = capture_node(widget)?;
+    rasterize(&widget.display(), &node, &bounds)
 }
 
 #[cfg(test)]

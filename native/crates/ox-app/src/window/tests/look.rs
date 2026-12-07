@@ -673,7 +673,10 @@ fn a_selected_row_keeps_its_fill_and_outlines_only_while_the_list_has_the_keyboa
             &format!("{theme} selected row in the list with the keyboard"),
         );
 
-        let sidebar_row = descendants::<gtk::ListBoxRow>(test.window.sidebar().list())
+        let sidebar_row = test
+            .window
+            .sidebar()
+            .realized_rows()
             .into_iter()
             .find(|row| row.is_visible() && row.is_focusable())
             .expect("a navigation pane row");

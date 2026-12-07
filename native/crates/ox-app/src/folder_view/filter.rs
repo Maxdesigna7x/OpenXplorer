@@ -56,6 +56,8 @@ pub(crate) enum Visibility {
 pub(crate) struct FilterState {
     /// The search terms; empty while nothing is searched.
     pattern: NamePattern,
+    /// Normalized query text for MoreStrict/LessStrict detection.
+    query_text: String,
     show_hidden: bool,
     /// The search options as chosen.
     facets: SearchFacets,
@@ -68,12 +70,41 @@ pub(crate) struct FilterState {
 }
 
 impl FilterState {
+    /// Sets the search text; returns the kind of filter change, or `None` when
+    /// the terms did not change. Extending a plain substring query is strictly
+    /// narrower (`MoreStrict`), while shortening it is `LessStrict`, allowing
+    /// `GtkFilterListModel` to skip re-evaluating non-matching rows.
+    pub(crate) fn set_query_change(&mut self, query: &str) -> Option<gtk::FilterChange> {
+        let next = NamePattern::new(query);
+        if next == self.pattern {
+            return None;
+        }
+        let next_text = query.trim().to_lowercase();
+        let is_plain = |s: &str| !s.contains(['*', '?', ' ']);
+        let change = if self.pattern.is_empty() {
+            gtk::FilterChange::MoreStrict
+        } else if next.is_empty() {
+            gtk::FilterChange::LessStrict
+        } else if is_plain(&self.query_text) && is_plain(&next_text) {
+            if next_text.contains(self.query_text.as_str()) {
+                gtk::FilterChange::MoreStrict
+            } else if self.query_text.contains(next_text.as_str()) {
+                gtk::FilterChange::LessStrict
+            } else {
+                gtk::FilterChange::Different
+            }
+        } else {
+            gtk::FilterChange::Different
+        };
+        self.pattern = next;
+        self.query_text = next_text;
+        Some(change)
+    }
+
     /// Sets the search text; returns true when the terms changed.
+    #[cfg(test)]
     pub(crate) fn set_query(&mut self, query: &str) -> bool {
-        let pattern = NamePattern::new(query);
-        let changed = pattern != self.pattern;
-        self.pattern = pattern;
-        changed
+        self.set_query_change(query).is_some()
     }
 
     /// Whether hidden items are shown.

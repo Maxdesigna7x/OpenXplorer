@@ -357,7 +357,7 @@ impl BrowserWindow {
     /// choice.
     pub(super) fn follow_hidden_files(&self, shown: bool) {
         let mut changed = false;
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             changed |= pane.model().set_show_hidden(shown);
         }
         self.set_action_state(WindowAction::Hidden, &shown.to_variant());
@@ -411,9 +411,12 @@ impl BrowserWindow {
     /// view of every tab and new window (`changeView` in app.js), or of
     /// the folder when each folder keeps its own (VIEW-020).
     fn change_view(&self, view: FolderView) {
+        if self.choose_opening_layout(view) {
+            return;
+        }
         self.show_view(view);
         self.folder_pane().restore_scroll_position(0.0);
-        self.remember_style();
+        self.remember_layout();
     }
 
     /// Shows `view` in the folder pane and the status bar, without saving

@@ -465,12 +465,7 @@ fn large_text_grows_rows_and_dialogs_still_fit_800_by_600() {
     let test = TestWindow::open(&fixture.uri());
     let skin = skin();
     let before = skin.text_size();
-    let row = test
-        .window
-        .sidebar()
-        .list()
-        .row_at_index(0)
-        .expect("the Home row");
+    let row = test.window.sidebar().row_widget_at(0).expect("the Home row");
     let dialog = Dialog::new(
         &test.window,
         "Replace or skip files",
@@ -510,12 +505,7 @@ fn the_desktop_text_scaling_grows_rows_on_top_of_the_app_size() {
     let settings = gtk::Settings::default().expect("the test display has settings");
     let before = settings.gtk_xft_dpi();
     let watch = DesktopTextWatch::new(&settings, |desktop| skin().set_desktop_text(desktop));
-    let row = test
-        .window
-        .sidebar()
-        .list()
-        .row_at_index(0)
-        .expect("the Home row");
+    let row = test.window.sidebar().row_widget_at(0).expect("the Home row");
     let height_at = |xft_dpi: i32| {
         settings.set_gtk_xft_dpi(xft_dpi);
         wait_for_frames(&test.window, 3);

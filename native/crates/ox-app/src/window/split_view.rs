@@ -54,7 +54,7 @@ impl BrowserWindow {
     /// The folder pane on `side`.
     pub(super) fn pane_on(&self, side: PaneSide) -> &FolderPane {
         match side {
-            PaneSide::Start => &self.imp().folder_pane,
+            PaneSide::Start => self.active_start_pane(),
             PaneSide::End => &self.imp().split_pane,
         }
     }
@@ -271,7 +271,7 @@ impl BrowserWindow {
         if self.is_searching() {
             self.change_model(|| self.end_search());
         }
-        self.save_tab_view();
+        self.save_tab_view_without_preview();
     }
 
     /// Remembers where the pane beside the active one was scrolled and
@@ -321,13 +321,16 @@ impl BrowserWindow {
         let shows_it_already = location
             .as_deref()
             .is_some_and(|uri| pane.is_styled_for(&beside.store, uri));
-        self.change_model(|| {
-            let model = pane.model();
-            model.set_query("");
-            model.set_store(Some(&beside.store));
-            model.select_uris(&beside.selected);
-        });
-        pane.restore_scroll_position(beside.scroll);
+        let already_shown = pane.model().shows_store(&beside.store);
+        if !already_shown {
+            self.change_model(|| {
+                let model = pane.model();
+                model.set_query("");
+                model.set_store(Some(&beside.store));
+                model.select_uris(&beside.selected);
+            });
+            pane.restore_scroll_position(beside.scroll);
+        }
         // Another tab's pane shows its folder's style, with the groups of
         // Downloads (VIEW-022).
         if !shows_it_already {
@@ -501,9 +504,7 @@ impl BrowserWindow {
     /// Sort menus and the status bar: each pane of a split tab keeps its
     /// own, as in Dolphin.
     pub(super) fn show_pane_view_state(&self) {
-        let view = self.folder_pane().view();
-        self.status_bar().show_view(view);
-        self.set_action_state(WindowAction::View, &view.as_str().to_variant());
+        self.show_layout_state();
         self.show_sort_state();
         let model = self.folder_pane().model();
         let group_by = model
@@ -512,6 +513,12 @@ impl BrowserWindow {
         self.set_action_state(WindowAction::GroupBy, &group_by.as_str().to_variant());
         self.set_action_state(WindowAction::FoldersFirst, &model.folders_first().to_variant());
         self.set_action_state(WindowAction::Hidden, &model.shows_hidden().to_variant());
+    }
+
+    pub(super) fn show_layout_state(&self) {
+        let view = self.folder_pane().view();
+        self.status_bar().show_view(view);
+        self.set_action_state(WindowAction::View, &view.as_str().to_variant());
     }
 }
 

@@ -303,7 +303,9 @@ impl TabStrip {
                 None => tab_widget(tab),
             };
             if widget.parent().is_some() {
-                imp.tab_list.reorder_child_after(&widget, previous.as_ref());
+                if widget.prev_sibling().as_ref() != previous.as_ref() {
+                    imp.tab_list.reorder_child_after(&widget, previous.as_ref());
+                }
             } else {
                 imp.tab_list.insert_child_after(&widget, previous.as_ref());
             }

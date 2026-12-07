@@ -59,12 +59,34 @@ use gio::prelude::Cast;
 pub const ATTRIBUTES: &str = concat!(
     "standard::name,standard::display-name,standard::type,standard::is-hidden,",
     "standard::is-symlink,standard::size,standard::content-type,standard::target-uri,",
-    "standard::is-virtual,standard::icon,time::modified,time::created,owner::user,unix::mode,",
+    "standard::is-virtual,standard::icon,time::modified,",
     "access::can-rename,access::can-trash,access::can-delete,access::can-write,",
     "trash::orig-path,trash::deletion-date,",
     // EntryMeta, for the further sort keys (VIEW-019).
     "time::created,time::access,owner::user,owner::group,unix::mode,standard::symlink-target",
 );
+
+/// Lighter attributes for listing local `file://` folders without content
+/// sniffing: `standard::fast-content-type` classifies by name/stat without
+/// opening files, and `standard::icon` (which in GLib forces full content-type
+/// sniffing on local files) is derived in memory from `fast-content-type`.
+/// `trash::*` attributes are omitted outside `trash:`.
+pub const LOCAL_LISTING_ATTRIBUTES: &str = concat!(
+    "standard::name,standard::display-name,standard::type,standard::is-hidden,",
+    "standard::is-symlink,standard::size,standard::fast-content-type,standard::target-uri,",
+    "standard::is-virtual,time::modified,",
+    "access::can-rename,access::can-trash,access::can-delete,access::can-write,",
+    "time::created,time::access,owner::user,owner::group,unix::mode,standard::symlink-target",
+);
+
+/// Attributes to request when enumerating `uri`.
+pub(crate) fn listing_attributes_for(uri: &str) -> &'static str {
+    if uri.starts_with("file://") {
+        LOCAL_LISTING_ATTRIBUTES
+    } else {
+        ATTRIBUTES
+    }
+}
 
 /// What GIO says an item is (`standard::type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,8 +395,45 @@ mod tests {
     #[test]
     fn listing_attributes_are_a_well_formed_list() {
         let names: Vec<&str> = ATTRIBUTES.split(',').collect();
+        let unique: std::collections::HashSet<&str> = names.iter().copied().collect();
+        assert_eq!(
+            names.len(),
+            unique.len(),
+            "no duplicate attributes in {ATTRIBUTES}"
+        );
         assert!(names.iter().all(|name| name.contains("::")), "{ATTRIBUTES}");
         assert!(names.contains(&"trash::orig-path"));
         assert!(names.contains(&"access::can-write"));
+    }
+
+    #[test]
+    fn local_listing_attributes_avoid_content_sniffing_and_trash_metadata() {
+        let names: Vec<&str> = LOCAL_LISTING_ATTRIBUTES.split(',').collect();
+        let unique: std::collections::HashSet<&str> = names.iter().copied().collect();
+        assert_eq!(names.len(), unique.len(), "no duplicate local attributes");
+        assert!(names.contains(&"standard::fast-content-type"));
+        assert!(!names.contains(&"standard::content-type"));
+        assert!(!names.contains(&"standard::icon"));
+        assert!(!LOCAL_LISTING_ATTRIBUTES.contains("trash::"));
+        assert!(!LOCAL_LISTING_ATTRIBUTES.contains("thumbnail::"));
+        assert_eq!(
+            listing_attributes_for("file:///home/demo"),
+            LOCAL_LISTING_ATTRIBUTES
+        );
+        assert_eq!(listing_attributes_for("trash:///"), ATTRIBUTES);
+        assert_eq!(listing_attributes_for("smb://nas/share"), ATTRIBUTES);
+    }
+
+    #[test]
+    fn fast_content_type_populates_type_and_icon_without_standard_icon() {
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_name("photo.png");
+        info.set_display_name("photo.png");
+        info.set_attribute_string("standard::fast-content-type", "image/png");
+        let entry = entry_from_info(&gio::File::for_uri("file:///tmp/photo.png"), &info);
+        assert_eq!(entry.content_type.as_deref(), Some("image/png"));
+        assert!(entry.serialized_icon.is_some());
+        assert!(entry.icon().is_some());
     }
 }

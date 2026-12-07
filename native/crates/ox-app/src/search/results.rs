@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use gtk::gio;
 use gtk::prelude::*;
-use ox_core::search::{display_path, FacetMatcher, NamePattern, SearchResults};
+use ox_core::search::{display_path, FacetMatcher, IndexRules, NamePattern, SearchResults};
 
 use super::report::RESULT_LIMIT;
 use crate::folder_view::filter::Visibility;
@@ -26,6 +26,7 @@ pub(crate) struct Listing<'a> {
     pub folder: &'a str,
     /// Whether hidden items are shown.
     pub shows_hidden: bool,
+    pub rules: Option<&'a IndexRules>,
 }
 
 /// The bounded rows of a cached or live search.
@@ -90,7 +91,13 @@ fn matching_items(listing: Listing<'_>, text: &str, folder: &str, filter: &Facet
     let items = listing.items.iter::<FileItem>().filter_map(Result::ok);
     let mut matching = items.filter(|item| {
         let is_listed = listing.shows_hidden || item.visibility() == Visibility::Visible;
-        is_listed && pattern.matches_lowercase(item.lowercase_name(), folder) && filter.matches(item.entry())
+        let entry = item.entry();
+        is_listed
+            && pattern.matches_lowercase(item.lowercase_name(), folder)
+            && filter.matches(entry)
+            && listing
+                .rules
+                .is_none_or(|rules| rules.allows(&entry.uri, &entry.name, entry.is_dir, entry.size))
     });
     let items = matching.by_ref().take(RESULT_LIMIT).collect();
     let is_truncated = matching.next().is_some();
@@ -154,6 +161,7 @@ mod tests {
             items: &store,
             folder: FOLDER,
             shows_hidden: false,
+            rules: None,
         };
         let listed_again = SearchHit {
             uri: store
@@ -187,6 +195,7 @@ mod tests {
             items: &store,
             folder: "file:///home/demo/Work",
             shows_hidden: false,
+            rules: None,
         };
 
         let matches = |text| listing_matches(listing, text).items.len();
@@ -218,6 +227,7 @@ mod tests {
                 items: &store,
                 folder: FOLDER,
                 shows_hidden: false,
+                rules: None,
             };
 
             let live = listed_matches_passing(listing, "file", &FacetMatcher::default());
@@ -242,6 +252,7 @@ mod tests {
             items: &store,
             folder: FOLDER,
             shows_hidden: false,
+            rules: None,
         };
         let duplicate = SearchHit {
             uri: store

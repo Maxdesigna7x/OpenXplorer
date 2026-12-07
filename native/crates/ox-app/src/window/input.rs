@@ -86,11 +86,7 @@ impl BrowserWindow {
     /// Escape in the address entry return to the breadcrumbs.
     pub(super) fn install_input(&self) {
         for pane in self.folder_panes() {
-            let details = pane.details().column_view().clone();
-            let grid = pane.icon_view().grid().clone();
-            self.folder_input(details.upcast_ref());
-            self.folder_input(grid.upcast_ref());
-            self.empty_folder_input(pane);
+            self.attach_pane_input(pane);
         }
         self.install_selection_keys();
         self.install_typing_anywhere();
@@ -252,34 +248,53 @@ impl BrowserWindow {
     /// several is never opened.
     pub(super) fn connect_view_activation(&self) {
         for pane in self.folder_panes() {
-            let details = pane.details();
-            details.column_view().connect_activate(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                details,
-                move |_, row| {
-                    // Grouped, the rows list headings among the items.
-                    if let Some(position) = details.item_at(row) {
-                        window.activate_from_view(position);
-                    }
-                }
-            ));
-            let icons = pane.icon_view();
-            icons.grid().connect_activate(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                icons,
-                move |_, slot| {
-                    // Grouped Tiles and Content list headings among the
-                    // items (VIEW-071).
-                    if let Some(position) = icons.item_at(slot) {
-                        window.activate_from_view(position);
-                    }
-                }
-            ));
+            self.connect_view_activation_of(pane);
         }
+    }
+
+    /// Connects all per-pane keyboard, pointer, drop, and activation handlers
+    /// for a newly allocated pooled `FolderPane`.
+    pub(super) fn wire_pane_input(&self, pane: &super::folder_pane::FolderPane) {
+        self.attach_pane_input(pane);
+        self.connect_view_activation_of(pane);
+    }
+
+    fn attach_pane_input(&self, pane: &super::folder_pane::FolderPane) {
+        let details = pane.details().column_view().clone();
+        let grid = pane.icon_view().grid().clone();
+        self.folder_input(details.upcast_ref());
+        self.folder_input(grid.upcast_ref());
+        self.empty_folder_input(pane);
+    }
+
+    fn connect_view_activation_of(&self, pane: &super::folder_pane::FolderPane) {
+        let details = pane.details();
+        details.column_view().connect_activate(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            details,
+            move |_, row| {
+                // Grouped, the rows list headings among the items.
+                if let Some(position) = details.item_at(row) {
+                    window.activate_from_view(position);
+                }
+            }
+        ));
+        let icons = pane.icon_view();
+        icons.grid().connect_activate(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            icons,
+            move |_, slot| {
+                // Grouped Tiles and Content list headings among the
+                // items (VIEW-071).
+                if let Some(position) = icons.item_at(slot) {
+                    window.activate_from_view(position);
+                }
+            }
+        ));
     }
 
     /// Opens the item at `position` of the active pane, which Enter or a

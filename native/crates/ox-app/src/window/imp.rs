@@ -141,6 +141,12 @@ pub(crate) struct BrowserWindow {
     pub(super) end_pane_caption: TemplateChild<gtk::Label>,
     /// Which folder pane shows the active pane of the tab in front.
     pub(super) active_side: Cell<super::session::PaneSide>,
+    /// Extra lazily allocated start-side `FolderPane`s for the LRU tab pool.
+    pub(super) pooled_panes: [OnceCell<FolderPane>; super::pane_pool::EXTRA_POOL_SLOTS],
+    /// Currently visible slot index in the start-side pane pool (`0` = template `folder_pane`).
+    pub(super) active_start_slot: Cell<usize>,
+    /// LRU bookkeeping and `gtk::Stack` for the start-side `FolderPane` pool.
+    pub(super) pane_pool: RefCell<super::pane_pool::PanePool>,
     /// The window opened as a browsing window of its own, so the last one
     /// to close saves its tabs for the next start (TAB-053); snapshot
     /// windows do not.
@@ -195,6 +201,9 @@ pub(crate) struct BrowserWindow {
     pub(super) network: OnceCell<WindowNetwork>,
     /// The tabs and which one is active.
     pub(super) session: RefCell<Session>,
+    /// Bounded LRU cache of recently listed local folders for instant
+    /// stale-while-revalidate navigation on slow disks.
+    pub(super) directory_cache: RefCell<super::directory_cache::DirectoryCache>,
     /// The lookups still running per tab, so one that answers after its
     /// tab moved on is dropped (SAFE-013).
     pub(super) activations: RefCell<Activations>,
@@ -204,6 +213,8 @@ pub(crate) struct BrowserWindow {
     pub(super) service_actions: RefCell<Vec<ox_core::service_actions::ServiceAction>>,
     /// The drives and devices the volume monitor reported last.
     pub(super) volumes: RefCell<Vec<VolumeRow>>,
+    #[cfg(test)]
+    pub(super) search_mounts: RefCell<Vec<std::path::PathBuf>>,
     /// The type-to-select prefix of the folder views.
     /// The group heading the heading menu opened on, which its commands
     /// act on (VIEW-022).

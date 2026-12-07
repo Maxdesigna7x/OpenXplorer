@@ -170,29 +170,13 @@ impl BrowserWindow {
     /// the ones the user changes.
     pub(super) fn apply_preferences(&self) {
         let preferences = self.context().settings_data().preferences;
-        let view = FolderView::from_setting(preferences.view);
         for pane in self.folder_panes() {
-            pane.model().set_show_hidden(preferences.show_hidden);
-            pane.show_view(view);
-            let details_view = pane.details();
-            details_view.apply_column_widths(preferences.column_widths.as_ref());
-            details_view.connect_columns_resized(glib::clone!(
-                #[weak(rename_to = window)]
-                self,
-                #[weak]
-                pane,
-                move |_| window.remember_pane_style(&pane)
-            ));
+            self.apply_pane_preferences(pane);
         }
         // `win.details-pane` starts from the same preferences.
         self.details_pane()
             .set_options(preferences.details_pane_options.clone());
         self.fit_details_pane();
-        // The shared style; a folder with its own is shown in it once it
-        // is opened (VIEW-020).
-        for pane in self.folder_panes() {
-            self.apply_style_to(pane, &preferences.view_for(""));
-        }
         self.show_pane_view_state();
         self.follow_item_preferences();
         let workspace = self.workspace();
@@ -206,6 +190,27 @@ impl BrowserWindow {
         self.install_folder_tree();
         self.follow_layout_reset();
         self.follow_folder_views_changed();
+    }
+
+    /// Applies initial view, hidden-file, column-width, and default folder
+    /// style preferences to a single `FolderPane`.
+    pub(super) fn apply_pane_preferences(&self, pane: &super::folder_pane::FolderPane) {
+        let preferences = self.context().settings_data().preferences;
+        let view = FolderView::from_setting(preferences.view);
+        pane.model().set_show_hidden(preferences.show_hidden);
+        pane.show_view(view);
+        let details_view = pane.details();
+        details_view.apply_column_widths(preferences.column_widths.as_ref());
+        details_view.connect_columns_resized(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            pane,
+            move |_| window.remember_pane_style(&pane)
+        ));
+        // The shared style; a folder with its own is shown in it once it
+        // is opened (VIEW-020).
+        self.apply_style_to(pane, &preferences.view_for(""));
     }
 
     /// Settings > "Reset sidebar and column widths": saves the default
@@ -262,7 +267,7 @@ impl BrowserWindow {
     /// saving them: the window that reset the layout saves it once.
     fn show_default_layout(&self) {
         self.workspace().set_position(DEFAULT_SIDEBAR_WIDTH);
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.details().apply_column_widths(None);
         }
     }

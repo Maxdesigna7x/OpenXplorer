@@ -120,20 +120,21 @@ fn switching_back_to_a_tab_restores_its_scroll_position() {
     let first = tab_ids(&test)[0];
     test.window.add_tab(&fixture.uri()).expect("valid folder");
     test.wait_for_listing("the second tab");
-    assert!(pane.scroll_position() < 1.0, "a new tab starts at the top");
+    let second_pane = test.window.folder_pane();
+    assert!(second_pane.scroll_position() < 1.0, "a new tab starts at the top");
     test.window.search_box().entry().set_text("file");
     test.window.folder_model().select_only(0);
     let second_selection = test.selected_names();
-    pane.reveal(1);
+    second_pane.reveal(1);
     wait_until("the second tab's focused item", || {
-        pane.focused_position() == Some(1)
+        second_pane.focused_position() == Some(1)
     });
     test.activate_tab(first);
     wait_until("the first tab's scroll position", || {
-        (pane.scroll_position() - scrolled).abs() < 1.0
+        (test.window.folder_pane().scroll_position() - scrolled).abs() < 1.0
     });
     wait_until("the first tab's focused item", || {
-        pane.focused_position() == Some(last)
+        test.window.folder_pane().focused_position() == Some(last)
     });
     assert_eq!(test.window.search_box().entry().text().as_str(), "");
     assert!(
@@ -147,7 +148,7 @@ fn switching_back_to_a_tab_restores_its_scroll_position() {
         "each tab keeps its selection"
     );
     wait_until("the second tab's focused item again", || {
-        pane.focused_position() == Some(1)
+        test.window.folder_pane().focused_position() == Some(1)
     });
 }
 

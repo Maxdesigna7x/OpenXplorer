@@ -126,11 +126,11 @@ fn decorative_box(class: &str) -> gtk::Box {
 }
 
 mod imp {
-    use std::cell::{Cell, OnceCell};
+    use std::cell::{Cell, OnceCell, RefCell};
 
-    use gtk::glib;
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
+    use gtk::{gio, glib};
 
     use super::{BadgePieces, EmblemPieces, NetworkBarPieces, ShownArt};
 
@@ -154,6 +154,8 @@ mod imp {
         /// What is shown now, if anything.
         pub(super) shown: Cell<Option<ShownArt>>,
         pub(super) themed: Cell<bool>,
+        /// The themed GIO icon currently displayed, if any.
+        pub(super) shown_gicon: RefCell<Option<(gio::Icon, i32)>>,
     }
 
     impl Default for ArtImage {
@@ -172,6 +174,7 @@ mod imp {
                 emblems: OnceCell::new(),
                 shown: Cell::new(None),
                 themed: Cell::new(false),
+                shown_gicon: RefCell::new(None),
             }
         }
     }
@@ -277,6 +280,7 @@ impl ArtImage {
         if !imp.themed.replace(false) && imp.shown.get() == Some(wanted) {
             return;
         }
+        imp.shown_gicon.replace(None);
         imp.shown.set(Some(wanted));
         let composition = compose(art, size);
         self.show_picture(&composition.picture);
@@ -287,15 +291,38 @@ impl ArtImage {
     /// Uses the item's GIO icon when the desktop theme provides it.
     /// The built-in art still supplies badges and the fallback picture.
     pub(crate) fn set_file_art(&self, art: Art, size: i32, icon: Option<&gio::Icon>) {
-        self.set_art(art, size);
-        let theme = gtk::IconTheme::for_display(&self.display());
-        if let Some(icon) = icon.filter(|icon| theme.has_gicon(*icon)) {
-            let imp = self.imp();
-            imp.picture.set_from_gicon(icon);
-            imp.picture.set_pixel_size(size);
-            imp.picture.set_css_classes(&[]);
-            imp.themed.set(true);
+        let imp = self.imp();
+        let wanted = ShownArt { art, size };
+        if let Some(icon) = icon {
+            let same_gicon = imp.themed.get()
+                && imp
+                    .shown_gicon
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(shown, shown_size)| {
+                        *shown_size == size && gio::prelude::IconExt::equal(shown, Some(icon))
+                    });
+            if same_gicon && imp.shown.get() == Some(wanted) {
+                return;
+            }
+            if theme_has_gicon(&self.display(), icon) {
+                if imp.shown.replace(Some(wanted)) != Some(wanted) {
+                    let composition = compose(art, size);
+                    self.show_network_bar(composition.network_bar, size);
+                    self.show_badge(composition.badge);
+                }
+                if !same_gicon {
+                    imp.picture.set_from_gicon(icon);
+                    imp.picture.set_pixel_size(size);
+                    if !imp.themed.replace(true) {
+                        imp.picture.set_css_classes(&[]);
+                    }
+                    imp.shown_gicon.replace(Some((icon.clone(), size)));
+                }
+                return;
+            }
         }
+        self.set_art(art, size);
     }
 
     /// Shows `emblems` over the art, `size` logical pixels square, or
@@ -363,6 +390,41 @@ impl ArtImage {
         };
         imp.badge_pieces().show_badge(badge);
     }
+}
+
+/// Checks whether the active icon theme provides `icon`, caching results per
+/// theme name to avoid repeated `GtkIconTheme::has_gicon` lookups during cell
+/// binding, scrolling, and tab switches.
+fn theme_has_gicon(display: &gtk::gdk::Display, icon: &gio::Icon) -> bool {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static CACHE: RefCell<(String, HashMap<String, bool>)> = RefCell::new((String::new(), HashMap::new()));
+    }
+
+    let theme = gtk::IconTheme::for_display(display);
+    let Some(key) = gio::prelude::IconExt::to_string(icon) else {
+        return theme.has_gicon(icon);
+    };
+    let theme_name = theme.theme_name();
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.0 != theme_name.as_str() {
+            cache.0.clear();
+            cache.0.push_str(theme_name.as_str());
+            cache.1.clear();
+        }
+        if let Some(&has) = cache.1.get(key.as_str()) {
+            return has;
+        }
+        let has = theme.has_gicon(icon);
+        if cache.1.len() >= 1024 {
+            cache.1.clear();
+        }
+        cache.1.insert(key.to_string(), has);
+        has
+    })
 }
 
 /// The horizontal alignment that puts a badge in `corner`.

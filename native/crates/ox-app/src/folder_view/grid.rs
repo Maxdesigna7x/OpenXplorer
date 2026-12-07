@@ -83,6 +83,8 @@ struct TileRegistries {
     owners: Rc<CellOwners>,
     /// Maps the grid's positions to the listing's.
     positions: PositionMap,
+    /// Shared icon edge for `CellLayout::IconTile`, updated in place on zoom.
+    tile_icon_pixels: Rc<std::cell::Cell<i32>>,
 }
 
 impl std::fmt::Debug for TileRegistries {
@@ -95,14 +97,40 @@ impl TileRegistries {
     /// Cells for `layout`.
     fn factory(&self, layout: GridLayout) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
-        let (cell_layout, icon_pixels) = match layout {
-            GridLayout::Icons(size) => (CellLayout::IconTile, size.pixels()),
-            GridLayout::Compact => (CellLayout::CompactItem, COMPACT_ICON_SIZE),
-            GridLayout::Tiles => (CellLayout::Tile, TILES_ICON),
-            GridLayout::Content => (CellLayout::ContentRow, CONTENT_ICON),
-        };
         let positions = Some(Rc::clone(&self.positions));
-        cells::connect_mapped_file_cells(&factory, cell_layout, icon_pixels, &self.owners, positions);
+        match layout {
+            GridLayout::Icons(size) => {
+                self.tile_icon_pixels.set(size.pixels());
+                cells::connect_mapped_file_cells_sized(
+                    &factory,
+                    CellLayout::IconTile,
+                    Rc::clone(&self.tile_icon_pixels),
+                    &self.owners,
+                    positions,
+                );
+            }
+            GridLayout::Compact => cells::connect_mapped_file_cells(
+                &factory,
+                CellLayout::CompactItem,
+                COMPACT_ICON_SIZE,
+                &self.owners,
+                positions,
+            ),
+            GridLayout::Tiles => cells::connect_mapped_file_cells(
+                &factory,
+                CellLayout::Tile,
+                TILES_ICON,
+                &self.owners,
+                positions,
+            ),
+            GridLayout::Content => cells::connect_mapped_file_cells(
+                &factory,
+                CellLayout::ContentRow,
+                CONTENT_ICON,
+                &self.owners,
+                positions,
+            ),
+        }
         factory
     }
 }
@@ -232,6 +260,7 @@ impl IconView {
                 Some(grouped) => grouped.item_at(slot),
                 None => Some(slot),
             }),
+            tile_icon_pixels: Rc::new(std::cell::Cell::new(IconSize::LARGE.pixels())),
         };
         view.imp()
             .registries
@@ -478,7 +507,8 @@ impl IconView {
     /// Gives the grid `layout`'s CSS classes, orientation and cells.
     fn apply_layout(&self, layout: GridLayout) {
         let imp = self.imp();
-        let regroups = imp.layout.replace(layout).shows_groups() != layout.shows_groups();
+        let previous = imp.layout.replace(layout);
+        let regroups = previous.shows_groups() != layout.shows_groups();
         for class in IconSize::css_classes().chain([COMPACT_CLASS, TILES_CLASS, CONTENT_CLASS]) {
             imp.grid.remove_css_class(class);
         }
@@ -497,6 +527,13 @@ impl IconView {
             .registries
             .get()
             .expect("IconView::new sets the registries first");
+        if let (GridLayout::Icons(_), GridLayout::Icons(size)) = (previous, layout) {
+            if imp.grid.factory().is_some() {
+                registries.tile_icon_pixels.set(size.pixels());
+                registries.owners.resize_file_cells_in(&imp.grid, size.pixels());
+                return;
+            }
+        }
         imp.grid.set_factory(Some(&registries.factory(layout)));
         if regroups && imp.group_title.borrow().is_some() && imp.items.borrow().is_some() {
             self.show_model();

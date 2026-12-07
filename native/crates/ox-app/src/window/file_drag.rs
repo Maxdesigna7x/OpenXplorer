@@ -643,7 +643,7 @@ impl BrowserWindow {
         }
         DRAGGED.with(|now| now.borrow_mut().clear());
         self.quiet_tooltips_for_drag(false);
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.owners().show_dragged_items(HashSet::new());
         }
         self.pause_item_clicks(CLICKS_PAUSE_AFTER_END);

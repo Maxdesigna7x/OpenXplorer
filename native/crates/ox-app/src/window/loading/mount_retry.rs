@@ -85,7 +85,7 @@ impl BrowserWindow {
         }
         // `retry_list` resets the rows a partial listing left.
         self.clear_rows(id);
-        let listing = self.start_listing(id, start, LoadMode::Navigate, MountRetry::Used);
+        let listing = self.start_listing(id, start, LoadMode::Navigate, false, MountRetry::Used);
         if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
             tab.listing = Some(listing);
         }

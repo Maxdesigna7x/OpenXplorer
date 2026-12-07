@@ -177,10 +177,7 @@ pub(super) fn sidebar_menu_after_shift_f10(
         .iter()
         .position(|shown| shown == label)
         .unwrap_or_else(|| panic!("the sidebar shows {label}"));
-    let row = i32::try_from(index)
-        .ok()
-        .and_then(|index| sidebar.list().row_at_index(index))
-        .expect("every entry has a row");
+    let row = sidebar.row_widget_at(index).expect("the place has a row");
     assert!(row.grab_focus(), "{label}: the row takes the keyboard");
     park_pointer(pointer, test);
     press_shift_f10(pointer);

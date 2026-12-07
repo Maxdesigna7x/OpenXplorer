@@ -132,26 +132,36 @@ fn text_factory(
         let label = list_item.child().and_downcast::<gtk::Label>();
         let is_heading = list_item.item().is_some_and(|item| item.is::<GroupSlot>());
         if let Some(label) = label.as_ref() {
-            label.set_visible(true);
+            if !label.is_visible() {
+                label.set_visible(true);
+            }
             if is_heading {
                 // A heading's row: the line goes on across the column.
-                label.set_text("");
+                if !label.text().is_empty() {
+                    label.set_text("");
+                }
                 CellOwners::unstyle_cell(label);
-                list_item.set_selectable(false);
-                list_item.set_activatable(false);
+                if list_item.is_selectable() {
+                    list_item.set_selectable(false);
+                }
+                if list_item.is_activatable() {
+                    list_item.set_activatable(false);
+                }
             } else {
-                list_item.set_selectable(true);
-                list_item.set_activatable(true);
+                if !list_item.is_selectable() {
+                    list_item.set_selectable(true);
+                }
+                if !list_item.is_activatable() {
+                    list_item.set_activatable(true);
+                }
             }
             toggle_class(label, HEADING_RULE_CLASS, is_heading);
         }
         if let (Some(item), Some(label)) = (cells::bound_item(list_item), label) {
-            label.set_text(&shown_cell_text(
-                column,
-                &item,
-                dates.get(),
-                bind_owners.counts_items(),
-            ));
+            let text = shown_cell_text(column, &item, dates.get(), bind_owners.counts_items());
+            if label.text().as_str() != text {
+                label.set_text(&text);
+            }
             bind_owners.style_cell(&label, &item);
             if column == SortColumn::Size {
                 column_text::request_item_count(&label, &item, &bind_owners);

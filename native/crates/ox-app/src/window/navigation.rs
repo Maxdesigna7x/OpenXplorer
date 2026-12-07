@@ -372,6 +372,13 @@ impl BrowserWindow {
     /// including an inactive pane scrolled without receiving focus.
     pub(super) fn save_tab_view(&self) {
         self.remember_tab_preview();
+        self.save_tab_view_without_preview();
+    }
+
+    /// Saves selection, focus, and scroll state of both panes without capturing
+    /// a tab hover preview (used when switching focus between split panes of
+    /// the same tab).
+    pub(super) fn save_tab_view_without_preview(&self) {
         self.save_beside_view();
         // Search results still being found again: the tab keeps where it
         // was in them.
@@ -429,6 +436,10 @@ impl BrowserWindow {
         };
         let had_focus =
             focus == FocusOnShow::Restore && self.folder_panes().iter().any(|pane| pane.view_has_focus());
+        let previous_view = self.folder_pane().view();
+        if Self::uses_start_pool(view.side) {
+            self.select_start_pane_for_tab(id);
+        }
         self.imp().active_side.set(view.side);
         // A pane that shows this tab at its location already keeps the
         // style it shows, as the pane beside does: the pane just left when
@@ -439,14 +450,21 @@ impl BrowserWindow {
         if let Some(uri) = self.current_uri() {
             if !self.folder_pane().is_styled_for(&view.store, &uri) {
                 self.follow_folder_style(&view.store, &uri);
+            } else if !self.context().settings_data().preferences.per_folder_views
+                && self.folder_pane().view() != previous_view
+            {
+                self.folder_pane().show_view(previous_view);
             }
         }
+        let already_shown = self.folder_pane().model().shows_store(&view.store);
         self.change_model(|| {
             let model = self.folder_pane().model();
             self.clear_search_box_quietly();
             model.set_query("");
-            model.set_store(Some(&view.store));
-            model.select_uris(&view.selected);
+            if !already_shown {
+                model.set_store(Some(&view.store));
+                model.select_uris(&view.selected);
+            }
         });
         self.render_navigation();
         self.update_content();
@@ -454,7 +472,9 @@ impl BrowserWindow {
         self.show_pane_view_state();
         self.show_beside_pane();
         let pane = self.folder_pane();
-        pane.restore_scroll_position(view.scroll);
+        if !already_shown {
+            pane.restore_scroll_position(view.scroll);
+        }
         if had_focus {
             pane.focus_view();
             if let Some(uri) = view.focused.clone() {
@@ -526,8 +546,8 @@ impl BrowserWindow {
     /// Removes tab `id` and its dialog, and shows the next tab when it was
     /// in front.
     fn remove_tab(&self, id: TabId) {
-        self.save_tab_view();
         self.forget_snapshot_tab(id);
+        self.release_pooled_pane(id);
         let was_active = self.imp().session.borrow().is_active(id);
         self.imp().session.borrow_mut().remove(id);
         if !was_active {

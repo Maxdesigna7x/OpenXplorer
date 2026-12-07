@@ -79,6 +79,10 @@ mod imp {
         /// The tab, by its store, and the location whose folder style
         /// the pane shows.
         pub(super) styled: RefCell<Option<super::StyledFor>>,
+        /// The previous folder's scroll position while its rows are detached.
+        pub(super) hidden_scroll: std::cell::Cell<Option<f64>>,
+        pub(super) opening_layout:
+            std::cell::Cell<Option<(super::FolderView, crate::folder_view::grid::IconSize)>>,
         pub(super) zoom: RefCell<Option<super::zoom::Zoom>>,
     }
 
@@ -145,6 +149,11 @@ pub(crate) struct StyledFor {
 }
 
 impl FolderPane {
+    /// Creates a new `FolderPane` for the window's LRU tab pane pool.
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
     /// Notes that the pane shows the folder style of `uri` for the tab
     /// whose items are `store`.
     pub(crate) fn set_styled_for(&self, store: &gio::ListStore, uri: &str) {
@@ -266,28 +275,45 @@ impl FolderPane {
         self.show_note(true, parts::WORKING_NOTE);
     }
 
-    /// Hides or shows the list's rows (and the details view's column
-    /// titles), keeping the list's place, model and selection.
+    /// While a location is being checked, keep the view and its headers
+    /// visible with an empty model. The previous folder keeps its own
+    /// selection and can be restored if opening is cancelled.
     pub(super) fn hide_rows(&self, hide: bool) {
-        let parts = self.parts();
-        if parts.views.is_child_visible() != hide {
+        if self.shows_rows() != hide {
             return;
         }
-        parts.views.set_child_visible(!hide);
-        // GTK keeps each widget's last drawing and redraws only the widgets
-        // marked as changed, marking a widget's parents with it. The views,
-        // hidden, stay marked, as nothing draws them; shown again, GTK
-        // stops marking at them, so the page stack kept its drawing without
-        // them and the list stayed blank, column titles too, in every
-        // folder after (GTK 4.14, a slow share's "Working on it..."). The
-        // stack, which shows them, is marked here as a container marks
-        // itself when it shows a child.
-        parts.stack.queue_draw();
+        let scroll = self.scroll_position();
+        self.imp().hidden_scroll.set(hide.then_some(scroll));
+        let had_focus = self.view_has_focus();
+        self.stop_zoom_animation();
+        self.bind_view(self.view());
+        if !hide {
+            self.restore_scroll_position(scroll);
+        }
+        if had_focus {
+            self.focus_view();
+        }
     }
 
-    /// False while "Working on it..." hides the previous folder's rows.
     pub(super) fn shows_rows(&self) -> bool {
-        self.parts().views.is_child_visible()
+        self.imp().hidden_scroll.get().is_none()
+    }
+
+    /// Preview a choice for a destination without changing the current
+    /// folder's layout. Keep the icon size even when the old view is Details.
+    pub(super) fn show_opening_layout(&self, view: Option<FolderView>) {
+        let saved = &self.imp().opening_layout;
+        if let Some(view) = view {
+            if saved.get().is_none() {
+                saved.set(Some((self.view(), self.icon_view().icon_size())));
+            }
+            if self.view() != view {
+                self.show_view(view);
+            }
+        } else if let Some((view, size)) = saved.take() {
+            self.icon_view().set_icon_size(size);
+            self.show_view(view);
+        }
     }
 
     /// Shows or hides the note near the top of the list, saying `text`.
@@ -365,7 +391,7 @@ impl FolderPane {
     /// Whether the list's rows are hidden, for tests.
     #[cfg(test)]
     pub(super) fn rows_hidden(&self) -> bool {
-        !self.parts().views.is_child_visible()
+        !self.shows_rows()
     }
 
     /// Where the overlay puts "This folder is empty.": centred, a little
@@ -512,24 +538,28 @@ impl FolderPane {
             self.stop_zoom_animation();
         }
         let switching_the_listing = self.page() == Some(PanePage::Listing) && self.view_has_focus();
+        self.bind_view(view);
+        if previous != view && switching_the_listing {
+            self.focus_view();
+        }
+    }
+
+    fn bind_view(&self, view: FolderView) {
         let parts = self.parts();
-        let selection = parts.model.selection();
+        let selection = self.shows_rows().then(|| parts.model.selection());
         match view.grid_layout() {
             None => {
                 parts.icon_view.set_model(None);
-                parts.details.set_model(Some(selection));
+                parts.details.set_model(selection);
             }
             Some(layout) => {
                 parts.icon_view.set_layout(layout);
                 parts.details.set_model(None);
-                parts.icon_view.set_model(Some(selection));
+                parts.icon_view.set_model(selection);
                 parts.icon_view.fit_lines();
             }
         }
         parts.views.set_visible_child_name(view.stack_name());
-        if previous != view && switching_the_listing {
-            self.focus_view();
-        }
     }
 
     /// The visible view's scroll adjustment: the compact list scrolls
@@ -543,7 +573,10 @@ impl FolderPane {
 
     /// The visible view's vertical scroll position.
     pub(super) fn scroll_position(&self) -> f64 {
-        self.visible_vadjustment().value()
+        self.imp()
+            .hidden_scroll
+            .get()
+            .unwrap_or_else(|| self.visible_vadjustment().value())
     }
 
     /// Scrolls the visible view to `position` once the view has measured
@@ -556,6 +589,10 @@ impl FolderPane {
     /// first relayout, if it comes within [`RELAYOUT_WINDOW`]. Later
     /// relayouts and the user's own scrolling are left alone.
     pub(super) fn restore_scroll_position(&self, position: f64) {
+        if !self.shows_rows() {
+            self.imp().hidden_scroll.set(Some(position));
+            return;
+        }
         self.parts().top_keeper.let_go();
         let adjustment = self.visible_vadjustment();
         adjustment.set_value(position);
@@ -684,7 +721,7 @@ impl FolderPane {
                     self.release_keyboard();
                 }
             }
-            _ if self.model().n_items() == 0 => self.focus_empty_list(),
+            _ if !self.shows_rows() || self.model().n_items() == 0 => self.focus_empty_list(),
             _ => {
                 self.view_widget().grab_focus();
                 self.keep_focus_off_headings();

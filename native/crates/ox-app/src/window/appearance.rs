@@ -37,7 +37,7 @@ impl BrowserWindow {
     /// Draws both folder panes' items at the skin's text size.
     fn show_text_size(&self) {
         let size = self.skin().drawn_text_size();
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.set_text_size(size);
         }
         // This PC's tiles are as large as the Tiles view's.

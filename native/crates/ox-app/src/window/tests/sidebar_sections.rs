@@ -9,20 +9,13 @@ use gtk::glib::translate::IntoGlib;
 use gtk::prelude::*;
 use gtk::{gdk, graphene};
 
-use super::sidebar::{row_named, section_chevron};
+use super::sidebar::{activate_named, row_named, section_chevron};
 use super::support::middle_click_at;
-use crate::test_support::harness::{descendants, wait_for_frames, wait_until, Fixture, TestWindow};
+use crate::test_support::harness::{wait_for_frames, wait_until, Fixture, TestWindow};
 
 /// The labels of the sidebar rows shown, hidden ones left out.
 fn shown_labels(test: &TestWindow) -> Vec<String> {
-    let sidebar = test.window.sidebar();
-    let labels = sidebar.labels();
-    descendants::<gtk::ListBoxRow>(sidebar.list())
-        .into_iter()
-        .zip(labels)
-        .filter(|(row, _)| row.is_visible())
-        .map(|(_, label)| label)
-        .collect()
+    test.window.sidebar().labels_shown()
 }
 
 /// Whether a row labelled `label` is shown.
@@ -119,7 +112,7 @@ fn left_and_right_on_a_section_head_collapse_and_expand_it() {
     assert!(press(&test, gdk::Key::Right), "Right expands it");
     assert!(!sidebar.section_is_collapsed("thisPc"));
     assert!(shows(&test, "Local Disk"));
-    let focused = || sidebar.list().focus_child().and_downcast::<gtk::ListBoxRow>();
+    let focused = || sidebar.list().focus_child();
     assert!(
         press(&test, gdk::Key::Right),
         "Right on the expanded head steps in"
@@ -153,20 +146,15 @@ fn left_and_right_on_a_section_head_collapse_and_expand_it() {
 #[gtk::test]
 fn a_collapsed_section_highlights_its_head_for_the_place_inside() {
     let test = TestWindow::open("file:///");
-    let local_disk = row_named(&test, "Local Disk");
-    assert!(local_disk.is_selected(), "the open drive is highlighted");
+    let sidebar = test.window.sidebar();
+    assert_eq!(sidebar.selected_label().as_deref(), Some("Local Disk"));
 
     section_chevron(&test, "This PC").emit_clicked();
-    wait_until("This PC to be highlighted", || {
-        row_named(&test, "This PC").is_selected()
-    });
-    assert!(!row_named(&test, "Local Disk").is_visible());
+    assert_eq!(sidebar.selected_label().as_deref(), Some("This PC"));
+    assert!(!shows(&test, "Local Disk"));
 
     section_chevron(&test, "This PC").emit_clicked();
-    wait_until("Local Disk to be highlighted again", || {
-        row_named(&test, "Local Disk").is_selected()
-    });
-    assert!(!row_named(&test, "This PC").is_selected());
+    assert_eq!(sidebar.selected_label().as_deref(), Some("Local Disk"));
 }
 
 /// A click on a chevron belongs to the chevron: the list's Ctrl+click and
@@ -207,7 +195,7 @@ fn quick_access_can_collapse_independently_of_this_pc() {
     assert!(shows(&test, "Local Disk"));
     assert!(test.window.sidebar().section_is_collapsed("quickAccess"));
 
-    row_named(&test, "Quick access").activate();
+    assert!(activate_named(&test, "Quick access"));
     assert!(shows(&test, "Example projects"));
     assert_eq!(test.window.current_uri().as_deref(), Some(fixture.uri().as_str()));
 }

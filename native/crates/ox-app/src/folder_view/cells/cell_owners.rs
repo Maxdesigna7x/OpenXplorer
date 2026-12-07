@@ -310,6 +310,28 @@ impl CellOwners {
         }
     }
 
+    /// Updates the icon size of every currently bound [`FileCell`] inside
+    /// `view` in place, avoiding a factory teardown/recreation on zoom steps.
+    pub(crate) fn resize_file_cells_in(&self, view: &impl IsA<gtk::Widget>, icon_size: i32) {
+        let view = view.as_ref();
+        let showing: Vec<(FileCell, FileItem)> = self
+            .owners
+            .borrow()
+            .iter()
+            .filter_map(CellOwner::bound_cell)
+            .filter(|(cell, _)| cell.is_ancestor(view))
+            .filter_map(|(cell, item)| cell.downcast::<FileCell>().ok().map(|cell| (cell, item)))
+            .collect();
+        let previews = self.previews();
+        for (cell, item) in showing {
+            cell.set_icon_size(icon_size);
+            cell.bind(&item);
+            let name = self.shown_name(&item);
+            cell.show_name(&name, &self.marked_words());
+            cell.look_up_picture(&item, previews);
+        }
+    }
+
     /// Dims the cells of the items at `uris` and no others: the items a cut
     /// put on the clipboard, until they are pasted or the clipboard changes
     /// (CLIP-002, CLIP-009).

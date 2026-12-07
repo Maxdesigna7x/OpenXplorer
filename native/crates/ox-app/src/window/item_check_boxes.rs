@@ -172,7 +172,7 @@ impl BrowserWindow {
         } else {
             self.remove_css_class("checks-on-ctrl");
         }
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.owners().set_item_checks_take_clicks(!waiting);
         }
     }
@@ -180,7 +180,7 @@ impl BrowserWindow {
     /// Gives every item of both panes a check box, and the Details header
     /// its select-all box, or none.
     pub(super) fn show_item_check_boxes(&self, shown: bool) {
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.owners().set_item_checks(shown);
             pane.details().show_select_all(shown);
         }

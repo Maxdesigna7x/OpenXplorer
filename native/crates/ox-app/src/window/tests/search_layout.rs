@@ -20,7 +20,7 @@ use crate::test_support::harness::{wait_until, Fixture, TestWindow, STANDARD_NAM
 /// The Search options menu, as Windows 11 lists it, without what the app
 /// cannot do (System files, Zipped (compressed) folders) and Change indexed
 /// locations, which is Windows' own.
-const SEARCH_OPTIONS: [&str; 8] = [
+const SEARCH_OPTIONS: [&str; 10] = [
     "All subfolders",
     "Current folder",
     "-",
@@ -29,6 +29,8 @@ const SEARCH_OPTIONS: [&str; 8] = [
     "Size",
     "-",
     "File contents",
+    "Include omitted files",
+    "Search settings…",
 ];
 
 /// Turns Settings > Search > "Show the search filter bar" on or off.

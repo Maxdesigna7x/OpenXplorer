@@ -11,6 +11,7 @@ mod accessibility;
 mod address_bar;
 mod address_input;
 mod archives;
+mod benchmarks;
 mod captures;
 mod choose_details;
 mod chrome;

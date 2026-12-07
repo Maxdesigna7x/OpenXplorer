@@ -59,6 +59,7 @@ pub mod session;
 pub mod settings;
 pub mod sizes;
 pub mod transfer;
+pub mod tree_cache;
 pub mod update;
 pub mod versions;
 

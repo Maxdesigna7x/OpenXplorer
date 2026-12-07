@@ -104,7 +104,7 @@ fn hidden_navigation_arrows_show_with_focus_in_the_pane() {
     assert!(!list_arrows.is_empty(), "the file list draws folder arrows");
     assert!(list_arrows.iter().all(draws), "and keeps them");
 
-    let row = test.window.sidebar().list().row_at_index(0).expect("a first row");
+    let row = test.window.sidebar().row_widget_at(0).expect("a first row");
     row.grab_focus();
     wait_until("focus in the pane to show its arrows", || {
         navigation_arrows(&test).iter().all(draws)

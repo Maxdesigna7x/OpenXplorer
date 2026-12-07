@@ -444,8 +444,8 @@ fn the_sidebar_recycle_bin_shows_it_is_full_and_empties_from_anywhere() {
     let sidebar = test.window.sidebar();
     let bin_tooltip = || {
         let index = sidebar.labels().iter().position(|label| label == "Recycle Bin");
-        let index = i32::try_from(index.expect("the sidebar shows the Recycle Bin")).unwrap_or(0);
-        let row = sidebar.list().row_at_index(index).expect("its row");
+        let index = index.expect("the sidebar shows the Recycle Bin");
+        let row = sidebar.row_widget_at(index).expect("its row");
         row.tooltip_text().map(String::from).unwrap_or_default()
     };
     assert!(sidebar.labels().contains(&"Recent files".to_owned()));
@@ -457,6 +457,10 @@ fn the_sidebar_recycle_bin_shows_it_is_full_and_empties_from_anywhere() {
     wait_for_frames(&test.window, 3);
     let menu = sidebar.right_click_row("Recycle Bin");
     let labels = menu.row_labels();
+    assert!(
+        labels.iter().any(|label| label == "Empty Recycle Bin"),
+        "{labels:?}"
+    );
     let empty = menu.row("Empty Recycle Bin");
     menu.popdown();
     assert_eq!(labels[..3], ["Open", "Open in new tab", "Open in new window"]);

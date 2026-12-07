@@ -15,7 +15,7 @@ use super::entries::{RowLevel, Section, SidebarEntry};
 /// How long a drag must stay over a collapsed section's head before it
 /// expands (DND-027).
 const DRAG_EXPAND_DELAY: std::time::Duration = std::time::Duration::from_millis(750);
-use super::{row, Sidebar};
+use super::Sidebar;
 
 impl Sidebar {
     /// Whether `section` is collapsed.
@@ -49,26 +49,7 @@ impl Sidebar {
                 sections.push(section);
             }
         }
-        {
-            let entries = self.imp().entries.borrow();
-            let in_section = entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.section == section);
-            for (index, entry) in in_section {
-                let Some(row) = i32::try_from(index)
-                    .ok()
-                    .and_then(|index| self.list().row_at_index(index))
-                else {
-                    continue;
-                };
-                match entry.level {
-                    RowLevel::Place => {}
-                    RowLevel::Group => row::show_expanded(&row, section, !collapsed),
-                    RowLevel::Child | RowLevel::Descendant(_) => row.set_visible(!collapsed),
-                }
-            }
-        }
+        self.sync_visible_store();
         self.highlight_location();
         if section == Section::ThisPc && !collapsed {
             self.start_branch_probe();
@@ -112,9 +93,7 @@ impl Sidebar {
 
     /// The collapsed section whose head row is at `y` of the list.
     fn collapsed_head_at(&self, y: f64) -> Option<Section> {
-        #[expect(clippy::cast_possible_truncation, reason = "pointer positions are small")]
-        let row = self.list().row_at_y(y as i32)?;
-        let index = usize::try_from(row.index()).ok()?;
+        let index = self.entry_index_at_y(y)?;
         let entries = self.imp().entries.borrow();
         let entry = entries.get(index)?;
         (entry.level == RowLevel::Group && self.is_collapsed(entry.section)).then_some(entry.section)
@@ -127,14 +106,8 @@ impl Sidebar {
         let entries = self.imp().entries.borrow();
         entries
             .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                i32::try_from(*index)
-                    .ok()
-                    .and_then(|index| self.list().row_at_index(index))
-                    .is_some_and(|row| row.is_visible())
-            })
-            .map(|(_, entry)| entry.label.clone())
+            .filter(|entry| self.is_entry_visible(entry))
+            .map(|entry| entry.label.clone())
             .collect()
     }
 
@@ -143,7 +116,7 @@ impl Sidebar {
     /// the folder tree; the chevron itself takes no focus. As in Windows
     /// 11's tree, Right on an expanded head moves to its first row, and
     /// Left on a row inside This PC or Network moves to the head.
-    pub(super) fn collapse_sections_with_arrow_keys(&self, list: &gtk::ListBox) {
+    pub(super) fn collapse_sections_with_arrow_keys(&self, list: &gtk::ListView) {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         keys.connect_key_pressed(glib::clone!(
@@ -207,13 +180,15 @@ impl Sidebar {
         // The arrow keys move the highlight without opening the place, so
         // highlight the location's row again first.
         self.highlight_location();
-        let head = self.list().selected_row().and_then(|row| self.head_section(&row));
+        let head = self
+            .selected_entry_index()
+            .and_then(|index| self.head_section(index));
         if let Some(section) = head.filter(|section| self.is_collapsed(*section)) {
             self.collapse_section(section, false);
         }
         self.follow_selected_drive();
-        match self.list().selected_row() {
-            Some(row) => row.grab_focus(),
+        match self.selected_entry_index() {
+            Some(index) => self.focus_entry(index),
             None => false,
         }
     }
@@ -221,14 +196,17 @@ impl Sidebar {
     /// Expands, or collapses, the section whose head row has keyboard
     /// focus; false when another row has it or the section already is.
     fn expand_focused_section(&self, expand: bool) -> bool {
-        let focused = self.list().focus_child().and_downcast::<gtk::ListBoxRow>();
-        let Some(section) = focused.and_then(|row| self.head_section(&row)) else {
+        let Some(index) = self.focused_entry_index() else {
+            return false;
+        };
+        let Some(section) = self.head_section(index) else {
             return false;
         };
         if self.is_collapsed(section) != expand {
             return false;
         }
         self.collapse_section(section, !expand);
+        let _ = self.focus_entry(index);
         true
     }
 
@@ -237,10 +215,7 @@ impl Sidebar {
     /// row, else (Left) from a row inside a section to its head; false
     /// where there is nowhere to go.
     fn step_through_tree(&self, into: bool) -> bool {
-        let Some(focused) = self.list().focus_child().and_downcast::<gtk::ListBoxRow>() else {
-            return false;
-        };
-        let Ok(index) = usize::try_from(focused.index()) else {
+        let Some(index) = self.focused_entry_index() else {
             return false;
         };
         let target = {
@@ -262,15 +237,11 @@ impl Sidebar {
                 None
             }
         };
-        let row = target
-            .and_then(|target| i32::try_from(target).ok())
-            .and_then(|target| self.list().row_at_index(target));
-        row.is_some_and(|row| row.grab_focus())
+        target.is_some_and(|target| self.focus_entry(target))
     }
 
-    /// The section `row` is the head of, `None` for any other row.
-    fn head_section(&self, row: &gtk::ListBoxRow) -> Option<Section> {
-        let index = usize::try_from(row.index()).ok()?;
+    /// The section the entry at `index` is the head of, `None` for any other row.
+    fn head_section(&self, index: usize) -> Option<Section> {
         let entries = self.imp().entries.borrow();
         let entry = entries.get(index)?;
         (entry.level == RowLevel::Group).then_some(entry.section)

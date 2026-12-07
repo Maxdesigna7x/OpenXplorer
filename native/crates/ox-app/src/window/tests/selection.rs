@@ -305,12 +305,7 @@ fn ctrl_a_and_escape_work_outside_the_view_but_not_in_text_fields() {
     test.window.search_box().focus();
     press_shortcut_where_focused(&test, gdk::Key::a, control);
     assert!(selected(&test).is_empty(), "the search box keeps its Ctrl+A");
-    let place = test
-        .window
-        .sidebar()
-        .list()
-        .row_at_index(0)
-        .expect("a sidebar place");
+    let place = test.window.sidebar().row_widget_at(0).expect("a sidebar place");
     assert!(place.grab_focus(), "a sidebar place takes focus");
     press_key(&test, gdk::Key::a, control);
     assert_eq!(selected(&test), [0, 1, 2, 3], "Ctrl+A from the sidebar");

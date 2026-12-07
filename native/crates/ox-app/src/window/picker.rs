@@ -6354,10 +6354,8 @@ mod tests {
             let row = labels
                 .iter()
                 .position(|label| label == "Downloads")
-                .and_then(|index| i32::try_from(index).ok())
-                .and_then(|index| window.sidebar().list().row_at_index(index))
                 .expect("Downloads in the navigation pane");
-            assert!(row.activate());
+            assert!(window.sidebar().activate_row_at(row));
             test.wait_for_listing("Downloads from the navigation pane");
             assert_eq!(
                 grouping(),

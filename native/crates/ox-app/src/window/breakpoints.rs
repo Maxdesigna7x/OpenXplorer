@@ -212,7 +212,7 @@ impl BrowserWindow {
         } else {
             DetailsColumns::All
         };
-        for pane in self.folder_panes() {
+        for pane in self.all_folder_panes() {
             pane.details().show_columns(details_columns);
         }
         self.settings_page().fit_to_width(band.settings_page_width());
@@ -249,7 +249,11 @@ impl BrowserWindow {
         if !shown && on_details {
             self.folder_pane().focus_view();
         }
+        let was_visible = self.details_pane().is_visible();
         self.details_pane().set_visible(shown);
+        if shown && !was_visible {
+            self.update_details_pane();
+        }
     }
 
     /// Opens the pane at the right as `mode` says, closing the other kind,
@@ -263,9 +267,11 @@ impl BrowserWindow {
             };
             self.set_action_state(other, &false.to_variant());
             self.details_pane().set_mode(mode);
-            self.update_details_pane();
         }
         self.fit_details_pane();
+        if shown {
+            self.update_details_pane();
+        }
     }
 }
 

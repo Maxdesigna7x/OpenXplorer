@@ -77,8 +77,17 @@ impl BrowserWindow {
             let facets = window.imp().search.borrow().facets();
             window.change_search_options(search_in, facets);
         });
+        let omitted = toggle_action(WindowAction::SearchOmitted, false, |window, include| {
+            window.imp().search.borrow_mut().set_include_omitted(include);
+            window.run_search();
+        });
+        let settings = plain_action(WindowAction::SearchSettings, |window| {
+            window.open_settings(Some(crate::settings_page::SettingsView::Category(
+                crate::settings_page::Category::Search,
+            )));
+        });
         let close = plain_action(WindowAction::CloseSearch, |window| window.search_box().clear());
-        self.add_action_entries([depth, date, kind, size, contents, close]);
+        self.add_action_entries([depth, date, kind, size, contents, omitted, settings, close]);
     }
 
     /// Whether a search shows the search filter bar, as Settings > Search
@@ -186,6 +195,8 @@ impl BrowserWindow {
         self.set_action_state(WindowAction::SearchSize, &size.to_variant());
         let contents = search_in == SearchIn::NamesAndContents;
         self.set_action_state(WindowAction::SearchContents, &contents.to_variant());
+        let omitted = self.imp().search.borrow().includes_omitted();
+        self.set_action_state(WindowAction::SearchOmitted, &omitted.to_variant());
         let words = if windows_layout { words } else { Vec::new() };
         for pane in self.folder_panes() {
             let marks = if self.is_active_pane(pane) {

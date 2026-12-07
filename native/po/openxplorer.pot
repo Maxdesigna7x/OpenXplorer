@@ -365,7 +365,7 @@ msgstr ""
 msgid "Extract all…"
 msgstr ""
 
-#: crates/ox-app/src/archive_view/browser.rs crates/ox-app/src/window/command_bar/menus.rs crates/ox-app/src/window/conflict_window.rs crates/ox-core/src/search/facets.rs crates/ox-core/src/search/fsearch.rs
+#: crates/ox-app/src/archive_view/browser.rs crates/ox-app/src/window/command_bar/menus.rs crates/ox-app/src/window/conflict_window.rs crates/ox-core/src/search/facets.rs
 msgid "Folder"
 msgstr ""
 
@@ -2724,7 +2724,7 @@ msgid "No items found in this folder or its subfolders."
 msgstr ""
 
 #: crates/ox-app/src/search/report.rs
-msgid "No matches on the indexed local disks. Check which disks are indexed in Search settings."
+msgid "No matches on the available local disks."
 msgstr ""
 
 #: crates/ox-app/src/search/report.rs
@@ -2765,7 +2765,7 @@ msgid "Current folder only"
 msgstr ""
 
 #: crates/ox-app/src/search/source.rs
-msgid "Indexed local disks"
+msgid "Local disks"
 msgstr ""
 
 #: crates/ox-app/src/search/source.rs
@@ -4086,7 +4086,7 @@ msgstr ""
 msgid "Indexed before"
 msgstr ""
 
-#: crates/ox-app/src/settings_page/indexed_folders/candidates.rs
+#: crates/ox-app/src/settings_page/indexed_folders/candidates.rs crates/ox-app/src/settings_page/indexed_folders/root_row.rs
 msgid "Local disk"
 msgstr ""
 
@@ -4406,6 +4406,102 @@ msgid "{count} matching setting"
 msgid_plural "{count} matching settings"
 msgstr[0] ""
 msgstr[1] ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Add mounted local disks to the native index in the background. Manage existing disks in Indexed folders."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Apply index rules"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Enter absolute folder paths separated by semicolons."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Enter absolute paths separated by semicolons. The index skips these folders and their contents."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Enter absolute paths separated by semicolons. The minimum applies only inside these folders."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Enter absolute paths separated by semicolons. These folders keep files even when another rule would omit them."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Files below this size are omitted only in the folders selected above. Zero keeps every size."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Folders exempt from these rules"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Folders with a minimum file size"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Index new local disks automatically"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Index rules"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Indexing rules"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Minimum file size in bytes"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Omitted filename patterns"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Omitted folders"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Save the rules and refresh the native index in the background. Use Include omitted files from Search options for a one-time search."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "Separate names or patterns with commas. For example, *.tmp, *.part, *.pyc."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "apply search rules rebuild reset filters"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "exclude ignore index file extension pattern glob"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "exclude skip index paths folder directory cache"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "index allow include exception exclude"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "index exclude tiny bytes minimum size threshold"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "index exclude tiny small files threshold folder"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/search_rules.rs
+msgid "local drives volumes automatic search discovery"
+msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs crates/ox-app/src/window/crumb_menus.rs crates/ox-app/src/window/folder_options.rs crates/ox-app/src/window/home_page.rs crates/ox-app/src/window/sidebar/entries.rs crates/ox-core/src/location/virtual_place.rs
 msgid "Home"
@@ -5102,6 +5198,10 @@ msgid "Hidden items"
 msgstr ""
 
 #: crates/ox-app/src/window/command_bar/menus.rs
+msgid "Include omitted files"
+msgstr ""
+
+#: crates/ox-app/src/window/command_bar/menus.rs
 msgid "Invert selection"
 msgstr ""
 
@@ -5151,6 +5251,10 @@ msgstr ""
 
 #: crates/ox-app/src/window/command_bar/menus.rs
 msgid "Rich Text Document"
+msgstr ""
+
+#: crates/ox-app/src/window/command_bar/menus.rs
+msgid "Search settings…"
 msgstr ""
 
 #: crates/ox-app/src/window/command_bar/menus.rs
@@ -6434,7 +6538,7 @@ msgstr ""
 
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-app/src/window/folder_search.rs
-msgid "Indexed local disks · Page {page}"
+msgid "Local disks · Page {page}"
 msgstr ""
 
 #: crates/ox-app/src/window/folder_size_scan.rs
@@ -10404,6 +10508,10 @@ msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "Search results no longer refresh every few seconds while folders are being indexed, so a result you select stays selected. A search of a folder nobody indexed no longer starts over, and a cached search updates in place instead of showing Searching again."
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "Search uses a built-in disk index with configurable rules. Folder loading, tab switching and the navigation pane are more responsive."
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml

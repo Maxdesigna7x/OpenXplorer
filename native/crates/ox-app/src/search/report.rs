@@ -112,9 +112,9 @@ impl SearchReport {
             SearchSource::CurrentFolderOnly => ox_core::i18n::gettext_static(
                 "Only this folder is being filtered. Enable its search cache to include subfolders.",
             ),
-            SearchSource::LocalDisks => ox_core::i18n::gettext_static(
-                "No matches on the indexed local disks. Check which disks are indexed in Search settings.",
-            ),
+            SearchSource::LocalDisks => {
+                ox_core::i18n::gettext_static("No matches on the available local disks.")
+            }
             SearchSource::Cache | SearchSource::CurrentFolderAndCachedSubfolders => {
                 ox_core::i18n::gettext_static(
                     "No cached matches. Refresh the cache if this folder changed, or try another search.",

@@ -262,13 +262,7 @@ impl BrowserWindow {
                 let strip = self.tab_strip();
                 strip.focus_front_tab() || strip.child_focus(gtk::DirectionType::TabForward)
             }
-            Region::Sidebar => {
-                let list = self.sidebar().list();
-                match list.selected_row() {
-                    Some(row) => row.grab_focus(),
-                    None => list.child_focus(gtk::DirectionType::TabForward),
-                }
-            }
+            Region::Sidebar => self.sidebar().focus_selected_or_first(),
             _ => self
                 .region_widget(region)
                 .child_focus(gtk::DirectionType::TabForward),

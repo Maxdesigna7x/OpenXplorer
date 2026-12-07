@@ -194,7 +194,10 @@ impl BrowserWindow {
             return;
         };
         self.imp().menu_heading.replace(None);
-        let mut menu = self.menu_for_selection(style);
+        let folder_uri = self.current_uri().unwrap_or_default();
+        let is_recycle_bin = ox_core::location::same_location(&folder_uri, ox_core::location::TRASH_URI);
+        let is_zip = ox_core::location::is_archive_location(&folder_uri);
+        let mut menu = self.menu_for_selection(style, is_recycle_bin, is_zip);
         if let Some(heading) = heading {
             let mut entries = self.heading_menu_for(heading);
             entries.append(&mut menu.entries);
@@ -203,8 +206,7 @@ impl BrowserWindow {
         let mut extras = Vec::new();
         // Service actions run programs on files: the Recycle Bin's items
         // and those inside a ZIP (ARC-026) are not files they can open.
-        let folder = self.command_facts().folder;
-        if !folder.is_recycle_bin && !folder.is_zip {
+        if !is_recycle_bin && !is_zip {
             self.append_service_actions(&mut extras, style == MenuStyle::Classic);
         }
         if self.administrator_target().is_some() {
@@ -228,11 +230,11 @@ impl BrowserWindow {
     }
 
     /// What the menu lists for the selection now.
-    fn menu_for_selection(&self, style: MenuStyle) -> ContextMenu {
-        let items = self.folder_pane().model().selected_items();
-        let facts = self.command_facts();
-        if facts.folder.is_zip {
-            let entries = if items.is_empty() {
+    fn menu_for_selection(&self, style: MenuStyle, in_recycle_bin: bool, is_zip: bool) -> ContextMenu {
+        let model = self.folder_pane().model();
+        let selected_count = model.selected_count();
+        if is_zip {
+            let entries = if selected_count == 0 {
                 zip_background_menu()
             } else {
                 zip_item_menu()
@@ -242,8 +244,8 @@ impl BrowserWindow {
                 strip: Vec::new(),
             };
         }
-        let in_recycle_bin = facts.folder.is_recycle_bin;
-        let entries = match (items.first(), in_recycle_bin) {
+        let first = model.first_selected().and_then(|pos| model.item(pos));
+        let entries = match (first.as_ref(), in_recycle_bin) {
             (None, true) => recycle_bin_background_menu(),
             (None, false) if style == MenuStyle::Compact => {
                 self.refresh_template_menu();
@@ -271,10 +273,12 @@ impl BrowserWindow {
                     },
                 )
             }
-            (Some(_), true) => recycle_bin_item_menu(items.len() == 1),
+            (Some(_), true) => recycle_bin_item_menu(selected_count == 1),
             (Some(first), false) => {
-                let mut facts = self.item_facts(first.entry(), items.len() == 1);
-                let two_files = items.len() == 2 && items.iter().all(|item| !item.entry().is_dir);
+                let mut facts = self.item_facts(first.entry(), selected_count == 1);
+                let two_files = selected_count == 2
+                    && !first.entry().is_dir
+                    && model.selected_items().iter().all(|item| !item.entry().is_dir);
                 if two_files && Tool::Diff.installed().is_some() {
                     facts.comparison = Comparison::TwoFiles;
                 }
@@ -291,7 +295,7 @@ impl BrowserWindow {
     fn folder_applications(&self) -> Vec<ApplicationChoice> {
         match self.current_uri() {
             Some(uri) if Page::from_uri(&uri).is_none() => {
-                integration::menu_applications(&uri, None, true, MENU_APPLICATIONS)
+                cached_menu_applications(&uri, None, true, MENU_APPLICATIONS)
             }
             _ => Vec::new(),
         }
@@ -322,12 +326,7 @@ impl BrowserWindow {
             editors: self.context().desktop_integration().known_editor_shortcuts(),
             applications: if is_single {
                 let content_type = entry.content_type.as_deref();
-                integration::menu_applications(
-                    entry.item_uri(),
-                    content_type,
-                    entry.is_dir,
-                    MENU_APPLICATIONS,
-                )
+                cached_menu_applications(entry.item_uri(), content_type, entry.is_dir, MENU_APPLICATIONS)
             } else {
                 Vec::new()
             },
@@ -716,6 +715,53 @@ fn add_extras(entries: &mut Vec<MenuEntry>, extras: Vec<MenuEntry>) {
         }
         None => entries.extend(extras),
     }
+}
+
+/// Caches `integration::menu_applications` results for 30 seconds keyed by
+/// `(content_type, is_dir, limit)` so repeated context menu opens do not
+/// re-scan desktop `.desktop` files synchronously on the GTK main thread.
+fn cached_menu_applications(
+    uri: &str,
+    content_type: Option<&str>,
+    is_dir: bool,
+    limit: usize,
+) -> Vec<ApplicationChoice> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_secs(30);
+    type Key = (String, bool, usize);
+
+    thread_local! {
+        static CACHE: RefCell<HashMap<Key, (Instant, Vec<ApplicationChoice>)>> =
+            RefCell::new(HashMap::new());
+    }
+
+    let Some(mime) = content_type
+        .filter(|m| !m.is_empty())
+        .or(is_dir.then_some("inode/directory"))
+    else {
+        return integration::menu_applications(uri, content_type, is_dir, limit);
+    };
+    let key = (mime.to_owned(), is_dir, limit);
+    let now = Instant::now();
+    if let Some(cached) = CACHE.with_borrow(|cache| {
+        cache
+            .get(&key)
+            .filter(|(at, _)| now.duration_since(*at) < TTL)
+            .map(|(_, apps)| apps.clone())
+    }) {
+        return cached;
+    }
+    let apps = integration::menu_applications(uri, content_type, is_dir, limit);
+    CACHE.with_borrow_mut(|cache| {
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(key, (now, apps.clone()));
+    });
+    apps
 }
 
 #[cfg(test)]

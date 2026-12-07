@@ -28,11 +28,12 @@ use super::ownership::Ownership;
 use super::reader::FolderReader;
 use super::requests::IndexRequest;
 use super::root::IndexRoot;
+use super::rules::IndexRules;
 use super::state::{ChangeListener, FolderKey, Shared};
 use super::text::is_at_or_below;
 use super::update::{run_update, UpdateJob};
 use super::watch::LocalWatch;
-use crate::settings::Preferences;
+use crate::settings::{Preferences, SearchOptions};
 
 /// Whether automatic index updates run (the Auto-index setting, SRCH-026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,12 +45,16 @@ pub enum AutoIndex {
 }
 
 /// The settings each [`IndexService::tick`] applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexSettings {
     /// Whether automatic updates run.
     pub auto_index: AutoIndex,
     /// How often network roots are checked (SRCH-030).
     pub network_interval: Duration,
+    /// Compiled local index rules.
+    pub rules: Arc<IndexRules>,
+    /// Whether the indexer registers mounted disks automatically.
+    pub discover_disks: bool,
 }
 
 impl Default for IndexSettings {
@@ -59,6 +64,8 @@ impl Default for IndexSettings {
         Self {
             auto_index: AutoIndex::On,
             network_interval: Duration::from_secs(60),
+            rules: Arc::new(IndexRules::new(&SearchOptions::default())),
+            discover_disks: true,
         }
     }
 }
@@ -74,6 +81,8 @@ impl IndexSettings {
         Self {
             auto_index,
             network_interval: Duration::from_secs(preferences.network_interval.into()),
+            rules: Arc::new(IndexRules::new(&preferences.search_options)),
+            discover_disks: preferences.search_options.discover_disks,
         }
     }
 }
@@ -258,7 +267,14 @@ impl IndexService {
         let cancellable = gio::Cancellable::new();
         {
             let mut state = self.shared.state();
-            if state.closed || state.scans.contains_key(&root.uri) {
+            if state.closed
+                || state.scans.contains_key(&root.uri)
+                || (root.origin == super::root::RootOrigin::Disk
+                    && state
+                        .mounted_disks
+                        .as_ref()
+                        .is_none_or(|mounts| !mounts.contains(&root.uri)))
+            {
                 return Ok(false);
             }
             if state.is_paused(&root.uri) {
@@ -287,7 +303,14 @@ impl IndexService {
         {
             let mut state = self.shared.state();
             let is_busy = state.updates.contains_key(&key) || state.scans.contains_key(&root.uri);
-            if state.closed || is_busy {
+            if state.closed
+                || is_busy
+                || (root.origin == super::root::RootOrigin::Disk
+                    && state
+                        .mounted_disks
+                        .as_ref()
+                        .is_none_or(|mounts| !mounts.contains(&root.uri)))
+            {
                 return false;
             }
             state.updates.insert(key, cancellable.clone());

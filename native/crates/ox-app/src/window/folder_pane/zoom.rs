@@ -344,7 +344,7 @@ impl Zoom {
             backdrop.append_node(gsk::ColorNode::new(&background, &viewport));
         }
         backdrop.append_node(masked);
-        let backdrop = cache_backdrop(pane, backdrop.to_node()?, &bounds);
+        let backdrop = backdrop.to_node()?;
         let old_first = self
             .before
             .iter()
@@ -399,33 +399,6 @@ impl Zoom {
             tiles,
         })
     }
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "display scale factors are small integers"
-)]
-fn cache_backdrop(pane: &FolderPane, backdrop: gsk::RenderNode, bounds: &graphene::Rect) -> gsk::RenderNode {
-    let Some(renderer) = pane.native().and_then(|native| native.renderer()) else {
-        return backdrop;
-    };
-    let scale = pane.scale_factor().max(1) as f32;
-    let (node, render_bounds) = if scale > 1.0 {
-        let transform = gsk::Transform::new().scale(scale, scale);
-        (
-            gsk::TransformNode::new(&backdrop, Some(&transform)).upcast(),
-            graphene::Rect::new(
-                bounds.x() * scale,
-                bounds.y() * scale,
-                bounds.width() * scale,
-                bounds.height() * scale,
-            ),
-        )
-    } else {
-        (backdrop.clone(), *bounds)
-    };
-    let texture = renderer.render_texture(&node, Some(&render_bounds));
-    gsk::TextureNode::new(&texture, bounds).upcast()
 }
 
 fn snapshot_cell(cell: &gtk::Widget, rect: &graphene::Rect) -> Option<gsk::RenderNode> {
@@ -642,8 +615,8 @@ mod tests {
         test.window.show_view(FolderView::from_key("small").unwrap());
         wait_for_frames(pane, 3);
 
-        let sidebar_list = test.window.sidebar().list();
-        let first_row_before = sidebar_list.row_at_index(0).expect("sidebar has rows");
+        let sidebar = test.window.sidebar();
+        let first_row_before = sidebar.row_widget_at(0).expect("sidebar has rows");
         let places_changed = Rc::new(Cell::new(0u32));
         let count = Rc::clone(&places_changed);
         let handler = test.context.connect_places_changed(move || {
@@ -665,7 +638,7 @@ mod tests {
             0,
             "zooming should not emit places-changed and redraw the sidebar"
         );
-        let first_row_after = sidebar_list.row_at_index(0).expect("sidebar still has rows");
+        let first_row_after = sidebar.row_widget_at(0).expect("sidebar still has rows");
         assert_eq!(
             first_row_before, first_row_after,
             "sidebar row widgets must stay intact during zoom"

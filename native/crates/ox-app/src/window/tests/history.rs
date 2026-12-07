@@ -363,14 +363,7 @@ fn navigating_ends_the_search_prefix_and_address_editing_and_updates_the_frame()
 fn home_new_tabs_and_ctrl_t_open_the_real_home_folder_titled_home() {
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri());
-    let home_row = test
-        .window
-        .sidebar()
-        .list()
-        .row_at_index(0)
-        .expect("Home comes first");
-
-    home_row.activate();
+    assert!(test.window.sidebar().activate_row_at(0));
     test.wait_for_listing("the home folder");
 
     assert_eq!(test.window.current_uri(), Some(home_uri()));

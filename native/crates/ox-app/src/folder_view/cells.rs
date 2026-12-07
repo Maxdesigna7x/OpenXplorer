@@ -214,13 +214,23 @@ impl ItemLines {
 }
 
 mod imp {
-    use std::cell::{Cell, RefCell};
+    use std::cell::{Cell, OnceCell, RefCell};
 
     use gtk::glib;
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
 
     use crate::icons::ArtImage;
+
+    /// Widgets used only by Tiles and Content rows to show type, size and date
+    /// beside the name; never allocated for Details, IconTile or Compact cells.
+    #[derive(Debug)]
+    pub(super) struct ItemLinesWidgets {
+        pub(super) lines: gtk::Box,
+        pub(super) kind: gtk::Label,
+        pub(super) size: gtk::Label,
+        pub(super) modified: gtk::Label,
+    }
 
     /// Private state of [`super::FileCell`].
     #[derive(Debug, Default)]
@@ -237,8 +247,8 @@ mod imp {
         /// in place of the art.
         pub(super) custom_icon: gtk::Picture,
         /// The folder's picture on its icon (PROP-037), on a tile of
-        /// Medium icons or larger.
-        pub(super) folder_picture: super::FolderPicture,
+        /// Medium icons or larger; built lazily on first folder picture.
+        pub(super) folder_picture: OnceCell<super::FolderPicture>,
         /// Whether the cell is an icon-view tile.
         pub(super) is_tile: Cell<bool>,
         /// Whether the cell is a Details row's Name cell, whose group
@@ -248,6 +258,8 @@ mod imp {
         pub(super) picture_lookup: RefCell<Option<glib::JoinHandle<()>>>,
         /// Local video path eligible for inline hover playback.
         pub(super) hover_video: RefCell<Option<std::path::PathBuf>>,
+        /// Whether the motion controller for inline video hover is installed.
+        pub(super) video_hover_installed: Cell<bool>,
         /// Pending hover delay before starting inline video playback.
         pub(super) hover_delay: RefCell<Option<glib::SourceId>>,
         /// Holds the icon, and on a tile spans it, with the check box in
@@ -259,19 +271,13 @@ mod imp {
         /// Whether the check box takes clicks though unchecked; else only a
         /// checked one does, while the boxes wait for Ctrl (SEL-014).
         pub(super) check_takes_clicks: Cell<bool>,
-        /// Expands a folder of a details row in place (VIEW-035).
-        pub(super) expander: gtk::Button,
+        /// Expands a folder of a details row in place (VIEW-035); built only
+        /// for Details rows.
+        pub(super) expander: OnceCell<gtk::Button>,
         /// The tree row the cell follows, and its handler.
         pub(super) tree_row: RefCell<Option<(gtk::TreeListRow, glib::SignalHandlerId)>>,
-        /// The lines beside the icon of Tiles and Content: the name, and
-        /// under it the type (and on a tile the size). Unused elsewhere.
-        pub(super) lines: gtk::Box,
-        /// The type, under the name.
-        pub(super) kind: gtk::Label,
-        /// A tile's size, under the type; Content's at its right.
-        pub(super) size: gtk::Label,
-        /// Content's date modified, at its right.
-        pub(super) modified: gtk::Label,
+        /// The lines beside the icon of Tiles and Content; unused elsewhere.
+        pub(super) item_lines: OnceCell<ItemLinesWidgets>,
         /// Content's "Date modified:" and "Size:" lines, each hidden while
         /// it has nothing to say.
         pub(super) properties: RefCell<Vec<gtk::Box>>,
@@ -312,11 +318,8 @@ mod imp {
             self.custom_icon.set_content_fit(gtk::ContentFit::Contain);
             self.custom_icon.set_visible(false);
             self.icon_frame.add_overlay(&self.custom_icon);
-            self.folder_picture.set_visible(false);
-            self.icon_frame.add_overlay(&self.folder_picture);
             cell.append(&self.icon_frame);
             cell.append(&self.label);
-            cell.install_video_hover();
         }
     }
 
@@ -340,7 +343,6 @@ impl FileCell {
         let imp = cell.imp();
         imp.icon_size.set(icon_size);
         imp.custom_icon.set_size_request(icon_size, icon_size);
-        imp.folder_picture.place_on_icon(icon_size);
         // A folder until bound, so the cell has its full size from the start.
         imp.image.set_art(Art::Folder, icon_size);
         match layout {
@@ -351,6 +353,32 @@ impl FileCell {
             CellLayout::ContentRow => cell.lay_out_with_lines(true),
         }
         cell
+    }
+
+    /// Updates the cell's icon edge in place, allowing icon-view zoom steps
+    /// to reuse existing tile widgets without replacing the list factory.
+    pub(crate) fn set_icon_size(&self, icon_size: i32) {
+        let imp = self.imp();
+        if imp.icon_size.replace(icon_size) == icon_size {
+            return;
+        }
+        imp.custom_icon.set_size_request(icon_size, icon_size);
+        if let Some(folder_picture) = imp.folder_picture.get() {
+            folder_picture.place_on_icon(icon_size);
+        }
+    }
+
+    /// The folder-picture overlay, created lazily the first time a folder
+    /// displays a picture on its icon.
+    pub(super) fn folder_picture_overlay(&self) -> &FolderPicture {
+        let imp = self.imp();
+        imp.folder_picture.get_or_init(|| {
+            let picture = FolderPicture::default();
+            picture.set_visible(false);
+            picture.place_on_icon(imp.icon_size.get());
+            imp.icon_frame.add_overlay(&picture);
+            picture
+        })
     }
 
     /// Shows `slot` of a grouped grid in place of an item: a group's
@@ -641,8 +669,13 @@ impl FileCell {
         imp.icon_frame.set_valign(gtk::Align::Center);
         // The name moves into the lines beside the icon.
         self.remove(&imp.label);
-        let lines = &imp.lines;
-        lines.set_orientation(gtk::Orientation::Vertical);
+        let widgets = imp.item_lines.get_or_init(|| imp::ItemLinesWidgets {
+            lines: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            kind: gtk::Label::new(None),
+            size: gtk::Label::new(None),
+            modified: gtk::Label::new(None),
+        });
+        let lines = &widgets.lines;
         lines.set_valign(gtk::Align::Center);
         lines.set_hexpand(true);
         lines.add_css_class("item-lines");
@@ -651,16 +684,16 @@ impl FileCell {
         label.set_ellipsize(pango::EllipsizeMode::End);
         label.set_single_line_mode(true);
         lines.append(label);
-        for line in [&imp.kind, &imp.size, &imp.modified] {
+        for line in [&widgets.kind, &widgets.size, &widgets.modified] {
             line.set_xalign(0.0);
             line.set_ellipsize(pango::EllipsizeMode::End);
             line.set_single_line_mode(true);
             line.add_css_class("cell-dim");
         }
-        lines.append(&imp.kind);
+        lines.append(&widgets.kind);
         self.append(lines);
         if !content {
-            lines.append(&imp.size);
+            lines.append(&widgets.size);
             return;
         }
         let properties = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -671,8 +704,8 @@ impl FileCell {
         properties.add_css_class("item-properties");
         let mut captioned = Vec::new();
         for (caption, value) in [
-            (ox_core::i18n::gettext("Date modified:"), &imp.modified),
-            (ox_core::i18n::gettext("Size:"), &imp.size),
+            (ox_core::i18n::gettext("Date modified:"), &widgets.modified),
+            (ox_core::i18n::gettext("Size:"), &widgets.size),
         ] {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             let caption = dim_cell_label_with(&caption);
@@ -684,8 +717,8 @@ impl FileCell {
         }
         // The date is as wide on every row, so the column starts at the
         // same place on each.
-        imp.modified.set_width_chars(CONTENT_DATE_CHARS);
-        imp.modified.set_max_width_chars(CONTENT_DATE_CHARS);
+        widgets.modified.set_width_chars(CONTENT_DATE_CHARS);
+        widgets.modified.set_max_width_chars(CONTENT_DATE_CHARS);
         self.append(&properties);
         imp.properties.replace(captioned);
     }
@@ -775,10 +808,13 @@ impl FileCell {
     /// Shows `lines` beside the name, each line hidden while empty.
     fn show_item_lines(&self, lines: &ItemLines) {
         let imp = self.imp();
+        let Some(widgets) = imp.item_lines.get() else {
+            return;
+        };
         for (label, text) in [
-            (&imp.kind, &lines.kind),
-            (&imp.size, &lines.size),
-            (&imp.modified, &lines.modified),
+            (&widgets.kind, &lines.kind),
+            (&widgets.size, &lines.size),
+            (&widgets.modified, &lines.modified),
         ] {
             label.set_text(text);
             label.set_visible(!text.is_empty());
@@ -797,10 +833,11 @@ impl FileCell {
     #[cfg(test)]
     pub(crate) fn shown_item_lines(&self) -> Option<ItemLines> {
         let imp = self.imp();
+        let widgets = imp.item_lines.get()?;
         imp.shows_item_lines.get().then(|| ItemLines {
-            kind: imp.kind.text().to_string(),
-            size: imp.size.text().to_string(),
-            modified: imp.modified.text().to_string(),
+            kind: widgets.kind.text().to_string(),
+            size: widgets.size.text().to_string(),
+            modified: widgets.modified.text().to_string(),
         })
     }
 
@@ -809,8 +846,16 @@ impl FileCell {
     /// in it as Windows 11 marks them in its results (SRCH-046).
     pub(crate) fn show_name(&self, name: &str, words: &[String]) {
         let label = &self.imp().label;
-        label.set_text(name);
-        label.set_attributes(marked_words(name, words).as_ref());
+        if label.text().as_str() != name {
+            label.set_text(name);
+        }
+        if words.is_empty() {
+            if label.attributes().is_some() {
+                label.set_attributes(None);
+            }
+        } else {
+            label.set_attributes(marked_words(name, words).as_ref());
+        }
     }
 
     /// The byte ranges of the name marked as found, for tests.
@@ -937,9 +982,29 @@ pub(crate) fn connect_mapped_file_cells(
     owners: &Rc<CellOwners>,
     positions: Option<PositionMap>,
 ) {
+    connect_mapped_file_cells_sized(
+        factory,
+        layout,
+        Rc::new(std::cell::Cell::new(icon_size)),
+        owners,
+        positions,
+    );
+}
+
+/// Like [`connect_mapped_file_cells`], reading the icon edge from `icon_size`
+/// on every setup and bind so icon-view zoom steps can update live tiles in
+/// place without replacing the list factory.
+pub(crate) fn connect_mapped_file_cells_sized(
+    factory: &gtk::SignalListItemFactory,
+    layout: CellLayout,
+    icon_size: Rc<std::cell::Cell<i32>>,
+    owners: &Rc<CellOwners>,
+    positions: Option<PositionMap>,
+) {
     let setup_owners = Rc::clone(owners);
+    let setup_size = Rc::clone(&icon_size);
     factory.connect_setup(move |_, object| {
-        let cell = FileCell::new(layout, icon_size);
+        let cell = FileCell::new(layout, setup_size.get());
         let list_item = as_list_item(object);
         list_item.set_child(Some(&cell));
         setup_owners.register_mapped(&cell, list_item, positions.clone());
@@ -947,6 +1012,7 @@ pub(crate) fn connect_mapped_file_cells(
         cell.follow_item_check(list_item, &setup_owners);
     });
     let bind_owners = Rc::clone(owners);
+    let bind_size = icon_size;
     factory.connect_bind(move |_, object| {
         let list_item = as_list_item(object);
         let cell = list_item.child().and_downcast::<FileCell>();
@@ -963,6 +1029,7 @@ pub(crate) fn connect_mapped_file_cells(
             // it shows the name.
             let name = bind_owners.shown_name(&item);
             list_item.set_accessible_label(&name);
+            cell.set_icon_size(bind_size.get());
             cell.bind(&item);
             cell.show_name(&name, &bind_owners.marked_words());
             cell.show_item_check(bind_owners.shows_item_checks());

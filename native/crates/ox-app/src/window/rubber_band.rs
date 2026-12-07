@@ -197,7 +197,7 @@ impl BrowserWindow {
             move |_| window.end_band()
         ));
         for pane in self
-            .folder_panes()
+            .all_folder_panes()
             .into_iter()
             .filter(|pane| view.is_ancestor(*pane))
         {

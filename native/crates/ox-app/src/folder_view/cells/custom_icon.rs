@@ -74,7 +74,9 @@ impl FileCell {
         self.cancel_picture_lookup();
         self.set_hover_video(item, previews);
         let imp = self.imp();
-        imp.folder_picture.show_texture(None);
+        if let Some(folder_picture) = imp.folder_picture.get() {
+            folder_picture.show_texture(None);
+        }
         let entry = item.entry();
         let uri = entry.uri.clone();
         let size = imp.icon_size.get();
@@ -87,15 +89,20 @@ impl FileCell {
             imp.custom_icon.set_visible(true);
             imp.image.set_opacity(0.0);
         } else {
-            imp.custom_icon.set_visible(false);
-            imp.image.set_opacity(1.0);
+            if imp.custom_icon.is_visible() {
+                imp.custom_icon.set_visible(false);
+            }
+            if (imp.image.opacity() - 1.0).abs() > f64::EPSILON {
+                imp.image.set_opacity(1.0);
+            }
         }
         if !uri.starts_with("file:") && preview.is_none() {
             return;
         }
         let enough_cached = cached.is_some_and(|(_, enough)| enough);
+        let needs_preview = preview.is_some() && !enough_cached;
         let cached_own = OWN_PICTURES.with_borrow(|cache| cache.get(&uri).cloned());
-        if enough_cached && cached_own.as_ref().is_some_and(OwnPictures::is_empty) {
+        if !needs_preview && cached_own.as_ref().is_some_and(OwnPictures::is_empty) {
             return;
         }
         let is_folder = entry.is_dir;
@@ -135,7 +142,7 @@ impl FileCell {
             if let Some(picture) = own.folder_picture.filter(|_| paintable.is_none() && is_folder) {
                 if on_the_folder {
                     if let (Some(cell), Some(picture)) = (cell.upgrade(), icon_texture(picture).await) {
-                        cell.imp().folder_picture.show_texture(Some(&picture));
+                        cell.folder_picture_overlay().show_texture(Some(&picture));
                         cell.imp().picture_lookup.take();
                     }
                     return;
@@ -173,7 +180,10 @@ impl FileCell {
     /// tests.
     #[cfg(test)]
     pub(crate) fn shows_folder_picture(&self) -> bool {
-        self.imp().folder_picture.shows_picture()
+        self.imp()
+            .folder_picture
+            .get()
+            .is_some_and(super::FolderPicture::shows_picture)
     }
 
     /// Whether the cell shows a custom icon or a preview, for tests.

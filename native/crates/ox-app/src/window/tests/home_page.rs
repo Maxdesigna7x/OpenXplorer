@@ -84,13 +84,7 @@ fn home_is_the_home_folder_by_default_and_the_setting_opens_windows_home() {
     assert_eq!(test.window.title().as_deref(), Some("Home — OpenXplorer"));
 
     open_quick_access_on_home(&test, true);
-    let home_row = test
-        .window
-        .sidebar()
-        .list()
-        .row_at_index(0)
-        .expect("Home comes first");
-    home_row.activate();
+    assert!(test.window.sidebar().activate_row_at(0));
     wait_until("the Home page", || {
         test.window.current_uri().as_deref() == Some(HOME_PAGE)
     });
@@ -420,12 +414,7 @@ fn click_the_home_row(test: &TestWindow) {
     use crate::test_support::pointer::{screen_point, Button, Pointer};
 
     let mut pointer = Pointer::connect();
-    let row = test
-        .window
-        .sidebar()
-        .list()
-        .row_at_index(0)
-        .expect("Home comes first");
+    let row = test.window.sidebar().row_widget_at(0).expect("Home comes first");
     crate::test_support::harness::wait_for_frames(&test.window, 2);
     let middle = (f64::from(row.width()) / 2.0, f64::from(row.height()) / 2.0);
     let (x, y) = screen_point(&mut pointer, &row, middle, (8, 8));
@@ -435,12 +424,8 @@ fn click_the_home_row(test: &TestWindow) {
     wait_until("the Home page", || {
         test.window.current_uri().as_deref() == Some(HOME_PAGE)
     });
-    let selected = test.window.sidebar().list().selected_row();
-    assert_eq!(
-        selected.map(|row| row.index()),
-        Some(0),
-        "the Home row is selected"
-    );
+    let selected = test.window.sidebar().selected_entry_index();
+    assert_eq!(selected, Some(0), "the Home row is selected");
     assert_eq!(
         home_page::section_titles(body(test)),
         ["Quick access", "Recent", "Favorites"]
@@ -462,12 +447,7 @@ fn a_real_click_on_the_home_row_opens_the_home_page_whatever_else_the_settings_h
     test.context.reload_settings();
     test.window.navigate(&fixture.uri()).expect("the fixture folder");
     test.wait_for_listing("the fixture folder");
-    test.window
-        .sidebar()
-        .list()
-        .row_at_index(0)
-        .expect("Home comes first")
-        .activate();
+    assert!(test.window.sidebar().activate_row_at(0));
     test.wait_for_listing("the home folder");
     let home_folder = test.window.current_uri().expect("a location");
     assert!(home_folder.starts_with("file:///"), "{home_folder}");

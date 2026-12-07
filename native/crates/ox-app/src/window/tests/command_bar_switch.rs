@@ -350,10 +350,7 @@ fn a_click_elsewhere_closes_the_menu_and_still_acts_there() {
         .iter()
         .position(|label| label == "This PC")
         .expect("the navigation pane lists This PC");
-    let row = sidebar
-        .list()
-        .row_at_index(i32::try_from(index).expect("a few rows"))
-        .expect("This PC's row");
+    let row = sidebar.row_widget_at(index).expect("This PC's row");
     let on_row = session.middle_of(&row);
     session.click_at(on_row);
     session.expect_only_open(None, "See more open, a click on This PC");

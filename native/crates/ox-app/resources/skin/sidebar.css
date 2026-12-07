@@ -12,8 +12,9 @@
    4px, is gone). The pane keeps the web's 13px 7px padding: the spec's
    12px 8px (§4.4) would move every row a pixel. */
 .sidebar { background-color: @ox_sidebar; }
-.sidebar list.places { background: none; padding: 13px 7px 0 7px; color: @ox_text; }
-.sidebar list.places > row {
+.sidebar listview.places { background: none; padding: 13px 7px 0 7px; color: @ox_text; }
+.sidebar listview.places > header { padding: 0; margin: 0; background: none; }
+.sidebar listview.places > row {
   min-height: 31px;
   border-radius: 4px;
   margin: 1px 0 0 0;
@@ -24,10 +25,10 @@
 }
 /* The file list's item colours and focus ring (folder-views.css), as
    Windows 11 File Explorer's navigation pane shares them. */
-.sidebar list.places > row:hover { background-color: @ox_item_hover; }
-.sidebar list.places > row:active { background-color: @ox_item_selected; }
-.sidebar list.places > row:selected { background-color: @ox_item_selected; color: @ox_text; }
-.sidebar list.places > row:focus-visible {
+.sidebar listview.places > row:hover { background-color: @ox_item_hover; }
+.sidebar listview.places > row:active { background-color: @ox_item_selected; }
+.sidebar listview.places > row:selected { background-color: @ox_item_selected; color: @ox_text; }
+.sidebar listview.places > row:focus-visible {
   outline: 2px solid @ox_item_focus_outer;
   outline-offset: -2px;
   box-shadow: inset 0 0 0 3px @ox_item_focus_inner;
@@ -36,22 +37,22 @@
    where folders dropped on Quick access would be pinned: above the row
    they would go before, or under the last pin (`.drop-before::after`,
    `.quick-drop-tail.drop-end`, DND-014). */
-.sidebar list.places > row.file-drop-active {
+.sidebar listview.places > row.file-drop-active {
   background-color: @ox_selected;
   box-shadow: inset 0 0 0 2px @ox_accent;
 }
-.sidebar list.places > row.drop-before { box-shadow: inset 0 2px @ox_accent; }
-.sidebar list.places > row.drop-end { box-shadow: inset 0 -2px @ox_accent; }
+.sidebar listview.places > row.drop-before { box-shadow: inset 0 2px @ox_accent; }
+.sidebar listview.places > row.drop-end { box-shadow: inset 0 -2px @ox_accent; }
 /* An empty Quick access keeps a dashed "Pin to Quick access" row that
    takes dropped folders (`.quick-empty .quick-drop-tail`). */
-.sidebar list.places > row.quick-drop-tail {
+.sidebar listview.places > row.quick-drop-tail {
   min-height: 30px;
   margin: 3px 6px 0;
   border: 1px dashed @ox_border;
   border-radius: 4px;
   color: @ox_accent;
 }
-.sidebar list.places > row.quick-drop-tail:hover { background-color: transparent; }
+.sidebar listview.places > row.quick-drop-tail:hover { background-color: transparent; }
 /* The row's parts sit 12px apart (`gap:12px`), as margins because the
    web row pulls its chevron into the padding with negative margins,
    which a GTK box cannot do. Glyphs and art are 16px, as Windows 11's
@@ -62,14 +63,14 @@
    up in one column, with the contents of each group 16px further in. */
 .sidebar .side-entry { padding: 0 11px 0 19px; }
 /* Rows inside This PC and Network (.side-entry.indent). */
-.sidebar list.places > row.indent .side-entry { padding-left: 35px; }
-.sidebar list.places > row.branch .side-entry { padding-left: 21px; }
+.sidebar listview.places > row.indent .side-entry { padding-left: 35px; }
+.sidebar listview.places > row.branch .side-entry { padding-left: 21px; }
 /* The dashed tail of an empty Quick access sits 7px further in (6px
    margin, 1px border), so its glyph takes the same column. */
-.sidebar list.places > row.quick-drop-tail .side-entry { padding-left: 28px; }
+.sidebar listview.places > row.quick-drop-tail .side-entry { padding-left: 28px; }
 /* This PC and Network: the 9px chevron starts 5px in and the icon 19px
    after it, in the column of the other top-level icons. */
-.sidebar list.places > row.group .side-entry { padding-left: 5px; }
+.sidebar listview.places > row.group .side-entry { padding-left: 5px; }
 /* The chevron of This PC and Network (SIDE-033): a 17px button of its
    own around the 9px glyph, which stays where it was (5px in, 5px before
    the icon), with its own highlight, a step past the row's, as the eject
@@ -111,7 +112,7 @@ window.ox.compact-density .sidebar button.side-eject { min-height: 20px; }
 
 /* A hidden place or section listed by "Show all entries" (SIDE-010), half
    see-through as in Dolphin's Places panel. */
-.sidebar list.places > row.hidden-place .side-entry { opacity: 0.5; }
+.sidebar listview.places > row.hidden-place .side-entry { opacity: 0.5; }
 
 /* A drive's 3px capacity bar under its name (SIDE-018), red when nearly
    full as on This PC's cards. */

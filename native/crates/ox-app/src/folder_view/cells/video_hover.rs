@@ -223,6 +223,9 @@ impl FileCell {
                 .is_some_and(|content_type| content_type.starts_with("video/"))
             && entry.uri.starts_with("file:");
         let path = eligible.then(|| gio::File::for_uri(&entry.uri).path()).flatten();
+        if path.is_some() && !self.imp().video_hover_installed.replace(true) {
+            self.install_video_hover();
+        }
         self.imp().hover_video.replace(path);
     }
 

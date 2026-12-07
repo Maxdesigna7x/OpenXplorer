@@ -204,9 +204,14 @@ impl ChoiceList {
             button.update_property(&[gtk::accessible::Property::Description(&chosen)]);
         }
         let selected = self.selected();
-        let mut position = 0;
-        while let Some(row) = self.list().row_at_index(position) {
-            let is_chosen = u32::try_from(position).is_ok_and(|index| index == selected);
+        let mut child = self.list().first_child();
+        let mut position: u32 = 0;
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let Ok(row) = widget.downcast::<gtk::ListBoxRow>() else {
+                continue;
+            };
+            let is_chosen = position == selected;
             if is_chosen {
                 row.add_css_class(CHOSEN_CLASS);
             } else {

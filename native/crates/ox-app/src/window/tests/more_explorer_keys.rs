@@ -186,7 +186,7 @@ fn ctrl_shift_e_opens_the_navigation_pane_down_to_the_folder_shown() {
     wait_until("the folder shown to show its subfolders", || {
         tree.labels().iter().any(|line| line.trim() == "2026")
     });
-    assert!(super::sidebar::row_named(&test, "Reports").is_selected());
+    assert_eq!(tree.selected_label().as_deref(), Some("Reports"));
     assert_eq!(test.window.current_uri().as_deref(), Some(reports.as_str()));
     let focus = GtkWindowExt::focus(&test.window).expect("something has focus");
     assert!(focus.is_ancestor(tree), "keyboard focus is on the tree");
@@ -210,12 +210,13 @@ fn ctrl_shift_e_without_the_tree_focuses_the_places_row() {
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri());
     test.activate("folder-tree", None);
-    let list = test.window.sidebar().list();
-    let location_row = list.selected_row().expect("a place holds the location").index();
-    let other = list
-        .row_at_index(i32::from(location_row == 0))
-        .expect("another place");
-    list.select_row(Some(&other));
+    let sidebar = test.window.sidebar();
+    let list = sidebar.list();
+    let location_row = sidebar
+        .selected_entry_index()
+        .expect("a place holds the location");
+    let other = u32::from(location_row == 0);
+    sidebar.selection().set_selected(other);
     test.window.folder_pane().focus_view();
 
     assert!(press_shortcut_where_focused(
@@ -229,15 +230,14 @@ fn ctrl_shift_e_without_the_tree_focuses_the_places_row() {
         focus.is_ancestor(list),
         "keyboard focus is in the navigation pane"
     );
-    let focused_row = list
-        .selected_row()
+    let focused_row = sidebar
+        .selected_entry_index()
         .expect("the location's place is highlighted again");
     assert_eq!(
-        focused_row.index(),
-        location_row,
+        focused_row, location_row,
         "the location's place, not the one arrowed to"
     );
-    assert!(focused_row.has_focus(), "keyboard focus is on its row");
+    assert_eq!(sidebar.focused_entry_index(), Some(focused_row));
 }
 
 /// In the folder tree the keypad's minus closes the selected folder, its
@@ -266,18 +266,18 @@ fn the_keypad_keys_open_and_close_folders_in_the_folder_tree() {
     // every folder below it.
     let labels = tree.labels();
     let reports = labels.iter().position(|line| line == "Reports").expect("Reports");
-    let documents = labels[..reports]
+    let documents_index = labels[..reports]
         .iter()
         .rposition(|line| line == "Documents")
         .expect("Documents is listed");
-    let index = i32::try_from(documents).expect("a short tree");
-    let row = tree.list().row_at_index(index).expect("Documents");
-    row.activate();
+    assert!(tree.activate_row_at(documents_index));
     let documents = fixture.uri_of("Documents");
     wait_until("the tree to select Documents", || {
         test.window.current_uri().as_deref() == Some(documents.as_str())
     });
-    tree.list().row_at_index(index).expect("Documents").grab_focus();
+    tree.row_widget_at(documents_index)
+        .expect("Documents beneath the drive")
+        .grab_focus();
     assert!(press_on(&view, gdk::Key::KP_Subtract));
     assert!(!shows("Reports"), "Documents is closed");
     assert!(press_on(&view, gdk::Key::KP_Multiply), "asterisk opens all");
