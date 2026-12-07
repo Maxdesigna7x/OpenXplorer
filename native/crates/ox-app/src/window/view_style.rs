@@ -84,7 +84,7 @@ impl BrowserWindow {
         };
         let direction = self.sort_state().direction;
         self.show_sort(SortState { by, direction });
-        self.remember_style();
+        self.remember_layout();
         true
     }
 
@@ -92,7 +92,7 @@ impl BrowserWindow {
     pub(super) fn sort_in_direction(&self, direction: SortDirection) {
         let by = self.sort_state().by;
         self.show_sort(SortState { by, direction });
-        self.remember_style();
+        self.remember_layout();
     }
 
     /// Group by: groups the listing by `by`, a key of its own or the sort
@@ -110,7 +110,7 @@ impl BrowserWindow {
             return false;
         };
         self.show_group_by(by);
-        self.remember_style();
+        self.remember_layout();
         true
     }
 

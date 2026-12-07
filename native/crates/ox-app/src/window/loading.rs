@@ -60,7 +60,7 @@ use super::BrowserWindow;
 use mount_retry::MountRetry;
 
 /// Bound how many rows GTK builds and sorts in one turn of the main loop.
-const ROWS_PER_TURN: usize = 512;
+const ROWS_PER_TURN: usize = 256;
 
 /// Whether a change to the folder of a tab waits until the tab is shown:
 /// a background tab on a network share is not listed again, and so never
@@ -180,6 +180,11 @@ impl BrowserWindow {
             self.refuse_listing(id, mode, EntryError::Failed(refusal.to_string()));
             return;
         }
+        self.redraw_pane(id);
+        let listing = self.start_listing(id, &start, mode, reconcile_cached, MountRetry::Allowed);
+        if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
+            tab.listing = Some(listing);
+        }
         if is_archive_location(&start.uri) {
             // Nothing to watch inside a ZIP; F5 reads it again.
             if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
@@ -187,11 +192,6 @@ impl BrowserWindow {
             }
         } else {
             self.keep_watching(id, &start.uri);
-        }
-        self.redraw_pane(id);
-        let listing = self.start_listing(id, &start, mode, reconcile_cached, MountRetry::Allowed);
-        if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
-            tab.listing = Some(listing);
         }
     }
 
