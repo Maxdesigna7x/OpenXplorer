@@ -1,6 +1,6 @@
 # OpenXplorer Native — Performance Roadmap & Benchmark Findings
 
-Baseline commit: `8080e7f` (`native/docs/benchmark-baseline.json`, 59 isolated release metrics on Xvfb + D-Bus).
+The [current baseline](benchmark-baseline.json) records 59 release metrics for `5a44e5f` on isolated Xvfb and D-Bus. Historical figures below come from earlier runs.
 
 ### Implemented Optimizations (Post-`8080e7f`)
 
@@ -75,6 +75,16 @@ The migration in [Tier 3](#9-virtualized-sidebar) removes the eager GTK row crea
 ### 9. Virtualized sidebar
 
 The sidebar uses a `GtkListView` with a recycling factory. Its `gio::ListStore` holds the visible places and folder entries, and a section model supplies dividers. Expanding, collapsing or refreshing a branch changes its descendants in one splice. The selection and drag highlight follow the model items as nearby rows are recycled.
+
+The 500-folder run measures the first expansion and five repeated toggles. The focused run used the same release binary as the full baseline.
+
+| Sidebar operation | Prior p50 (ms) | Focused p50 (ms) | Full suite p50 (ms) |
+| --- | ---: | ---: | ---: |
+| First expansion | 199.34 | 59.67 | 79.05 |
+| Repeated expansion | 193.50 | 59.52 | 71.81 |
+| Repeated collapse | 39.62 | 17.21 | 21.65 |
+
+The focused expansion improved by 69.2%. Its median was 59.52 ms against the original 15–30 ms goal. All 75 focused GTK tests passed in isolation, including navigation after a 500-folder branch, keyboard focus, compact spacing and drop targets.
 
 ---
 
