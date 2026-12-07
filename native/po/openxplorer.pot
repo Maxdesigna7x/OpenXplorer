@@ -10431,6 +10431,10 @@ msgid "Brave's downloads, its Save page as and Save as PDF, and its upload dialo
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "Collapsed drives stay folded while you browse. Expanding the current drive in the navigation pane reveals the folder already open."
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "Copies, drags and new folders work as in Windows Explorer: a copy is named “name - Copy”, a plain drag moves within a drive and copies to another, and New folder makes the folder at once to rename in place. Properties shows Size on disk, a rename that changes the extension asks first, and Super+E can open OpenXplorer on KDE Plasma. An empty folder looks as it does in Windows and takes right-click, paste and drops, New and Paste are off in a folder you cannot write to, Apply to all folders uses the choices in the dialog, and Show after moving items to the Recycle Bin opens it."
 msgstr ""
 

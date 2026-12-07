@@ -10,7 +10,9 @@ This PC searches mounted local disks through OpenXplorer’s SQLite index. Searc
 
 ## Local events, network checks
 
-Local selected directories use filesystem watches while the app is open. Network shares use incremental directory checks, not SMB server-side push notifications. After the app has been closed, reconciliation catches missed changes.
+While OpenXplorer is open and automatic indexing is on, filesystem watches report local changes regardless of which program made them. The index re-reads affected directories and drops names that are gone. Network shares and directories beyond watch coverage are checked in batches. When the app restarts, it checks for changes made while it was closed.
+
+To check a specific location now, use Settings → Search → Indexed folders → Manage and choose Refresh cache for that location. Refresh all checks every enabled location. A disconnected share keeps its cached entries until it can be read again.
 
 ## Results open their real locations
 
@@ -34,4 +36,4 @@ Click the current file list and type SC to select a loaded filename beginning wi
 
 ---
 
-OpenXplorer 2.0.22. Project-authored documentation: AGPL-3.0-only.
+OpenXplorer 2.0.23. Project-authored documentation: AGPL-3.0-only.
