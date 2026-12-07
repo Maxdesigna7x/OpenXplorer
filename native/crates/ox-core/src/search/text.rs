@@ -59,11 +59,10 @@ pub fn display_path(uri: &str) -> String {
 /// Whether `uri` is `root` or inside it, compared as canonical URIs
 /// (`below` in `search_index.py`).
 pub(crate) fn is_at_or_below(uri: &str, root: &str) -> bool {
-    if uri == root {
-        return true;
-    }
-    let prefix = folder_prefix(root);
-    uri.starts_with(&prefix)
+    uri == root
+        || uri
+            .strip_prefix(root.trim_end_matches('/'))
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 /// `folder` with exactly one trailing slash, so that a prefix match

@@ -7,7 +7,7 @@
 //! (SRCH-001 to SRCH-003, SRCH-007, SRCH-012 to SRCH-015, SRCH-018,
 //! NAV-013). Each keystroke stops the running search, clears the
 //! selection, scrolls to the top and filters the listing at once; after
-//! the 120 ms pause the search runs. A folder the cache covers, or a
+//! the 70 ms pause the search runs. A folder the cache covers, or a
 //! search of every cached folder, shows the cache's results in place of
 //! the listing, with Folder path in place of Date modified. A folder no
 //! indexed folder is related to is walked live with its subfolders
@@ -15,12 +15,16 @@
 //! [`super::result_location`]. The window's part of the work is here; the
 //! search itself is in [`crate::search`].
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
 
+use ox_core::entry::Entry;
 use ox_core::location::{same_location, PC_URI, TRASH_URI};
-use ox_core::search::{HiddenItems, SearchFacets, SearchIn, SearchQuery, SearchResults};
+use ox_core::search::{HiddenItems, IndexRules, SearchFacets, SearchIn, SearchQuery, SearchResults};
 
 use crate::folder_view::cells::RowTooltip;
 use crate::folder_view::details::DetailsListing;
@@ -28,8 +32,8 @@ use crate::folder_view::item::FileItem;
 use crate::folder_view::reconcile;
 use crate::locations::Page;
 use crate::search::{
-    merge_results, related_roots, CacheError, Listing, Rerun, SearchCount, SearchInfoStrip, SearchRun,
-    SearchScope, SearchSource, ShownOptions, RESULT_LIMIT,
+    merge_results, related_roots, CacheError, Listing, LocalProgress, LocalSearch, Rerun, SearchCount,
+    SearchInfoStrip, SearchRun, SearchScope, SearchSource, ShownOptions, RESULT_LIMIT,
 };
 use crate::settings_page::{SettingsView, Subpage};
 
@@ -50,6 +54,7 @@ pub(super) struct KeptSearch {
     scope: SearchScope,
     /// The search options that narrowed what was shown.
     facets: SearchFacets,
+    include_omitted: bool,
 }
 
 impl BrowserWindow {
@@ -284,6 +289,7 @@ impl BrowserWindow {
             query: search.query().to_owned(),
             scope: search.scope(),
             facets: search.facets(),
+            include_omitted: search.includes_omitted(),
         })
     }
 
@@ -294,6 +300,7 @@ impl BrowserWindow {
             return;
         };
         let mut search = self.imp().search.borrow_mut();
+        search.set_include_omitted(kept.include_omitted);
         search.set_scope(kept.scope);
         search.set_facets(kept.facets);
         drop(search);
@@ -320,37 +327,94 @@ impl BrowserWindow {
         self.search_strip().choose_option(name, label)
     }
 
-    /// Searches the cache for `run` off the main thread and shows what it
+    fn local_search(&self, run: &SearchRun) -> LocalSearch {
+        let (mounted, network) = self.local_search_mounts();
+        let now = glib::DateTime::now_local()
+            .unwrap_or_else(|_| glib::DateTime::now_utc().expect("UTC should always be available"));
+        LocalSearch {
+            query: SearchQuery {
+                text: run.text.clone(),
+                scope: None,
+                limit: RESULT_LIMIT,
+                hidden_items: self.hidden_items(),
+            },
+            offset: run.offset,
+            facets: run.facets.matcher_with(&run.typed, &now),
+            mounted,
+            network,
+            rules: self.search_index_rules(),
+            include_omitted: run.include_omitted,
+            cancellable: run.cancellable.clone(),
+        }
+    }
+
+    /// Searches the cache for the run off the main thread and shows what it
     /// found, unless a newer edit replaced the run.
     fn ask_search_cache(&self, run: SearchRun) {
+        let cache = self.context().search_cache().clone();
+        let window = self.downgrade();
+        if run.source == SearchSource::LocalDisks {
+            let search = self.local_search(&run);
+            let (sender, ready) = async_channel::bounded(4);
+            let progress_window = window.clone();
+            let progress_run = run.clone();
+            glib::spawn_future_local(async move {
+                let rows = gio::ListStore::new::<FileItem>();
+                while let Ok(update) = ready.recv().await {
+                    let Some(window) = progress_window
+                        .upgrade()
+                        .filter(|window| window.is_current_search(&progress_run))
+                    else {
+                        return;
+                    };
+                    if progress_run.refreshes {
+                        continue;
+                    }
+                    let first = rows.n_items() == 0;
+                    match update {
+                        LocalProgress::Indexed(indexed) => {
+                            let items = merge_results(None, &progress_run.text, indexed).items;
+                            rows.splice(0, rows.n_items(), &items);
+                        }
+                        LocalProgress::Walked(entries) => {
+                            let items: Vec<_> = entries.into_iter().map(FileItem::new).collect();
+                            rows.extend_from_slice(&items);
+                        }
+                    }
+                    if first {
+                        window
+                            .imp()
+                            .search
+                            .borrow_mut()
+                            .show_found(&progress_run, rows.clone());
+                        window.show_searched_items();
+                        window.show_search_state();
+                    }
+                }
+            });
+            glib::spawn_future_local(async move {
+                let outcome = cache
+                    .search_local_disks(search, sender)
+                    .await
+                    .map(|found| (found.indexed, found.walked));
+                if let Some(window) = window.upgrade() {
+                    window.finish_search(&run, outcome);
+                }
+            });
+            return;
+        }
+        let rules = self.search_index_rules();
         let query = SearchQuery {
             text: run.text.clone(),
-            scope: (run.source != SearchSource::LocalDisks && run.scope == SearchScope::ThisFolder)
-                .then(|| run.folder.clone()),
+            scope: (run.scope == SearchScope::ThisFolder).then(|| run.folder.clone()),
             limit: RESULT_LIMIT,
             hidden_items: self.hidden_items(),
         };
-        let cache = self.context().search_cache().clone();
-        let window = self.downgrade();
-        let local = (run.source == SearchSource::LocalDisks).then(|| self.local_search_mounts());
         glib::spawn_future_local(async move {
-            let outcome = if let Some((mounted, network)) = local {
-                let now = glib::DateTime::now_local()
-                    .unwrap_or_else(|_| glib::DateTime::now_utc().expect("UTC should always be available"));
-                let facets = run.facets.matcher_with(&run.typed, &now);
-                cache
-                    .search_local_disks(
-                        query,
-                        run.offset,
-                        facets,
-                        mounted,
-                        network,
-                        run.cancellable.clone(),
-                    )
-                    .await
-            } else {
-                cache.search(query, run.cancellable.clone()).await
-            };
+            let outcome = cache
+                .search(query, rules, run.cancellable.clone())
+                .await
+                .map(|found| (found, Vec::new()));
             if let Some(window) = window.upgrade() {
                 window.finish_search(&run, outcome);
             }
@@ -358,19 +422,33 @@ impl BrowserWindow {
     }
 
     /// Mounted local roots, and kernel-mounted network shares to exclude.
-    fn local_search_mounts(&self) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
-        let mounted = self
-            .imp()
-            .volumes
-            .borrow()
-            .iter()
-            .filter(|volume| !volume.is_network())
-            .filter_map(|volume| volume.uri())
-            .filter_map(|uri| glib::filename_from_uri(uri).ok())
-            .map(|(path, _)| path)
+    fn local_search_mounts(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        #[cfg(not(test))]
+        let mut mounted: Vec<_> = std::iter::once(PathBuf::from("/"))
+            .chain(
+                self.imp()
+                    .volumes
+                    .borrow()
+                    .iter()
+                    .filter(|volume| volume.kind == crate::volumes::VolumeKind::Drive)
+                    .filter_map(|volume| volume.uri())
+                    .filter_map(|uri| gio::File::for_uri(uri).path()),
+            )
             .collect();
+        // Isolated tests explicitly supply fictional local volumes.
+        #[cfg(test)]
+        let mut mounted = self.imp().search_mounts.borrow().clone();
+        mounted.sort_unstable();
+        mounted.dedup();
         let network = self.imp().locations.borrow().network_mounts.clone();
+        mounted.retain(|mount| !network.iter().any(|share| mount.starts_with(share)));
         (mounted, network)
+    }
+
+    pub(super) fn search_index_rules(&self) -> Arc<IndexRules> {
+        Arc::new(IndexRules::new(
+            &self.context().settings_data().preferences.search_options,
+        ))
     }
 
     /// Whether "Show hidden files" is on.
@@ -391,14 +469,17 @@ impl BrowserWindow {
     /// Shows what `run` found, or why it failed. Safety rule "a late
     /// answer never replaces a newer one" (SAFE-013): an answer for an
     /// older run or another folder is dropped.
-    fn finish_search(&self, run: &SearchRun, outcome: Result<SearchResults, CacheError>) {
-        let is_current = self.imp().search.borrow().is_current(run);
-        let is_same_folder = self.current_uri().as_deref() == Some(run.folder.as_str());
-        if !is_current || !is_same_folder {
+    fn is_current_search(&self, run: &SearchRun) -> bool {
+        self.imp().search.borrow().is_current(run)
+            && self.current_uri().as_deref() == Some(run.folder.as_str())
+    }
+
+    fn finish_search(&self, run: &SearchRun, outcome: Result<(SearchResults, Vec<Entry>), CacheError>) {
+        if !self.is_current_search(run) {
             return;
         }
         let updated_in_place = match outcome {
-            Ok(found) => self.keep_search_results(run, found),
+            Ok((found, walked)) => self.keep_search_results(run, found, walked),
             Err(error) if error.is_cancelled() => return,
             Err(error) => {
                 self.imp().search.borrow_mut().fail(run, error.to_string());
@@ -417,21 +498,23 @@ impl BrowserWindow {
     /// unchanged results stay the same items, selected and scrolled to as
     /// they were (as [`reconcile::update_in_place`] does for a reloaded
     /// folder); returns whether it did.
-    fn keep_search_results(&self, run: &SearchRun, found: SearchResults) -> bool {
+    fn keep_search_results(&self, run: &SearchRun, found: SearchResults, walked: Vec<Entry>) -> bool {
         let active = self.imp().session.borrow().active_id();
         let store = active.and_then(|id| self.tab_store(id));
         let shows_hidden = self.hidden_files_shown();
         let listing = store
             .as_ref()
             .filter(|_| run.source != SearchSource::LocalDisks && run.scope == SearchScope::ThisFolder);
+        let rules = self.search_index_rules();
         let listing = listing.map(|items| Listing {
             items,
             folder: &run.folder,
             shows_hidden,
+            rules: (!run.include_omitted).then_some(rules.as_ref()),
         });
-        let merged = merge_results(listing, &run.text, found);
-        let shown = run
-            .refreshes
+        let mut merged = merge_results(listing, &run.text, found);
+        merged.items.extend(walked.into_iter().map(FileItem::new));
+        let shown = (run.refreshes || run.source == SearchSource::LocalDisks)
             .then(|| self.imp().search.borrow().results().cloned())
             .flatten();
         let updated_in_place = shown.is_some();
@@ -509,7 +592,7 @@ impl BrowserWindow {
         imp.local_search_paging.set_visible(page.is_some());
         if let Some((page, more, loading)) = page {
             imp.local_search_page.set_label(&ox_core::i18n::format_message(
-                "Indexed local disks · Page {page}",
+                "Local disks · Page {page}",
                 &[("page", &(page + 1).to_string())],
             ));
             imp.local_search_previous.set_sensitive(page > 0 && !loading);

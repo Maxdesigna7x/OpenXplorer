@@ -43,6 +43,7 @@ mod pages;
 mod parts;
 mod row;
 mod search;
+mod search_rules;
 mod section;
 mod startup;
 mod status_card;

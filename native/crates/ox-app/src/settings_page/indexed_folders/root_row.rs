@@ -124,6 +124,7 @@ fn folder_texts(root: &IndexRoot, path: &str) -> gtk::Box {
         RootOrigin::Frequent => {
             title.append(&origin_tag(Icon::History, &ox_core::i18n::gettext("Frequent")));
         }
+        RootOrigin::Disk => title.append(&origin_tag(Icon::Search, &ox_core::i18n::gettext("Local disk"))),
         RootOrigin::User => {}
     }
     let texts = gtk::Box::builder()

@@ -46,6 +46,8 @@ impl HiddenItems {
 pub enum RootOrigin {
     /// The user chose it in a menu or in the Search settings.
     User,
+    /// Added by local disk discovery.
+    Disk,
     /// It was added because the folder is pinned to Quick access
     /// (SRCH-040); the folder list shows it with a "Pinned" tag.
     Pin,
@@ -57,8 +59,10 @@ pub enum RootOrigin {
 
 impl RootOrigin {
     /// The origin the `pin_added` and `frequent_added` columns record.
-    pub(crate) fn from_stored(pin_added: bool, frequent_added: bool) -> Self {
-        if pin_added {
+    pub(crate) fn from_stored(pin_added: bool, frequent_added: bool, auto_disk_added: bool) -> Self {
+        if auto_disk_added {
+            Self::Disk
+        } else if pin_added {
             Self::Pin
         } else if frequent_added {
             Self::Frequent
@@ -265,7 +269,11 @@ impl IndexRoot {
             watch_error: non_empty(row.get("watch_error")?),
             last_event: whole_seconds(row.get("last_event")?),
             entry_count: stored_count(row, "entry_count")?,
-            origin: RootOrigin::from_stored(row.get("pin_added")?, row.get("frequent_added")?),
+            origin: RootOrigin::from_stored(
+                row.get("pin_added")?,
+                row.get("frequent_added")?,
+                row.get("auto_disk_added")?,
+            ),
         })
     }
 }

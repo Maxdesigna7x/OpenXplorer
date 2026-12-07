@@ -40,6 +40,7 @@ mod preferences;
 mod python_conversions;
 mod read;
 mod save;
+mod search_options;
 mod stored_location;
 #[cfg(test)]
 mod test_support;
@@ -61,6 +62,7 @@ pub use preferences::{
     DEFAULT_TEXT_SIZE, NETWORK_INTERVALS, SIDEBAR_ICON_SIZES, SIDEBAR_WIDTHS, TEXT_SIZES, WINDOW_HEIGHTS,
     WINDOW_WIDTHS,
 };
+pub use search_options::SearchOptions;
 pub use view_options::{ViewOptions, DEFAULT_DETAILS_COLUMNS, PREVIEW_SIZE_LIMIT};
 
 pub use tree_options::FolderTreeOptions;

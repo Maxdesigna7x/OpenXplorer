@@ -12,7 +12,7 @@
 //! cover its parent.
 
 use ox_core::location::{same_location, PC_URI};
-use ox_core::search::IndexRoot;
+use ox_core::search::{IndexRoot, RootOrigin, RootStatus};
 
 /// The search scope the strip offers (`Search scope`, SRCH-011).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,7 +72,12 @@ impl SearchSource {
         if related.peek().is_none() {
             return SearchSource::CurrentFolder;
         }
-        if related.any(|root| covers(root, folder)) {
+        if related.any(|root| {
+            covers(root, folder)
+                && (root.origin != RootOrigin::Disk
+                    || root.status == RootStatus::Ready
+                    || (root.status == RootStatus::Indexing && root.updated.is_some()))
+        }) {
             SearchSource::Cache
         } else {
             SearchSource::CurrentFolderAndCachedSubfolders
@@ -96,7 +101,7 @@ impl SearchSource {
                 ox_core::i18n::gettext_static("Current folder + cached subfolders")
             }
             SearchSource::Cache => ox_core::i18n::gettext_static("Cached names & paths"),
-            SearchSource::LocalDisks => ox_core::i18n::gettext_static("Indexed local disks"),
+            SearchSource::LocalDisks => ox_core::i18n::gettext_static("Local disks"),
         }
     }
 }

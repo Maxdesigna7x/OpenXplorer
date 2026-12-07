@@ -17,7 +17,7 @@
         <property name="hexpand">true</property>
         <!-- queueSearch: the search runs once typing pauses for 120
              milliseconds. -->
-        <property name="search-delay">120</property>
+        <property name="search-delay">70</property>
         <property name="tooltip-text" translatable="yes">Search cached filenames and paths. Enable folders in Settings → Search.</property>
         <!-- The box has a fixed width (.search-wrap{width:235px}), so the
              entry asks for no more than one character. -->

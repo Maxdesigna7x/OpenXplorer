@@ -50,6 +50,25 @@ fn settings_page_of(test: &TestWindow) -> SettingsPage {
         .expect("the window has a Settings page")
 }
 
+#[gtk::test]
+fn search_rules_are_editable_and_saved_from_settings() {
+    let settings = SettingsTest::open();
+    settings.page.show_view(SettingsView::Category(Category::Search));
+    let names = settings.row("Omitted filename patterns");
+    let field = descendants::<gtk::Entry>(&names).into_iter().next().unwrap();
+    assert_eq!(field.text(), "*.tmp, *.part, *.pyc");
+    field.set_text("*.demo, *.part");
+    let row = settings.row("Index rules");
+    let apply = descendants::<gtk::Button>(&row)
+        .into_iter()
+        .find(|button| button.label().as_deref() == Some("Apply index rules"))
+        .unwrap();
+    apply.emit_clicked();
+    wait_until("the index rules are persisted", || {
+        settings.saved_preferences().search_options.excluded_names == "*.demo, *.part"
+    });
+}
+
 impl SettingsTest {
     fn open() -> Self {
         let fixture = Fixture::standard();
