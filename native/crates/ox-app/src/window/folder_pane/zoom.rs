@@ -344,7 +344,7 @@ impl Zoom {
             backdrop.append_node(gsk::ColorNode::new(&background, &viewport));
         }
         backdrop.append_node(masked);
-        let backdrop = cache_backdrop(pane, backdrop.to_node()?, &bounds);
+        let backdrop = backdrop.to_node()?;
         let old_first = self
             .before
             .iter()
@@ -399,33 +399,6 @@ impl Zoom {
             tiles,
         })
     }
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "display scale factors are small integers"
-)]
-fn cache_backdrop(pane: &FolderPane, backdrop: gsk::RenderNode, bounds: &graphene::Rect) -> gsk::RenderNode {
-    let Some(renderer) = pane.native().and_then(|native| native.renderer()) else {
-        return backdrop;
-    };
-    let scale = pane.scale_factor().max(1) as f32;
-    let (node, render_bounds) = if scale > 1.0 {
-        let transform = gsk::Transform::new().scale(scale, scale);
-        (
-            gsk::TransformNode::new(&backdrop, Some(&transform)).upcast(),
-            graphene::Rect::new(
-                bounds.x() * scale,
-                bounds.y() * scale,
-                bounds.width() * scale,
-                bounds.height() * scale,
-            ),
-        )
-    } else {
-        (backdrop.clone(), *bounds)
-    };
-    let texture = renderer.render_texture(&node, Some(&render_bounds));
-    gsk::TextureNode::new(&texture, bounds).upcast()
 }
 
 fn snapshot_cell(cell: &gtk::Widget, rect: &graphene::Rect) -> Option<gsk::RenderNode> {

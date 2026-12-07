@@ -526,7 +526,6 @@ impl BrowserWindow {
     /// Removes tab `id` and its dialog, and shows the next tab when it was
     /// in front.
     fn remove_tab(&self, id: TabId) {
-        self.save_tab_view();
         self.forget_snapshot_tab(id);
         let was_active = self.imp().session.borrow().is_active(id);
         self.imp().session.borrow_mut().remove(id);

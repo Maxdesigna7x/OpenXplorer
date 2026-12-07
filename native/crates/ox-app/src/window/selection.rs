@@ -202,7 +202,7 @@ impl BrowserWindow {
     fn update_pane_count(&self) {
         let pane = self.details_pane();
         let counting =
-            pane.is_visible() && pane.hovered().is_none() && self.folder_pane().model().summary().count == 0;
+            pane.is_visible() && pane.hovered().is_none() && self.folder_pane().model().selected_count() == 0;
         if counting {
             self.update_details_pane();
         }
@@ -212,6 +212,9 @@ impl BrowserWindow {
     /// pane.
     pub(super) fn update_details_pane(&self) {
         let pane = self.details_pane();
+        if !pane.is_visible() {
+            return;
+        }
         let selection = match pane.hovered() {
             Some(hovered) => vec![hovered],
             None => self.folder_pane().model().selected_items(),

@@ -35,7 +35,7 @@ impl FileCell {
     /// the row's start at every depth; clicking it expands or collapses the
     /// row in `tree` that `list_item` shows.
     fn add_expander(&self, list_item: &gtk::ListItem, tree: &FolderTree) {
-        let arrow = &self.imp().expander;
+        let arrow = self.imp().expander.get_or_init(gtk::Button::new);
         arrow.add_css_class("folder-expander");
         arrow.set_focusable(false);
         arrow.set_valign(gtk::Align::Center);
@@ -65,7 +65,9 @@ impl FileCell {
         if let Some((shown, handler)) = imp.tree_row.take() {
             shown.disconnect(handler);
         }
-        let arrow = &imp.expander;
+        let Some(arrow) = imp.expander.get() else {
+            return;
+        };
         arrow.set_visible(tree.is_expandable());
         if tree.is_expandable() {
             self.add_css_class("has-folder-expander");
@@ -76,33 +78,58 @@ impl FileCell {
             return;
         };
         let depth = i32::try_from(row.depth()).unwrap_or(0);
-        arrow.set_margin_start(depth * INDENT);
+        let margin = depth * INDENT;
+        if arrow.margin_start() != margin {
+            arrow.set_margin_start(margin);
+        }
         let expandable = row.is_expandable();
         // Files keep the arrow's room, so names stay aligned.
-        arrow.set_opacity(if expandable { 1.0 } else { 0.0 });
-        arrow.set_can_target(expandable);
-        self.show_arrow(row.is_expanded());
-        let handler = row.connect_expanded_notify(glib::clone!(
-            #[weak(rename_to = cell)]
-            self,
-            move |row| cell.show_arrow(row.is_expanded())
-        ));
-        imp.tree_row.replace(Some((row.clone(), handler)));
+        let opacity = if expandable { 1.0 } else { 0.0 };
+        if (arrow.opacity() - opacity).abs() > f64::EPSILON {
+            arrow.set_opacity(opacity);
+        }
+        if arrow.can_target() != expandable {
+            arrow.set_can_target(expandable);
+        }
+        if expandable {
+            self.show_arrow(row.is_expanded());
+            let handler = row.connect_expanded_notify(glib::clone!(
+                #[weak(rename_to = cell)]
+                self,
+                move |row| cell.show_arrow(row.is_expanded())
+            ));
+            imp.tree_row.replace(Some((row.clone(), handler)));
+        } else if arrow.child().is_none() {
+            // Keep the button's size allocation for alignment even on file rows.
+            self.show_arrow(false);
+        }
     }
 
     /// Points the arrow down for an expanded folder, right otherwise.
     fn show_arrow(&self, expanded: bool) {
-        let arrow = &self.imp().expander;
+        let Some(arrow) = self.imp().expander.get() else {
+            return;
+        };
         let (glyph, name) = arrow_look(expanded);
-        arrow.set_child(Some(&icons::image(glyph, ARROW_GLYPH)));
-        arrow.set_tooltip_text(Some(name));
-        arrow.update_property(&[gtk::accessible::Property::Label(name)]);
+        if let Some(image) = arrow.child().and_downcast::<gtk::Image>() {
+            icons::set_icon(&image, glyph, ARROW_GLYPH);
+        } else {
+            arrow.set_child(Some(&icons::image(glyph, ARROW_GLYPH)));
+        }
+        if arrow.tooltip_text().as_deref() != Some(name) {
+            arrow.set_tooltip_text(Some(name));
+            arrow.update_property(&[gtk::accessible::Property::Label(name)]);
+        }
     }
 
     /// The arrow, for tests.
     #[cfg(test)]
     pub(crate) fn expander(&self) -> gtk::Button {
-        self.imp().expander.clone()
+        self.imp()
+            .expander
+            .get()
+            .expect("Details rows always install an expander")
+            .clone()
     }
 }
 

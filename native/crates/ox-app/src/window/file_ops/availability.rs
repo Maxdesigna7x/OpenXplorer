@@ -352,20 +352,6 @@ impl BrowserWindow {
         failed || self.folder_pane().shows_unavailable_page()
     }
 
-    /// What Restore in the command bar restores while the tab shows the
-    /// Recycle Bin: the selected items, else all of them; `None` elsewhere.
-    fn recycle_bin_restore_target(&self) -> Option<RestoreTarget> {
-        let facts = self.command_facts();
-        facts
-            .folder
-            .is_recycle_bin
-            .then_some(if facts.selection.count > 0 {
-                RestoreTarget::SelectedItems
-            } else {
-                RestoreTarget::AllItems
-            })
-    }
-
     /// The facts the rules read now.
     pub(crate) fn command_facts(&self) -> CommandFacts {
         let model = self.folder_pane().model();
@@ -416,16 +402,32 @@ impl BrowserWindow {
     /// Enables and disables every file command, and labels Delete for the
     /// selection's folder (`updateToolbar`).
     pub(crate) fn update_file_commands(&self) {
+        let base_facts = self.command_facts();
+        let jobs = self.imp().file_operations.borrow().jobs.len();
+        let allows = |command: FileCommand| {
+            let mut facts = base_facts;
+            if jobs > 0 {
+                facts.is_busy |= waits_for_running_jobs(command, facts.clipboard, jobs);
+            }
+            facts.allows(command)
+        };
         for command in FileCommand::ALL {
-            let enabled = self.allows(command);
+            let enabled = allows(command);
             for &action in command.actions() {
                 self.set_action_enabled(action, enabled);
             }
         }
-        self.command_bar().set_new_enabled(self.allows(FileCommand::New));
+        self.command_bar().set_new_enabled(allows(FileCommand::New));
         self.command_bar().show_delete_label(self.delete_label());
-        self.command_bar()
-            .show_recycle_bin_commands(self.recycle_bin_restore_target());
+        let restore_target = base_facts
+            .folder
+            .is_recycle_bin
+            .then_some(if base_facts.selection.count > 0 {
+                RestoreTarget::SelectedItems
+            } else {
+                RestoreTarget::AllItems
+            });
+        self.command_bar().show_recycle_bin_commands(restore_target);
         // "…" lists Undo and Redo only while each can run.
         self.update_more_menu();
     }

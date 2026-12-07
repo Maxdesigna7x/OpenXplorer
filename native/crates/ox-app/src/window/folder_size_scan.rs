@@ -153,8 +153,11 @@ impl BrowserWindow {
     /// both commands only while no scan runs.
     pub(super) fn update_size_actions(&self) {
         let is_idle = self.size_scans().run.borrow().is_none();
-        let selected = self.folder_pane().model().selected_items();
-        let has_folder = selected.iter().any(|item| item.entry().is_dir);
+        let has_folder = is_idle
+            && self
+                .folder_pane()
+                .model()
+                .any_selected(|item| item.entry().is_dir);
         self.set_action_enabled(WindowAction::CalculateFolderSize, is_idle && has_folder);
         self.set_action_enabled(WindowAction::CalculateFolderSizes, is_idle);
     }

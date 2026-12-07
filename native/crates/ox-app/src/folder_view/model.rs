@@ -382,6 +382,24 @@ impl FolderModel {
         summary
     }
 
+    /// Returns true if any selected item matches `predicate`, without
+    /// allocating a `Vec<FileItem>` and stopping at the first match.
+    pub(crate) fn any_selected(&self, mut predicate: impl FnMut(&FileItem) -> bool) -> bool {
+        let bitset = self.selection.selection();
+        let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) else {
+            return false;
+        };
+        if self.item(first).is_some_and(|item| predicate(&item)) {
+            return true;
+        }
+        while let Some(pos) = iter.next() {
+            if self.item(pos).is_some_and(|item| predicate(&item)) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Selects only `position`.
     pub(crate) fn select_only(&self, position: u32) {
         self.selection.select_item(position, true);

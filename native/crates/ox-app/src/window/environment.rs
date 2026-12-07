@@ -233,7 +233,14 @@ impl BrowserWindow {
 
     /// Redraws the landing page of each pane on screen that shows one.
     pub(super) fn render_landing(&self) {
-        self.render_landing_with(&self.places());
+        let panes = self.shown_panes();
+        if panes.iter().all(|(_, uri)| Page::drawn_at(uri).is_none()) {
+            return;
+        }
+        let places = self.places();
+        for (side, uri) in panes {
+            self.render_landing_in(side, &uri, &places);
+        }
     }
 
     fn render_landing_with(&self, places: &Places) {
