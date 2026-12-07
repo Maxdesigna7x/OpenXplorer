@@ -37,7 +37,7 @@ mod writes;
 #[cfg(test)]
 pub(crate) mod test_roots;
 
-pub(crate) use cache::SearchCache;
+pub(crate) use cache::{LocalProgress, LocalSearch, SearchCache};
 pub(crate) use error::CacheError;
 pub(crate) use folder_search::{FolderSearch, Rerun, SearchRun};
 pub(crate) use indexer::{CacheLocation, IndexerStart};

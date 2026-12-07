@@ -38,7 +38,12 @@ impl IndexService {
     ///
     /// Database errors; the next tick tries again.
     pub fn tick(&self, settings: &IndexSettings) -> Result<(), SearchError> {
-        self.shared.state().settings = *settings;
+        let rules_changed = {
+            let mut state = self.shared.state();
+            let changed = state.settings.rules != settings.rules;
+            state.settings = settings.clone();
+            changed
+        };
         if self.shared.is_closed() || !self.elect()? {
             return Ok(());
         }
@@ -50,6 +55,15 @@ impl IndexService {
             .into_iter()
             .filter(IndexRoot::is_enabled)
             .collect();
+        if rules_changed {
+            let mut state = self.shared.state();
+            for root in &roots {
+                if root.uri.starts_with("file:///") {
+                    state.cancel_root(&root.uri);
+                    state.forced_rescans.insert(root.uri.clone());
+                }
+            }
+        }
         self.stop_removed_roots(&roots);
         self.start_unscanned_roots(&roots)?;
         self.apply_auto_index_change(&roots);

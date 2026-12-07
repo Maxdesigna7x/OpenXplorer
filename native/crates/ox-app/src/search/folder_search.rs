@@ -38,6 +38,8 @@ pub(crate) struct SearchRun {
     pub coverage: SearchSource,
     /// Whether the text of files is searched too (SRCH-036).
     pub search_in: SearchIn,
+    /// Search the disk directly, including names excluded from the index.
+    pub include_omitted: bool,
     /// Whether a walk of the folder enters its subfolders; not for
     /// Search options > Current folder (SRCH-046).
     pub subfolders: bool,
@@ -80,6 +82,7 @@ pub(crate) struct FolderSearch {
     /// Whether names or names and contents are searched (SRCH-036); kept
     /// when the search ends, as Dolphin remembers it.
     search_in: SearchIn,
+    include_omitted: bool,
     /// The search options that narrow what is shown (SRCH-037).
     facets: SearchFacets,
     /// Counts edits and runs; see [`SearchRun`].
@@ -131,6 +134,7 @@ impl FolderSearch {
         self.typed = TypedQuery::default();
         self.scope = SearchScope::default();
         self.current_folder_only = false;
+        self.include_omitted = false;
         self.facets = SearchFacets::default();
         self.report = None;
     }
@@ -147,7 +151,7 @@ impl FolderSearch {
         // The cache finds names by their words: options typed alone, as
         // `kind:folder`, are looked for by walking the folder.
         let options_only = self.typed.words.is_empty();
-        let walks = reads_contents || options_only;
+        let walks = reads_contents || options_only || self.include_omitted;
         let source = if walks && self.scope == SearchScope::ThisFolder {
             SearchSource::CurrentFolder
         } else {
@@ -156,16 +160,18 @@ impl FolderSearch {
         if self.current_folder_only && self.scope == SearchScope::ThisFolder {
             // Names are found in the listing; the files' text only by
             // reading them, which a walk of the folder alone does.
-            return if reads_contents && walks_subfolders(folder) {
+            return if (reads_contents || self.include_omitted) && walks_subfolders(folder) {
                 SearchSource::CurrentFolder
             } else {
                 SearchSource::CurrentFolderOnly
             };
         }
-        if source == SearchSource::CurrentFolder && !walks_subfolders(folder) {
-            SearchSource::CurrentFolderOnly
-        } else {
-            source
+        match source {
+            SearchSource::CurrentFolder if !walks_subfolders(folder) => SearchSource::CurrentFolderOnly,
+            SearchSource::CurrentFolderAndCachedSubfolders if walks_subfolders(folder) => {
+                SearchSource::CurrentFolder
+            }
+            _ => source,
         }
     }
 
@@ -191,7 +197,8 @@ impl FolderSearch {
     /// Whether the shown rows are those of a finished walk of the folder.
     pub(crate) fn is_walk_shown(&self) -> bool {
         self.report.as_ref().is_some_and(|report| {
-            report.source == SearchSource::CurrentFolder
+            (report.source == SearchSource::CurrentFolder
+                || (report.source == SearchSource::CurrentFolderOnly && self.results.is_some()))
                 && matches!(report.progress, SearchProgress::Shown { .. })
         })
     }
@@ -240,6 +247,18 @@ impl FolderSearch {
     /// Chooses what is searched; the caller runs the search again.
     pub(crate) fn set_search_in(&mut self, search_in: SearchIn) {
         self.search_in = search_in;
+    }
+
+    pub(crate) fn includes_omitted(&self) -> bool {
+        self.include_omitted
+    }
+
+    pub(crate) fn set_include_omitted(&mut self, include: bool) {
+        self.include_omitted = include;
+        self.offset = 0;
+        if include {
+            self.scope = SearchScope::ThisFolder;
+        }
     }
 
     /// The search options that narrow what is shown.
@@ -299,8 +318,8 @@ impl FolderSearch {
         if !source.uses_cache() {
             self.results = None;
         }
-        if source == SearchSource::CurrentFolderOnly {
-            // The filtered listing is the whole search.
+        if source == SearchSource::CurrentFolderOnly && !walks_subfolders(folder) {
+            // On a remote folder the filtered listing is the whole search.
             report.progress = SearchProgress::Shown { is_truncated: false };
             self.report = Some(report);
             return None;
@@ -350,6 +369,7 @@ impl FolderSearch {
             source,
             coverage,
             search_in: self.search_in,
+            include_omitted: self.include_omitted,
             subfolders: !self.current_folder_only,
             refreshes,
             offset: self.offset,

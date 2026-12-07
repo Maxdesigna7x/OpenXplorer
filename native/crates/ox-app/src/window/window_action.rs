@@ -388,6 +388,10 @@ pub(crate) enum WindowAction {
     SearchSize,
     /// Search options > File contents: names and contents are searched.
     SearchContents,
+    /// Temporarily include files omitted by the index rules.
+    SearchOmitted,
+    /// Open Settings > Search.
+    SearchSettings,
     /// Close search: ends the search and shows the folder again.
     CloseSearch,
     /// Caches the folder whose URI is the string target for search, or
@@ -687,6 +691,8 @@ impl WindowAction {
             WindowAction::SearchKind => "search-kind",
             WindowAction::SearchSize => "search-size",
             WindowAction::SearchContents => "search-contents",
+            WindowAction::SearchOmitted => "search-omitted",
+            WindowAction::SearchSettings => "search-settings",
             WindowAction::CloseSearch => "close-search",
             WindowAction::CacheFolderOf => "cache-folder-of",
             WindowAction::OpenFileLocation => "open-file-location",

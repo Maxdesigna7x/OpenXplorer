@@ -60,10 +60,10 @@
 mod commands;
 mod contents;
 mod crawl;
+mod disks;
 mod error;
 mod facets;
 mod frequent;
-mod fsearch;
 mod hit;
 mod index;
 mod limits;
@@ -77,6 +77,7 @@ mod query;
 mod reader;
 mod requests;
 mod root;
+mod rules;
 mod saved;
 mod scan;
 mod schema;
@@ -96,12 +97,15 @@ mod fixtures;
 mod service_tests;
 
 pub use contents::SearchIn;
+pub use disks::search_disk_paths;
 pub use error::SearchError;
 pub use facets::{DateFacet, FacetMatcher, KindFacet, SearchFacets, SizeFacet};
 pub use frequent::FrequentIndexing;
-pub use fsearch::FsearchSnapshot;
 pub use index::SearchIndex;
-pub use live::{matches_by_contents, walk_search, walks_subfolders, LiveSearch, LiveSearchEnd};
+pub use live::{
+    matches_by_contents, walk_search, walk_search_page, walks_subfolders, LiveSearch, LiveSearchEnd,
+    LiveSearchPage,
+};
 pub use pattern::{is_wildcard, NamePattern};
 pub use pins::PinIndexing;
 pub use query::{
@@ -113,6 +117,7 @@ pub use root::{
     CacheStatus, Caching, HiddenItems, IndexRoot, RootOrigin, RootStatus, ScanGeneration, SearchEngine,
     UpdateMode,
 };
+pub use rules::IndexRules;
 pub use saved::{SavedSearch, SavedSearches, MAX_SAVED_SEARCHES};
 pub use scan::ListedItem;
 pub use service::{AutoIndex, IndexService, IndexSettings};

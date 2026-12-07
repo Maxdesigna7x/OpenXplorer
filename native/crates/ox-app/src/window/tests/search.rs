@@ -89,11 +89,19 @@ fn typing_filters_a_folder_nobody_indexed_and_says_so() {
 fn this_pc_searches_across_local_roots_and_pages_through_every_match() {
     let left = Fixture::standard();
     let right = Fixture::standard();
+    let live = Fixture::standard();
+    fs::create_dir_all(live.path("outside-index/nested")).unwrap();
+    fs::write(live.path("outside-index/nested/cross-disk-501.jpg"), b"fixture").unwrap();
     for number in 0..500 {
         fs::write(left.path(&format!("cross-disk-{number:03}.jpg")), b"fixture").unwrap();
     }
     fs::write(right.path("cross-disk-500.jpg"), b"fixture").unwrap();
     let test = TestWindow::open(ox_core::location::PC_URI);
+    test.window.imp().search_mounts.replace(vec![
+        left.root().into(),
+        right.root().into(),
+        live.root().into(),
+    ]);
     test.start_search_cache();
     test.index_folder(&left.uri());
     test.index_folder(&right.uri());
@@ -107,9 +115,11 @@ fn this_pc_searches_across_local_roots_and_pages_through_every_match() {
     assert!(!imp.local_search_previous.is_sensitive());
     assert!(imp.local_search_next.is_sensitive());
     imp.local_search_next.emit_clicked();
-    wait_until("the last result from the second indexed root", || {
-        test.names() == ["cross-disk-500.jpg"]
-    });
+    wait_until(
+        "results from the second indexed root and the unindexed disk",
+        || test.names() == ["cross-disk-500.jpg", "cross-disk-501.jpg"],
+    );
+    wait_until("the search finishes", || !test.window.is_search_running());
     assert!(imp.local_search_previous.is_sensitive());
     assert!(!imp.local_search_next.is_sensitive());
     imp.local_search_previous.emit_clicked();
@@ -120,6 +130,60 @@ fn this_pc_searches_across_local_roots_and_pages_through_every_match() {
         test.window.folder_pane().page() == Some(PanePage::Landing)
     });
     assert!(!imp.local_search_paging.is_visible());
+}
+
+#[gtk::test]
+fn native_search_uses_configured_rules_and_can_bypass_them_for_one_search() {
+    let disks = tempfile::Builder::new()
+        .prefix("search-rules-")
+        .tempdir()
+        .unwrap();
+    let indexed = disks.path().join("indexed");
+    let live = disks.path().join("live");
+    fs::create_dir_all(indexed.join("small")).unwrap();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(indexed.join("name-visible.txt"), b"small but important").unwrap();
+    fs::write(indexed.join("name-excluded.tmp"), b"temporary").unwrap();
+    fs::write(indexed.join("small/name-small.odd"), b"tiny").unwrap();
+    fs::write(live.join("name-live.txt"), b"outside the index").unwrap();
+    fs::write(live.join("name-live.tmp"), b"temporary").unwrap();
+    let test = TestWindow::open_prepared(ox_core::location::PC_URI, |context| {
+        context.update_preferences(
+            ox_core::settings::PreferencesUpdate {
+                search_options: Some(ox_core::settings::SearchOptions {
+                    small_file_folders: indexed.join("small").to_str().unwrap().into(),
+                    ..ox_core::settings::SearchOptions::default()
+                }),
+                ..ox_core::settings::PreferencesUpdate::default()
+            },
+            |_| {},
+        );
+    });
+    test.window
+        .imp()
+        .search_mounts
+        .replace(vec![indexed.clone(), live]);
+    test.start_search_cache();
+    test.index_folder(&ox_core::location::file_uri(&indexed));
+    let entry = test.window.search_box().entry();
+    entry.set_text("name");
+    entry.emit_activate();
+    wait_until("the indexed and live results allowed by the rules", || {
+        test.names() == ["name-live.txt", "name-visible.txt"] && !test.window.is_search_running()
+    });
+
+    test.activate("search-omitted", None);
+    wait_until("the disk search includes omitted names", || {
+        test.names()
+            == [
+                "name-excluded.tmp",
+                "name-live.tmp",
+                "name-live.txt",
+                "name-small.odd",
+                "name-visible.txt",
+            ]
+            && !test.window.is_search_running()
+    });
 }
 
 /// A folder nobody indexed is searched live with its subfolders, and
@@ -339,13 +403,15 @@ fn this_pc_search_shows_a_thumbnail_for_an_indexed_picture() {
 }
 
 /// A folder with only an indexed subfolder shows its own matches and the
-/// cached ones below it (the 1.1.0 fix).
+/// cached ones below it, plus other subfolders on the same local disk.
 ///
 /// parity: SRCH-007, SRCH-012
 #[gtk::test]
-fn a_folder_with_an_indexed_subfolder_shows_both() {
+fn a_folder_with_an_indexed_subfolder_also_searches_unindexed_siblings() {
     let fixture = Fixture::standard();
     fs::write(fixture.path("Documents/notes inside.txt"), b"x").expect("fixture file");
+    fs::create_dir_all(fixture.path("Unindexed/Deep")).unwrap();
+    fs::write(fixture.path("Unindexed/Deep/notes outside.txt"), b"x").unwrap();
     let test = TestWindow::open(&fixture.uri());
     test.show_search_filter_bar(true);
     test.start_search_cache();
@@ -353,14 +419,19 @@ fn a_folder_with_an_indexed_subfolder_shows_both() {
 
     test.search_for("notes");
 
-    assert_eq!(test.names(), ["Notes 2.txt", "Notes 10.txt", "notes inside.txt"]);
-    let strip = test.window.search_strip();
-    assert_eq!(strip.caption(), "Current folder + cached subfolders");
-    assert!(strip.offers_to_cache_folder());
     assert_eq!(
-        strip.shown_note().as_deref(),
-        Some("Other subfolders are not indexed.")
+        test.names(),
+        [
+            "Notes 2.txt",
+            "Notes 10.txt",
+            "notes inside.txt",
+            "notes outside.txt"
+        ]
     );
+    let strip = test.window.search_strip();
+    assert_eq!(strip.caption(), "Current folder + subfolders");
+    assert!(strip.offers_to_cache_folder());
+    assert_eq!(strip.shown_note(), None);
 }
 
 /// parity: SRCH-011

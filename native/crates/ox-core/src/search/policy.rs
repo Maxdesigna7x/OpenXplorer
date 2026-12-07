@@ -8,11 +8,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use gio::prelude::*;
 
 use super::error::SearchError;
 use super::mounts::{mount_for_path, read_mounts, Mount};
+use super::rules::IndexRules;
 use super::scan::ListedItem;
 use super::text::{is_at_or_below, local_path};
 use crate::location::{file_uri, normalise, split_location, unquote_lossy};
@@ -127,6 +129,8 @@ impl RootStorage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IndexScope {
     root: String,
+    rules: Option<Arc<IndexRules>>,
+    include_generated: bool,
     excluded: Vec<String>,
     /// Stops a marker lookup when the scan or update is stopped.
     cancellable: gio::Cancellable,
@@ -193,6 +197,8 @@ impl IndexScope {
     pub(crate) fn for_walk(root: &str, mounts: &[Mount]) -> Self {
         let mut scope = Self {
             root: root.to_owned(),
+            rules: None,
+            include_generated: false,
             excluded: Vec::new(),
             cancellable: gio::Cancellable::new(),
             markers: RefCell::default(),
@@ -217,6 +223,16 @@ impl IndexScope {
     /// This scope, with its marker lookups stopped by `cancellable`.
     pub(crate) fn cancelled_by(mut self, cancellable: &gio::Cancellable) -> Self {
         self.cancellable = cancellable.clone();
+        self
+    }
+
+    pub(crate) fn with_rules(mut self, rules: Arc<IndexRules>) -> Self {
+        self.rules = Some(rules);
+        self
+    }
+
+    pub(crate) fn include_generated(mut self, include: bool) -> Self {
+        self.include_generated = include;
         self
     }
 
@@ -246,7 +262,16 @@ impl IndexScope {
         if self.excluded.iter().any(|excluded| is_at_or_below(uri, excluded)) {
             return false;
         }
-        !self.is_in_named_folder(uri, is_dir)
+        if is_dir
+            && uri != self.root
+            && self
+                .rules
+                .as_ref()
+                .is_some_and(|rules| !rules.allows(uri, "", true, None))
+        {
+            return false;
+        }
+        self.include_generated || !self.is_in_named_folder(uri, is_dir)
     }
 
     /// The items of `batch` that may be indexed, with canonical URIs.
@@ -266,7 +291,12 @@ impl IndexScope {
                 continue;
             }
             item.uri = normalise(&item.uri)?;
-            if self.admits_kind(&item.uri, item.is_dir) {
+            if self.admits_kind(&item.uri, item.is_dir)
+                && self
+                    .rules
+                    .as_ref()
+                    .is_none_or(|rules| rules.allows(&item.uri, &item.name, item.is_dir, item.size))
+            {
                 admitted.push(item);
             }
         }
