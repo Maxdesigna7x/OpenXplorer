@@ -368,7 +368,7 @@ impl ItemPages {
             if let Some(hardware) = &self.hardware {
                 hardware.append(&hardware_rows(mount));
             }
-            self.fill_customize(window, &properties);
+            self.fill_customize(window, &properties, None);
             return;
         }
         window.set_art(Art::for_entry(&properties.entry));
@@ -405,12 +405,19 @@ impl ItemPages {
         if let Some(opens_with) = general.opens_with {
             follow_default_app(window, &opens_with, properties.entry.content_type.clone());
         }
-        self.fill_customize(window, &properties);
+        self.fill_customize(window, &properties, Some(general.icon));
     }
 
-    fn fill_customize(&self, window: &PropertiesWindow, properties: &ItemProperties) {
+    fn fill_customize(
+        &self,
+        window: &PropertiesWindow,
+        properties: &ItemProperties,
+        general_icon: Option<gtk::Box>,
+    ) {
         if let Some(customize) = &self.customize {
-            let tab = super::custom_icon::customize_tab(window, &self.uri, properties.custom_icon.as_deref());
+            let general_icon = general_icon.map(|widget| (widget, Art::for_entry(&properties.entry)));
+            let tab =
+                super::custom_icon::customize_tab(window, &self.uri, &properties.custom_icon, general_icon);
             customize.append(&tab);
         }
     }

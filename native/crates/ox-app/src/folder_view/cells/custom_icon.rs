@@ -26,7 +26,7 @@ use crate::thumbnails::{self, PreviewPolicy};
 /// The metadata key Files stores a custom icon under.
 pub(crate) const CUSTOM_ICON: &str = "metadata::custom-icon";
 /// Files also stores a theme icon name instead of an image URI.
-const CUSTOM_ICON_NAME: &str = "metadata::custom-icon-name";
+pub(crate) const CUSTOM_ICON_NAME: &str = "metadata::custom-icon-name";
 /// Pictures larger than this are not decoded for an icon.
 const MAX_ICON_BYTES: u64 = 16 * 1024 * 1024;
 /// The size a picture is decoded at: the largest icon the views draw.
@@ -41,6 +41,61 @@ thread_local! {
     /// Decoded pictures by their URI.
     static DECODED: RefCell<HashMap<String, gdk::Texture>> = RefCell::new(HashMap::new());
     static DECODING: Rc<thumbnails::Slots> = Rc::new(thumbnails::Slots::new(DECODING_AT_ONCE));
+}
+
+/// An explicit icon stored by OpenXplorer or another file manager.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CustomIcon {
+    pub image: Option<String>,
+    pub name: Option<String>,
+}
+
+impl CustomIcon {
+    pub(crate) fn from_info(info: &gio::FileInfo) -> Self {
+        Self {
+            image: metadata_string(info, CUSTOM_ICON),
+            name: metadata_string(info, CUSTOM_ICON_NAME),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.image.is_none() && self.name.is_none()
+    }
+
+    pub(crate) fn named_icon(
+        &self,
+        display: &gdk::Display,
+        size: i32,
+        scale: i32,
+        direction: gtk::TextDirection,
+    ) -> Option<gtk::IconPaintable> {
+        let name = self.name.as_deref()?;
+        let theme = gtk::IconTheme::for_display(display);
+        theme
+            .has_icon(name)
+            .then(|| theme.lookup_icon(name, &[], size, scale, direction, gtk::IconLookupFlags::empty()))
+    }
+
+    pub(crate) async fn paintable(
+        &self,
+        display: &gdk::Display,
+        size: i32,
+        scale: i32,
+        direction: gtk::TextDirection,
+    ) -> Option<gdk::Paintable> {
+        if let Some(image) = &self.image {
+            if let Some(texture) = icon_texture(image.clone()).await {
+                return Some(texture.upcast());
+            }
+        }
+        self.named_icon(display, size, scale, direction).map(Cast::upcast)
+    }
+}
+
+fn metadata_string(info: &gio::FileInfo, key: &str) -> Option<String> {
+    info.attribute_string(key)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
 }
 
 /// The decoded picture at `icon_uri`, decoding it off the main thread the
@@ -81,6 +136,8 @@ impl FileCell {
         let uri = entry.uri.clone();
         let size = imp.icon_size.get();
         let scale = self.scale_factor().max(1);
+        let display = self.display();
+        let direction = self.direction();
         let pixels = size * scale;
         let preview = previews.request(entry, pixels);
         let cached = preview.as_ref().and_then(thumbnails::cached_preview);
@@ -113,29 +170,7 @@ impl FileCell {
                 Some(own) => own,
                 None => own_pictures(&uri).await,
             };
-            let mut paintable = match own.icon {
-                Some(icon) => icon_texture(icon)
-                    .await
-                    .map(|texture| texture.upcast::<gdk::Paintable>()),
-                None => None,
-            };
-            if let (None, Some(cell), Some(name)) = (&paintable, cell.upgrade(), own.icon_name) {
-                let theme = gtk::IconTheme::for_display(&cell.display());
-                if theme.has_icon(&name) {
-                    paintable = Some(
-                        theme
-                            .lookup_icon(
-                                &name,
-                                &[],
-                                size,
-                                scale,
-                                cell.direction(),
-                                gtk::IconLookupFlags::empty(),
-                            )
-                            .upcast(),
-                    );
-                }
-            }
+            let mut paintable = own.icon.paintable(&display, size, scale, direction).await;
             // A folder's picture sits on the folder at Medium icons and
             // larger, and takes the small icon's place in Details, List
             // and Small icons, as Windows draws it there.
@@ -211,14 +246,13 @@ pub(super) fn forget_own_pictures(uri: &str) {
 /// The custom icon and folder picture assigned to a local item.
 #[derive(Debug, Clone, Default)]
 struct OwnPictures {
-    icon: Option<String>,
-    icon_name: Option<String>,
+    icon: CustomIcon,
     folder_picture: Option<String>,
 }
 
 impl OwnPictures {
     fn is_empty(&self) -> bool {
-        self.icon.is_none() && self.icon_name.is_none() && self.folder_picture.is_none()
+        self.icon.is_empty() && self.folder_picture.is_none()
     }
 }
 
@@ -239,15 +273,9 @@ async fn own_pictures(uri: &str) -> OwnPictures {
     else {
         return OwnPictures::default();
     };
-    let named = |key: &str| {
-        info.attribute_string(key)
-            .filter(|picture| !picture.is_empty())
-            .map(|picture| picture.to_string())
-    };
     let own = OwnPictures {
-        icon: named(CUSTOM_ICON),
-        icon_name: named(CUSTOM_ICON_NAME),
-        folder_picture: named(FOLDER_PICTURE),
+        icon: CustomIcon::from_info(&info),
+        folder_picture: metadata_string(&info, FOLDER_PICTURE),
     };
     OWN_PICTURES.with_borrow_mut(|cache| {
         if cache.len() >= MAX_OWN_PICTURES && !cache.contains_key(uri) {

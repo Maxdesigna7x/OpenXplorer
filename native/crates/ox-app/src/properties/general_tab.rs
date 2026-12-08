@@ -43,7 +43,7 @@ use ox_core::versions::PreviousVersions;
 use super::folder_count::FolderCountRows;
 use super::metadata::{ItemProperties, MountFacts};
 use super::window::{divider, push_button, ApplyFuture, Pending, PropertiesWindow, Rows};
-use crate::icons::{Art, ArtImage};
+use crate::icons::Art;
 
 /// The size of the item's picture beside its name.
 pub(super) const HEADER_ART_SIZE: i32 = 32;
@@ -67,6 +67,7 @@ pub(super) struct GeneralRights {
 /// The General tab's page and the rows a folder count updates.
 pub(super) struct GeneralTab {
     pub page: gtk::Box,
+    pub icon: gtk::Box,
     pub folder_rows: Option<FolderCountRows>,
     /// The Opens with value, read again when the window comes back to
     /// the front after Change....
@@ -90,7 +91,8 @@ pub(super) fn general_tab(
     let is_folder = entry.is_dir;
     let page = super::window::page();
     let edits = GeneralEdits::new(window, properties, rights, Rc::clone(uri), Arc::clone(versions));
-    page.append(&header(properties, &edits));
+    let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    page.append(&header(properties, &edits, &icon));
     page.append(&divider());
 
     let kind = Rows::new();
@@ -169,6 +171,7 @@ pub(super) fn general_tab(
     window.add_pending(Rc::<GeneralEdits>::clone(&edits));
     GeneralTab {
         page,
+        icon,
         folder_rows,
         opens_with,
         edits,
@@ -277,12 +280,18 @@ fn volume_row(mount: &MountFacts, uri: &Rc<RefCell<String>>) -> gtk::Box {
 
 /// The item's picture and its name: a field when it can be renamed,
 /// where Enter presses OK.
-fn header(properties: &ItemProperties, edits: &GeneralEdits) -> gtk::Box {
+fn header(properties: &ItemProperties, edits: &GeneralEdits, icon: &gtk::Box) -> gtk::Box {
     let header = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .css_classes(["properties-header"])
         .build();
-    header.append(&ArtImage::new(Art::for_entry(&properties.entry), HEADER_ART_SIZE));
+    super::custom_icon::show_preview(
+        icon,
+        Art::for_entry(&properties.entry),
+        HEADER_ART_SIZE,
+        &properties.custom_icon,
+    );
+    header.append(icon);
     header.append(&edits.name);
     header
 }

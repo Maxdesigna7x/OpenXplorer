@@ -19,6 +19,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::window::{page, push_button, ApplyFuture, Pending, PropertiesWindow};
+use crate::folder_view::CustomIcon;
 
 /// The size of an icon in the grid, as Windows' Change Icon shows them.
 const ICON_SIZE: i32 = 32;
@@ -127,9 +128,20 @@ fn theme_folder_icons(widget: &impl IsA<gtk::Widget>) -> Vec<(String, gtk::IconP
 pub(super) fn open(
     parent: &PropertiesWindow,
     folder: &str,
-    current: Option<&str>,
+    current: &CustomIcon,
     chosen: impl Fn(String) + 'static,
 ) -> PropertiesWindow {
+    let named = current.named_icon(
+        &WidgetExt::display(parent),
+        ICON_SIZE,
+        parent.scale_factor().max(1),
+        parent.direction(),
+    );
+    let named_uri = named
+        .as_ref()
+        .and_then(gtk::IconPaintable::file)
+        .map(|file| file.uri().to_string());
+    let current = current.image.as_deref().or(named_uri.as_deref());
     let title = ox_core::i18n::format_message("Change Icon for {folder} Folder", &[("folder", folder)]);
     let dialog = PropertiesWindow::dialog_of(parent, &title);
     dialog.hide_apply();

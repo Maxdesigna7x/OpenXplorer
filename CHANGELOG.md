@@ -1,3 +1,7 @@
+# 2.0.24 — 2026-12-07
+
+* **Custom folder icons** from a theme or an image appear in the file view and on the General and Customize tabs in Properties. Restore Default removes either type of assignment.
+
 # 2.0.23 — 2026-12-07
 
 * **Navigation pane** keeps drives folded while you browse. Expanding the current drive or reopening **This PC** in the pane reveals the folder already open. Double-click the sidebar divider to hide the sidebar and keep its width for next time.
