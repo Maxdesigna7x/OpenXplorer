@@ -7339,7 +7339,7 @@ msgid "Could not save the sidebar: {error}"
 msgstr ""
 
 #: crates/ox-app/src/window/sidebar_resizer.rs
-msgid "Drag to resize sidebar · double-click to reset"
+msgid "Drag to resize sidebar · double-click to hide"
 msgstr ""
 
 #: crates/ox-app/src/window/sidebar_resizer.rs
@@ -10431,7 +10431,7 @@ msgid "Brave's downloads, its Save page as and Save as PDF, and its upload dialo
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
-msgid "Collapsed drives stay folded while you browse. Expanding the current drive in the navigation pane reveals the folder already open."
+msgid "Collapsed drives stay folded while you browse. Expanding the current drive in the navigation pane reveals the folder already open. Double-click the sidebar divider to hide the sidebar."
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml

@@ -31,9 +31,6 @@ pub(super) const DEFAULT_SIDEBAR_WIDTH: i32 = 210;
 /// Room the folder pane keeps beside the sidebar (`sidebarLimit` in app.js).
 const FOLDER_PANE_ROOM: i32 = 300;
 
-/// How far from the pane handle a double-click still resets the sidebar.
-const HANDLE_REACH: f64 = 6.0;
-
 /// One preference the user changed in this window.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Preference {
@@ -183,7 +180,6 @@ impl BrowserWindow {
         workspace.set_position(start_sidebar_width(preferences.sidebar_width));
         self.save_sidebar_width_after_drags();
         self.keep_sidebar_within_limit();
-        self.reset_sidebar_on_double_click();
         self.install_sidebar_resizer();
         self.install_sidebar_toggle();
         self.install_initial_width();
@@ -298,26 +294,6 @@ impl BrowserWindow {
         ));
     }
 
-    /// A double-click on the pane handle returns the sidebar to 210 pixels
-    /// and saves that, as the Python app's resizer does.
-    fn reset_sidebar_on_double_click(&self) {
-        let click = gtk::GestureClick::new();
-        click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        click.connect_pressed(glib::clone!(
-            #[weak(rename_to = window)]
-            self,
-            move |_, presses, x, _| {
-                let workspace = window.workspace();
-                let on_handle = (x - f64::from(workspace.position())).abs() <= HANDLE_REACH;
-                if presses == 2 && on_handle {
-                    workspace.set_position(DEFAULT_SIDEBAR_WIDTH);
-                    window.save_preference(Preference::SidebarWidth(DEFAULT_SIDEBAR_WIDTH));
-                }
-            }
-        ));
-        self.workspace().add_controller(click);
-    }
-
     /// Saves the sidebar width when the user finishes dragging it, never
     /// for the window's own layout changes.
     fn save_sidebar_width_after_drags(&self) {
@@ -339,7 +315,7 @@ impl BrowserWindow {
             #[weak(rename_to = paned)]
             workspace,
             move |_, _, _| {
-                if paned.position() != start.get() {
+                if window.sidebar().is_visible() && paned.position() != start.get() {
                     window.save_preference(Preference::SidebarWidth(paned.position()));
                 }
             }

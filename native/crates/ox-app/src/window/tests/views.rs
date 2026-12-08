@@ -13,6 +13,7 @@ use crate::icons::{Art, FileType};
 use crate::test_support::harness::{
     application, descendants, skin, wait_for_frames, wait_until, Fixture, TestWindow, ThemeGuard,
 };
+use crate::test_support::pointer::{screen_point, Button, Pointer};
 use crate::text_size::Step;
 use crate::theme::Skin;
 use crate::window::folder_pane::FolderView;
@@ -323,28 +324,48 @@ fn a_dragged_sidebar_stops_where_the_folder_pane_keeps_its_room() {
     );
 }
 
-/// parity: SIDE-023
+/// parity: SIDE-023, SIDE-024
 #[gtk::test]
-fn a_double_click_on_the_handle_resets_the_sidebar_to_210_and_saves_it() {
+fn double_clicking_the_divider_hides_the_sidebar_and_keeps_its_width() {
+    let mut pointer = Pointer::connect();
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri());
     let workspace = test.window.workspace();
-    workspace.set_position(320);
-    let controllers = workspace.observe_controllers();
-    let clicks = controllers
-        .iter::<gtk::glib::Object>()
-        .filter_map(Result::ok)
-        .filter_map(|controller| controller.downcast::<gtk::GestureClick>().ok());
-    let reset = clicks
-        .into_iter()
-        .find(|click| click.propagation_phase() == gtk::PropagationPhase::Capture)
-        .expect("the workspace hears clicks on its handle");
+    assert!(test.window.sidebar_resizer().request_value(320.0));
+    wait_for_frames(&test.window, 2);
+    assert_eq!(workspace.position(), 320);
+    let handle = test.window.sidebar_handle();
+    let center = || (f64::from(handle.width()) / 2.0, f64::from(handle.height()) / 2.0);
+    let point = screen_point(&mut pointer, &handle, center(), (8, 8));
+    pointer.move_to(point.0, point.1);
 
-    reset.emit_by_name::<()>("pressed", &[&2_i32, &320.0_f64, &10.0_f64]);
+    pointer.press(Button::Primary);
+    pointer.release(Button::Primary);
+    assert!(test.window.sidebar().is_visible());
+    pointer.press(Button::Primary);
+    pointer.release(Button::Primary);
 
-    assert_eq!(workspace.position(), 210);
-    wait_until("the width to be saved", || {
-        test.context.settings_data().preferences.sidebar_width == Some(210)
+    assert!(!test.window.sidebar().is_visible());
+    assert!(test.window.places_button().is_visible());
+    wait_until("the pane visibility to be saved", || {
+        let preferences = test.context.settings_data().preferences;
+        preferences.hide_sidebar && preferences.sidebar_width == Some(320)
+    });
+
+    test.activate("sidebar", None);
+    wait_for_frames(&test.window, 2);
+    assert!(test.window.sidebar().is_visible());
+    assert_eq!(workspace.position(), 320);
+
+    let from = screen_point(&mut pointer, &handle, center(), (8, 8));
+    pointer.move_to(from.0, from.1);
+    pointer.press(Button::Primary);
+    pointer.glide(from, (from.0 + 36, from.1), 8);
+    pointer.release(Button::Primary);
+    let width = workspace.position();
+    assert!(width > 320, "dragging makes the sidebar wider");
+    wait_until("the dragged width to be saved", || {
+        test.context.settings_data().preferences.sidebar_width == u32::try_from(width).ok()
     });
 }
 

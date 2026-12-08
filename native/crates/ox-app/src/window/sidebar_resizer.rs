@@ -3,8 +3,8 @@
 //!
 //! Ports `#sidebar-resizer` and the keys of `setupSidebarResize` in
 //! `v2.0.0:desktop/ui/app.js`. The pointer drags the handle of the workspace's
-//! `GtkPaned`, titled "Drag to resize sidebar · double-click to reset";
-//! dragging and the double-click reset are [`super::preferences`]'.
+//! `GtkPaned`, titled "Drag to resize sidebar · double-click to hide";
+//! double-clicking the handle runs the navigation pane toggle.
 //! GTK gives that handle a generic role it cannot change, so a separator
 //! of no width beside it (`sidebar_resizer` in `window.ui`) stands for it:
 //! it is the Tab stop between the sidebar and the files, named "Resize
@@ -20,11 +20,12 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use super::preferences::{sidebar_widths, Preference, DEFAULT_SIDEBAR_WIDTH};
+use super::window_action::WindowAction;
 use super::BrowserWindow;
 use crate::resizer_control::ResizerControl;
 
 /// The resizer's hover text (`handle.title` in app.js).
-const TOOLTIP: &str = crate::i18n::message_id("Drag to resize sidebar · double-click to reset");
+const TOOLTIP: &str = crate::i18n::message_id("Drag to resize sidebar · double-click to hide");
 
 /// How far an arrow key moves the resizer, and with Shift held.
 const KEY_STEP: i32 = 10;
@@ -60,6 +61,19 @@ impl BrowserWindow {
         };
         handle.set_tooltip_text(Some(ox_core::i18n::gettext_static(TOOLTIP)));
         handle.add_css_class("sidebar-resizer");
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |gesture, presses, _, _| {
+                if presses == 2 {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    WindowAction::Sidebar.activate_from(&window, None);
+                }
+            }
+        ));
+        handle.add_controller(click);
         // The separator speaks for the handle, so screen readers meet the
         // resizer once.
         handle.update_state(&[gtk::accessible::State::Hidden(true)]);

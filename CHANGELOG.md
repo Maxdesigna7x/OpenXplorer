@@ -1,6 +1,6 @@
 # 2.0.23 — 2026-12-07
 
-* **Navigation pane** keeps drives folded while you browse. Expanding the current drive or reopening **This PC** in the pane reveals the folder already open.
+* **Navigation pane** keeps drives folded while you browse. Expanding the current drive or reopening **This PC** in the pane reveals the folder already open. Double-click the sidebar divider to hide the sidebar and keep its width for next time.
 
 # 2.0.22 — 2026-12-07
 

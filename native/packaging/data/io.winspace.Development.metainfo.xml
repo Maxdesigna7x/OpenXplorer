@@ -57,7 +57,7 @@
     "Publishing on Flathub", lists the remaining steps.
   -->
   <releases>
-    <release version="2.0.23" date="2026-12-07" type="stable"><description><p>Collapsed drives stay folded while you browse. Expanding the current drive in the navigation pane reveals the folder already open.</p></description></release>
+    <release version="2.0.23" date="2026-12-07" type="stable"><description><p>Collapsed drives stay folded while you browse. Expanding the current drive in the navigation pane reveals the folder already open. Double-click the sidebar divider to hide the sidebar.</p></description></release>
     <release version="2.0.22" date="2026-12-07" type="stable"><description><p>Search uses a built-in disk index with configurable rules. Folder loading, tab switching and the navigation pane are more responsive.</p></description></release>
     <release version="2.0.21" date="2026-12-06" type="stable"><description><p>This PC keeps its drive tiles and capacity bars while the window is resized.</p></description></release>
     <release version="2.0.20" date="2026-12-05" type="stable"><description><p>Large folders appear in smaller batches, and address bar clipboard shortcuts keep text focus.</p></description></release>
