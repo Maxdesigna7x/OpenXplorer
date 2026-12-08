@@ -29,7 +29,7 @@ mod slots;
 mod thumbnailers;
 mod writer;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -61,7 +61,10 @@ fn making_slots() -> usize {
     cpus.saturating_sub(2).clamp(2, 4)
 }
 /// How many decoded previews are kept (one highest-resolution texture per item version).
-const MAX_KEPT: usize = 1024;
+const MAX_KEPT: usize = 1536;
+/// Maximum number of items prefetched per folder in the background so huge
+/// folders never thrash the in-memory texture cache or disk I/O.
+const MAX_PREFETCH: usize = 512;
 /// How many parent directories are remembered for local-vs-network filesystem checks.
 const MAX_NETWORK_DIRS: usize = 256;
 
@@ -226,9 +229,13 @@ impl PreviewRequest {
 thread_local! {
     static DECODING: Rc<Slots> = Rc::new(Slots::new(decoding_slots()));
     static MAKING: Rc<Slots> = Rc::new(Slots::new(making_slots()));
+    /// Monotonic counter used to evict the least-recently-used textures when
+    /// [`KEPT`] reaches [`MAX_KEPT`], instead of wiping the whole cache.
+    static KEPT_TICK: Cell<u64> = const { Cell::new(0) };
     /// Decoded previews by item and version, keeping the highest resolution
     /// decoded so far so zooming reuses sharp textures without flashing icons.
-    static KEPT: RefCell<HashMap<PreviewKey, (i32, gdk::Texture)>> = RefCell::new(HashMap::new());
+    /// Value is `(last_used_tick, covered_pixels, texture)`.
+    static KEPT: RefCell<HashMap<PreviewKey, (u64, i32, gdk::Texture)>> = RefCell::new(HashMap::new());
     /// Item versions no thumbnail could be made of in this run.
     static FAILED: RefCell<HashSet<(String, Option<u64>)>> = RefCell::new(HashSet::new());
     /// Parent directories already checked for network filesystems.
@@ -241,14 +248,25 @@ thread_local! {
         .collect();
 }
 
+fn next_kept_tick() -> u64 {
+    KEPT_TICK.with(|tick| {
+        let next = tick.get().wrapping_add(1);
+        tick.set(next);
+        next
+    })
+}
+
 /// Returns an already-decoded preview from memory for `request` synchronously,
 /// along with whether its resolution already satisfies `request.pixels`.
 pub(crate) fn cached_preview(request: &PreviewRequest) -> Option<(gdk::Texture, bool)> {
     let key = request.key();
     let wanted = request.pixels.min(ThumbnailFlavor::Large.pixels());
-    KEPT.with_borrow(|kept| {
-        kept.get(&key)
-            .map(|(covered, texture)| (texture.clone(), *covered >= wanted))
+    let tick = next_kept_tick();
+    KEPT.with_borrow_mut(|kept| {
+        kept.get_mut(&key).map(|(last_used, covered, texture)| {
+            *last_used = tick;
+            (texture.clone(), *covered >= wanted)
+        })
     })
 }
 
@@ -258,8 +276,63 @@ pub(crate) fn cached_preview_for_uri(uri: &str) -> Option<gdk::Texture> {
     KEPT.with_borrow(|kept| {
         kept.iter()
             .filter(|((kept_uri, _), _)| kept_uri == uri)
-            .max_by_key(|(_, (covered, _))| *covered)
-            .map(|(_, (_, texture))| texture.clone())
+            .max_by_key(|(_, (_, covered, _))| *covered)
+            .map(|(_, (_, _, texture))| texture.clone())
+    })
+}
+
+/// A cancelable background task that pre-caches previews for all eligible
+/// items in the current folder so scrolling reveals thumbnails immediately.
+#[derive(Debug)]
+pub(crate) struct PreviewPrefetch {
+    cancelled: Rc<Cell<bool>>,
+    handle: Option<glib::JoinHandle<()>>,
+}
+
+impl PreviewPrefetch {
+    /// Stops any remaining background preview work immediately.
+    pub(crate) fn cancel(&mut self) {
+        self.cancelled.set(true);
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for PreviewPrefetch {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Pre-caches up to [`MAX_PREFETCH`] eligible preview requests in the
+/// background at low priority so off-screen images and videos in the current
+/// folder are ready before the user scrolls to them.
+pub(crate) fn prefetch_folder(requests: Vec<PreviewRequest>) -> Option<PreviewPrefetch> {
+    let pending: Vec<PreviewRequest> = requests
+        .into_iter()
+        .filter(|req| !cached_preview(req).is_some_and(|(_, enough)| enough))
+        .take(MAX_PREFETCH)
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let cancelled = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&cancelled);
+    let handle = glib::MainContext::default().spawn_local_with_priority(glib::Priority::LOW, async move {
+        for request in pending {
+            if flag.get() {
+                break;
+            }
+            if cached_preview(&request).is_some_and(|(_, enough)| enough) {
+                continue;
+            }
+            let _ = preview(request).await;
+        }
+    });
+    Some(PreviewPrefetch {
+        cancelled,
+        handle: Some(handle),
     })
 }
 
@@ -285,7 +358,13 @@ fn pixbuf_may_read(content_type: &str, declared: &HashSet<String>) -> bool {
 pub(crate) async fn preview(request: PreviewRequest) -> Option<gdk::Texture> {
     let key = request.key();
     let wanted = request.pixels.min(ThumbnailFlavor::Large.pixels());
-    if let Some((covered, texture)) = KEPT.with_borrow(|kept| kept.get(&key).cloned()) {
+    let hit_tick = next_kept_tick();
+    if let Some((covered, texture)) = KEPT.with_borrow_mut(|kept| {
+        kept.get_mut(&key).map(|(last_used, covered, texture)| {
+            *last_used = hit_tick;
+            (*covered, texture.clone())
+        })
+    }) {
         if covered >= wanted {
             return Some(texture);
         }
@@ -307,15 +386,20 @@ pub(crate) async fn preview(request: PreviewRequest) -> Option<gdk::Texture> {
     } else {
         actual_edge.max(ThumbnailFlavor::Normal.pixels())
     };
+    let store_tick = next_kept_tick();
     KEPT.with_borrow_mut(|kept| {
         if kept.len() >= MAX_KEPT && !kept.contains_key(&key) {
-            kept.clear();
+            let mut ticks: Vec<u64> = kept.values().map(|(tick, _, _)| *tick).collect();
+            let evict_count = (MAX_KEPT / 4).min(ticks.len().saturating_sub(1));
+            let (_, threshold, _) = ticks.select_nth_unstable(evict_count);
+            let cutoff = *threshold;
+            kept.retain(|_, (tick, _, _)| *tick > cutoff);
         }
         let should_store = kept
             .get(&key)
-            .is_none_or(|(existing_covered, _)| covered >= *existing_covered);
+            .is_none_or(|(_, existing_covered, _)| covered >= *existing_covered);
         if should_store {
-            kept.insert(key, (covered, texture.clone()));
+            kept.insert(key, (store_tick, covered, texture.clone()));
         }
     });
     Some(texture)
@@ -1100,5 +1184,44 @@ mod tests {
             "the cache holds no pictures of itself"
         );
         assert!(!started.exists(), "and no program is started for one");
+    }
+
+    #[gtk::test]
+    fn prefetch_folder_populates_cache_for_offscreen_pictures() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let first = folder.path().join("first.png");
+        let second = folder.path().join("second.png");
+        for (path, color) in [(&first, 0x3366_99ff_u32), (&second, 0x9933_66ff_u32)] {
+            let picture = Pixbuf::new(Colorspace::Rgb, false, 8, 200, 120).expect("a picture");
+            picture.fill(color);
+            picture.savev(path, "png", &[]).expect("the picture");
+        }
+        let req_a = request_of(&first, "image/png");
+        let req_b = request_of(&second, "image/png");
+        assert!(cached_preview(&req_a).is_none());
+        assert!(cached_preview(&req_b).is_none());
+
+        let _prefetch = prefetch_folder(vec![req_a.clone(), req_b.clone()])
+            .expect("prefetch starts for uncached pictures");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let ctx = glib::MainContext::default();
+        while std::time::Instant::now() < deadline {
+            if cached_preview(&req_a).is_some_and(|(_, enough)| enough)
+                && cached_preview(&req_b).is_some_and(|(_, enough)| enough)
+            {
+                break;
+            }
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            cached_preview(&req_a).is_some_and(|(_, enough)| enough),
+            "first picture was prefetched into memory"
+        );
+        assert!(
+            cached_preview(&req_b).is_some_and(|(_, enough)| enough),
+            "second picture was prefetched into memory"
+        );
     }
 }

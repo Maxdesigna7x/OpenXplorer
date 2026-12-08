@@ -471,6 +471,11 @@ impl BrowserWindow {
         self.update_details_pane();
         self.show_pane_view_state();
         self.show_beside_pane();
+        if let Some(uri) = self.current_uri() {
+            self.prefetch_folder_previews(&uri);
+        } else {
+            self.imp().preview_prefetch.borrow_mut().take();
+        }
         let pane = self.folder_pane();
         if !already_shown {
             pane.restore_scroll_position(view.scroll);
