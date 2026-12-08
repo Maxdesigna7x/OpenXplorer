@@ -14,6 +14,8 @@
 //! every change is saved. F8, GTK's key to the pane handle, focuses the
 //! separator too, so both ways to the resizer move and save it alike.
 
+use std::cell::Cell;
+
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
@@ -61,19 +63,7 @@ impl BrowserWindow {
         };
         handle.set_tooltip_text(Some(ox_core::i18n::gettext_static(TOOLTIP)));
         handle.add_css_class("sidebar-resizer");
-        let click = gtk::GestureClick::new();
-        click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        click.connect_pressed(glib::clone!(
-            #[weak(rename_to = window)]
-            self,
-            move |gesture, presses, _, _| {
-                if presses == 2 {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    WindowAction::Sidebar.activate_from(&window, None);
-                }
-            }
-        ));
-        handle.add_controller(click);
+        self.install_sidebar_pointer(&handle);
         // The separator speaks for the handle, so screen readers meet the
         // resizer once.
         handle.update_state(&[gtk::accessible::State::Hidden(true)]);
@@ -132,6 +122,88 @@ impl BrowserWindow {
             move |_| window.announce_sidebar_width()
         ));
         self.announce_sidebar_width();
+    }
+
+    fn install_sidebar_pointer(&self, handle: &gtk::Widget) {
+        // GtkPaned claims presses on its handle for dragging. Capture the
+        // pointer events to detect a double-click or save a completed drag.
+        let input = gtk::EventControllerLegacy::new();
+        input.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let last_press = Cell::new(None::<(u32, f64, f64)>);
+        let pressed_width = Cell::new(None);
+        input.connect_event(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            #[weak]
+            handle,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, event| {
+                let primary = event
+                    .downcast_ref::<gdk::ButtonEvent>()
+                    .is_some_and(|event| event.button() == gdk::BUTTON_PRIMARY);
+                if event.event_type() == gdk::EventType::ButtonRelease && primary {
+                    let width = window.workspace().position();
+                    if pressed_width.take().is_some_and(|start| width != start) && handle.is_mapped() {
+                        last_press.set(None);
+                        window.save_preference(Preference::SidebarWidth(width));
+                    }
+                    return glib::Propagation::Proceed;
+                }
+
+                let is_press = event.event_type() == gdk::EventType::ButtonPress;
+                if !is_press
+                    && (event.event_type() != gdk::EventType::MotionNotify || last_press.get().is_none())
+                {
+                    return glib::Propagation::Proceed;
+                }
+                let Some((x, y)) = event.position() else {
+                    return glib::Propagation::Proceed;
+                };
+                let settings = window.settings();
+                let distance = f64::from(settings.gtk_double_click_distance());
+                let nearby = |(_, previous_x, previous_y): (u32, f64, f64)| {
+                    (x - previous_x).abs() <= distance && (y - previous_y).abs() <= distance
+                };
+                if !is_press {
+                    if last_press.get().is_some_and(|press| !nearby(press)) {
+                        last_press.set(None);
+                    }
+                    return glib::Propagation::Proceed;
+                }
+                let previous = last_press.take();
+                if !primary {
+                    return glib::Propagation::Proceed;
+                }
+                pressed_width.set(None);
+                if !handle.is_mapped() {
+                    return glib::Propagation::Proceed;
+                }
+                let Some(bounds) = handle.compute_bounds(&window) else {
+                    return glib::Propagation::Proceed;
+                };
+                let (offset_x, offset_y) = window.surface_transform();
+                let in_handle = (f64::from(bounds.x())..f64::from(bounds.x() + bounds.width()))
+                    .contains(&(x - offset_x))
+                    && (f64::from(bounds.y())..f64::from(bounds.y() + bounds.height()))
+                        .contains(&(y - offset_y));
+                if !in_handle {
+                    return glib::Propagation::Proceed;
+                }
+
+                let time = event.time();
+                let interval = u32::try_from(settings.gtk_double_click_time()).unwrap_or_default();
+                if previous.is_some_and(|press| nearby(press) && time.wrapping_sub(press.0) <= interval) {
+                    WindowAction::Sidebar.activate_from(&window, None);
+                    glib::Propagation::Stop
+                } else {
+                    last_press.set(Some((time, x, y)));
+                    pressed_width.set(Some(window.workspace().position()));
+                    glib::Propagation::Proceed
+                }
+            }
+        ));
+        self.add_controller(input);
     }
 
     /// The resizer's keyboard and screen-reader side.

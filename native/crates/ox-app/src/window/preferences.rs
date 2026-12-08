@@ -9,9 +9,7 @@
 //! and lock. Resetting the layout returns every window's sidebar and
 //! columns to their default widths.
 
-use std::cell::Cell;
 use std::ops::RangeInclusive;
-use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -178,7 +176,6 @@ impl BrowserWindow {
         self.follow_item_preferences();
         let workspace = self.workspace();
         workspace.set_position(start_sidebar_width(preferences.sidebar_width));
-        self.save_sidebar_width_after_drags();
         self.keep_sidebar_within_limit();
         self.install_sidebar_resizer();
         self.install_sidebar_toggle();
@@ -292,35 +289,6 @@ impl BrowserWindow {
                 }
             }
         ));
-    }
-
-    /// Saves the sidebar width when the user finishes dragging it, never
-    /// for the window's own layout changes.
-    fn save_sidebar_width_after_drags(&self) {
-        let workspace = self.workspace();
-        let drag = gtk::GestureDrag::new();
-        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
-        // Where the drag started, shared by its begin and end handlers.
-        let start = Rc::new(Cell::new(0));
-        drag.connect_drag_begin(glib::clone!(
-            #[strong]
-            start,
-            #[weak(rename_to = paned)]
-            workspace,
-            move |_, _, _| start.set(paned.position())
-        ));
-        drag.connect_drag_end(glib::clone!(
-            #[weak(rename_to = window)]
-            self,
-            #[weak(rename_to = paned)]
-            workspace,
-            move |_, _, _| {
-                if window.sidebar().is_visible() && paned.position() != start.get() {
-                    window.save_preference(Preference::SidebarWidth(paned.position()));
-                }
-            }
-        ));
-        workspace.add_controller(drag);
     }
 
     /// Saves one preference. A failure leaves the change in this window and
