@@ -46,6 +46,7 @@ pub mod format;
 pub mod gio_node;
 pub mod grouping;
 pub mod i18n;
+pub mod icon_packs;
 pub mod integration;
 pub mod location;
 pub mod network;

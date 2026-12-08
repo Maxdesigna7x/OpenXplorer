@@ -1184,15 +1184,21 @@ impl Kept {
     }
 }
 
-fn this_pc(page: &gtk::Box, places: &Places, locations: &LocationContext, text_size: TextSize) {
+fn this_pc(
+    page: &gtk::Box,
+    places: &Places,
+    locations: &LocationContext,
+    text_size: TextSize,
+    icon_options: ox_core::settings::IconOptions,
+) {
     let cell = tiles_cell(text_size);
     let pins = places
         .quick_access
         .iter()
         .map(|place| {
             let entry = super::sidebar::entries::place_entry(place, locations);
-            let icon = ArtImage::new(entry.icon, TILES_ICON);
             let uri = &place.uri;
+            let icon = ArtImage::new_for_pin(entry.icon, TILES_ICON, uri, icon_options);
             let key = format!("pin:{uri}");
             let (child, _) = tile_frame(&icon, &place.label, &key, cell);
             child.set_tooltip_text(Some(&entry.tooltip));
@@ -1230,6 +1236,7 @@ pub(super) fn render(
     locations: &LocationContext,
     text_size: TextSize,
     quick_access_expanded: bool,
+    icon_options: ox_core::settings::IconOptions,
 ) {
     // A redraw keeps the selected tile and the keyboard's place.
     let kept = Kept::read(body);
@@ -1244,7 +1251,7 @@ pub(super) fn render(
                     body.add_css_class(Group::QuickAccess.collapsed_class());
                 }
             }
-            this_pc(body, places, locations, text_size);
+            this_pc(body, places, locations, text_size, icon_options);
             select_one_group(body);
             kept.restore(body);
         }

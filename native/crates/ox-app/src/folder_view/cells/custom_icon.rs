@@ -51,6 +51,16 @@ pub(crate) struct CustomIcon {
 }
 
 impl CustomIcon {
+    pub(crate) async fn for_local_uri(uri: &str) -> Self {
+        if !uri.starts_with("file:") {
+            return Self::default();
+        }
+        if let Some(icon) = OWN_PICTURES.with_borrow(|cache| cache.get(uri).map(|own| own.icon.clone())) {
+            return icon;
+        }
+        own_pictures(uri).await.icon
+    }
+
     pub(crate) fn from_info(info: &gio::FileInfo) -> Self {
         Self {
             image: metadata_string(info, CUSTOM_ICON),
@@ -237,7 +247,7 @@ thread_local! {
 
 /// Drops cached custom-icon / folder-picture metadata for `uri` so a change
 /// in Properties is read again.
-pub(super) fn forget_own_pictures(uri: &str) {
+pub(crate) fn forget_own_pictures(uri: &str) {
     OWN_PICTURES.with_borrow_mut(|cache| {
         cache.remove(uri);
     });

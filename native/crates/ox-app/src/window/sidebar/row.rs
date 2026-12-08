@@ -61,6 +61,14 @@ pub(super) struct RowLook {
     /// Mounted drives show a capacity bar (SIDE-018); off, as Windows 11's
     /// navigation pane draws them (SIDE-034).
     pub capacity_bars: bool,
+    pub pin_icons: ox_core::settings::IconOptions,
+}
+
+#[derive(Debug)]
+struct RowIcon {
+    art: Art,
+    size: i32,
+    pin: Option<(String, ox_core::settings::IconOptions)>,
 }
 
 #[derive(Debug)]
@@ -82,13 +90,13 @@ mod imp {
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
 
-    use super::{Art, EjectButton, RowParts, SidebarRowItem};
+    use super::{EjectButton, RowIcon, RowParts, SidebarRowItem};
 
     #[derive(Debug, Default)]
     pub(crate) struct SidebarRow {
         pub(super) parts: OnceCell<RowParts>,
         pub(super) item: RefCell<Option<SidebarRowItem>>,
-        pub(super) icon_cache: Cell<Option<(Art, i32)>>,
+        pub(super) icon_cache: RefCell<Option<RowIcon>>,
         pub(super) capacity_uri: RefCell<Option<String>>,
         pub(super) eject_cache: RefCell<Option<EjectButton>>,
         pub(super) chevron_expanded: Cell<Option<bool>>,
@@ -258,18 +266,34 @@ impl SidebarRow {
             .ok()
             .filter(|chosen| *chosen > 0)
             .unwrap_or(default_size);
-        let icon_key = (entry.icon, size);
-        if imp.icon_cache.get() != Some(icon_key) {
+        let pin = match &entry.target {
+            RowTarget::Location(uri) if entry.section == Section::QuickAccess => Some(uri.as_str()),
+            _ => None,
+        };
+        let wanted_pin = pin.map(|uri| (uri, look.pin_icons));
+        let already_shown = imp.icon_cache.borrow().as_ref().is_some_and(|shown| {
+            shown.art == entry.icon
+                && shown.size == size
+                && shown.pin.as_ref().map(|(uri, options)| (uri.as_str(), *options)) == wanted_pin
+        });
+        if !already_shown {
             while let Some(child) = parts.icon_slot.first_child() {
                 parts.icon_slot.remove(&child);
             }
-            let image = ArtImage::new(entry.icon, size);
+            let image = pin.map_or_else(
+                || ArtImage::new(entry.icon, size),
+                |uri| ArtImage::new_for_pin(entry.icon, size, uri, look.pin_icons),
+            );
             image.add_css_class(icon_class);
             if matches!(entry.icon, Art::Network(_)) {
                 image.set_tooltip_text(Some(&ox_core::i18n::gettext("Network share")));
             }
             parts.icon_slot.append(&image);
-            imp.icon_cache.set(Some(icon_key));
+            imp.icon_cache.replace(Some(RowIcon {
+                art: entry.icon,
+                size,
+                pin: wanted_pin.map(|(uri, options)| (uri.to_owned(), options)),
+            }));
         }
 
         // Name & optional drive capacity bar.

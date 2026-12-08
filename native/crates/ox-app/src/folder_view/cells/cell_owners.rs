@@ -142,6 +142,7 @@ fn item_widget(cell: &gtk::Widget) -> Option<gtk::Widget> {
 #[derive(Debug, Default)]
 pub(crate) struct CellOwners {
     owners: RefCell<Vec<CellOwner>>,
+    icon_options: Cell<ox_core::settings::IconOptions>,
     /// How many owners were left after the cells that went were last
     /// forgotten; see [`CellOwners::register_mapped`].
     alive_after_pruning: Cell<usize>,
@@ -202,6 +203,22 @@ impl CellOwners {
             list_item: list_item.downgrade(),
             positions,
         });
+    }
+
+    pub(crate) fn icon_options(&self) -> ox_core::settings::IconOptions {
+        self.icon_options.get()
+    }
+
+    pub(crate) fn set_icon_options(&self, options: ox_core::settings::IconOptions) {
+        if self.icon_options.replace(options) == options {
+            return;
+        }
+        for (cell, item) in self.owners.borrow().iter().filter_map(CellOwner::bound_cell) {
+            if let Ok(cell) = cell.downcast::<FileCell>() {
+                cell.set_icon_options(options);
+                cell.show_item_art(&item);
+            }
+        }
     }
 
     /// What the tooltips of the rows and tiles name now.

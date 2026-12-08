@@ -4034,6 +4034,75 @@ msgstr ""
 msgid "taskbar panel list switch focus quit"
 msgstr ""
 
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Blue"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Choose a separate color for folders in the Details view."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Color regular folders in the other views and Quick access."
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Could not download icons: {error}"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Custom color…"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Custom folder color"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Download"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Downloading icons…"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Folder color"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Folder color in Details"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Follow the icon theme selected in the desktop."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Green"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Icon theme"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Purple"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "System icon theme"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "The icon download stopped unexpectedly."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Yellow"
+msgstr ""
+
 #: crates/ox-app/src/settings_page/indexed_folders.rs
 msgid "A path relative to the folder you came from, or a share such as \\\\nas\\share."
 msgstr ""
@@ -10504,6 +10573,10 @@ msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml
 msgid "Preview build of OpenXplorer 2.0.2 under its own application ID."
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "Quick access shows assigned folder icons. Appearance adds downloadable icon themes and independent folder colors for Details."
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml

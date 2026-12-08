@@ -209,6 +209,8 @@ impl BrowserWindow {
         let preferences = self.context().settings_data().preferences;
         pane.model().set_show_hidden(preferences.show_hidden);
         pane.owners().set_item_checks(preferences.selection_marker);
+        pane.owners()
+            .set_icon_options(preferences.appearance_options.file_icons);
         pane.details().show_select_all(preferences.selection_marker);
         pane.owners()
             .set_item_checks_take_clicks(!preferences.item_checks_on_ctrl);

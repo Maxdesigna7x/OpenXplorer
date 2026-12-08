@@ -96,6 +96,7 @@ mod imp {
         /// Mounted drives show a capacity bar under their name (SIDE-018),
         /// with Settings' "Show more items in the navigation pane".
         pub(super) capacity_bars: Cell<bool>,
+        pub(super) pin_icons: Cell<ox_core::settings::IconOptions>,
         /// The look the current widgets in `list` were built with.
         pub(super) drawn_look: Cell<Option<RowLook>>,
         /// Which rows show something hidden, in logical row order (SIDE-010).
@@ -862,7 +863,12 @@ impl Sidebar {
         row::RowLook {
             icon_size: self.imp().icon_size.get(),
             capacity_bars: self.imp().capacity_bars.get(),
+            pin_icons: self.imp().pin_icons.get(),
         }
+    }
+
+    pub(super) fn set_pin_icons(&self, options: ox_core::settings::IconOptions) {
+        self.imp().pin_icons.set(options);
     }
 
     /// Draws a capacity bar under each mounted drive from the next time

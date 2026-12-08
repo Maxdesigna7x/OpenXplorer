@@ -350,6 +350,8 @@ impl BrowserWindow {
                 preferences.appearance_options.icon_padding,
             );
             pane.details().set_date_style(date_style(&preferences));
+            pane.owners()
+                .set_icon_options(preferences.appearance_options.file_icons);
             self.update_expandability_for(pane);
         }
         self.follow_hidden_files(preferences.show_hidden);

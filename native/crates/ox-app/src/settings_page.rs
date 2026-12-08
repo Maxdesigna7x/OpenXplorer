@@ -35,6 +35,7 @@ mod default_apps;
 mod files_folders;
 mod general;
 mod group;
+mod icon_appearance;
 mod indexed_folders;
 mod indexing;
 mod info_bubble;

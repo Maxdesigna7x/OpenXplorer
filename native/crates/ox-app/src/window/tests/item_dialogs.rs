@@ -2283,6 +2283,52 @@ fn a_folder_shows_its_named_theme_icon_in_properties_and_in_the_view() {
     window.close();
 }
 
+/// A pin uses its named icon in all three Quick access surfaces.
+#[gtk::test]
+fn quick_access_uses_the_folders_assigned_icon() {
+    let fixture = Fixture::standard();
+    let folder = gtk::gio::File::for_uri(&fixture.uri());
+    folder
+        .set_attribute_string(
+            crate::folder_view::CUSTOM_ICON_NAME,
+            "document-open",
+            gtk::gio::FileQueryInfoFlags::NONE,
+            gtk::gio::Cancellable::NONE,
+        )
+        .expect("assigned icon");
+    let test = TestWindow::open(&fixture.uri());
+    super::home_page::open_quick_access_on_home(&test, true);
+    test.activate("pin-folder", None);
+    wait_until("the pin", || !test.context.settings_data().pins.is_empty());
+
+    let has_icon = |widget: &gtk::Widget| {
+        descendants::<gtk::Image>(widget).iter().any(|image| {
+            image.has_css_class("pin-custom-icon")
+                && image.is_visible()
+                && image
+                    .paintable()
+                    .and_downcast::<gtk::IconPaintable>()
+                    .is_some_and(|icon| {
+                        icon.icon_name().as_deref() == Some(std::path::Path::new("document-open"))
+                    })
+        })
+    };
+    wait_until("the sidebar's assigned icon", || {
+        has_icon(test.window.sidebar().upcast_ref())
+    });
+    for page in [ox_core::location::HOME_URI, ox_core::location::PC_URI] {
+        test.window.navigate(page).expect("landing page");
+        if page == ox_core::location::PC_URI {
+            test.wait_for_listing("This PC");
+            let landing = test.window.folder_pane().landing();
+            super::super::landing::group_headers(landing)[0].emit_clicked();
+        }
+        wait_until(&format!("the assigned icon on {page}"), || {
+            has_icon(test.window.folder_pane().landing().upcast_ref())
+        });
+    }
+}
+
 /// The group box of the Customize tab titled `title`.
 fn group_box(page: &gtk::Widget, title: &str) -> gtk::Widget {
     descendants::<gtk::Frame>(page)

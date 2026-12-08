@@ -1,3 +1,9 @@
+# 2.0.25 — 2026-12-08
+
+* Quick access shows each folder's assigned icon in Home, This PC and the sidebar. The drive tree keeps its existing icons.
+* Appearance offers the system icon theme, Papirus Dark, Numix and Flat Remix Blue. Download missing packs directly from their upstream repositories.
+* Choose preset or custom folder colors. Details has its own color and defaults to white.
+
 # 2.0.24 — 2026-12-07
 
 * **Custom folder icons** from a theme or an image appear in the file view and on the General and Customize tabs in Properties. Restore Default removes either type of assignment.
