@@ -16,8 +16,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use ox_core::settings::{ContextMenu, PreferencesUpdate, StripPosition, Theme};
 
-use super::bindings::{position_u32, Choice, PreferenceBinding};
-use super::choice_list::ChoiceButton;
+use super::bindings::{Choice, PreferenceBinding};
 use super::group::SettingsGroup;
 use super::pages::Category;
 use super::parts;
@@ -188,6 +187,8 @@ pub(super) fn build(page: &SettingsPage) -> SettingsSection {
     appearance
 }
 
+use super::visuals;
+
 /// The theme, the text size and the font.
 fn theme_group(page: &SettingsPage) -> SettingsGroup {
     let group = SettingsGroup::new(&ox_core::i18n::gettext("Theme"));
@@ -196,7 +197,7 @@ fn theme_group(page: &SettingsPage) -> SettingsGroup {
     row.set_roomy_layout(RowLayout::ControlsBelow);
     group.add_row(&row);
     let text_size = SettingRow::new(TEXT_SIZE);
-    text_size.add_control(&text_size_choice(page), ControlName::RowTitle);
+    text_size.add_control(&text_size_slider(page), ControlName::RowTitle);
     group.add_row(&text_size);
     group.add_row(&desktop_font_row(page));
     group
@@ -306,6 +307,7 @@ fn theme_preview() -> gtk::Box {
 /// "Right-click menu": the menu's style.
 fn right_click_menu_row(page: &SettingsPage) -> SettingRow {
     let menu = SettingRow::new(RIGHT_CLICK_MENU);
+    menu.set_info_visual(&visuals::context_menu_preview());
     let binding = PreferenceBinding {
         read: |preferences| preferences.context_menu,
         write: |style| PreferencesUpdate {
@@ -326,6 +328,7 @@ fn right_click_menu_row(page: &SettingsPage) -> SettingRow {
 /// Every compact menu reads it when it opens (`src/window/menu_popover`).
 fn menu_buttons_row(page: &SettingsPage) -> SettingRow {
     let row = SettingRow::new(MENU_BUTTONS);
+    row.set_info_visual(&visuals::context_menu_preview());
     let binding = PreferenceBinding {
         read: |preferences| preferences.strip_position,
         write: |position| PreferencesUpdate {
@@ -356,56 +359,138 @@ fn shift_f10_row(page: &SettingsPage) -> SettingRow {
     row
 }
 
-/// "Use the desktop font": the switch saves the choice and the skin draws
-/// it in every window at once.
+/// "Use the desktop font": driven directly from [`Skin::uses_desktop_font`]
+/// so toggling updates the skin immediately and saves asynchronously without
+/// `TEXT_SIZE_CHANGED` reverting the switch to stale preference data.
 fn desktop_font_row(page: &SettingsPage) -> SettingRow {
     let row = SettingRow::new(DESKTOP_FONT);
-    let switch = page.preference_switch(PreferenceBinding {
-        read: |preferences| preferences.desktop_font,
-        write: |on| PreferencesUpdate {
-            desktop_font: Some(on),
-            ..PreferencesUpdate::default()
-        },
-    });
     let skin = page.context().skin().clone();
-    switch.connect_active_notify(move |switch| skin.set_uses_desktop_font(switch.is_active()));
+    let family = skin.desktop_font_family();
+    if let Some(ref family_name) = family {
+        row.set_description(&ox_core::i18n::format_message(
+            "Desktop font: {font}",
+            &[("font", family_name)],
+        ));
+    }
+    row.set_info_visual(&visuals::desktop_font_preview(family.as_deref()));
+
+    let switch = parts::switch();
+    page.follow_preferences(glib::clone!(
+        #[weak]
+        switch,
+        #[weak]
+        skin,
+        move |_| {
+            switch.set_active(skin.uses_desktop_font());
+        }
+    ));
+    switch.connect_active_notify(glib::clone!(
+        #[weak]
+        page,
+        #[weak]
+        skin,
+        move |switch| {
+            if !page.is_user_change() {
+                return;
+            }
+            let on = switch.is_active();
+            skin.set_uses_desktop_font(on);
+            page.save_preferences(PreferencesUpdate {
+                desktop_font: Some(on),
+                ..PreferencesUpdate::default()
+            });
+        }
+    ));
     row.add_control(&switch, ControlName::RowTitle);
     row
 }
 
-/// The text sizes of text-size.js, 100% marked as the default. The skin
-/// draws the chosen size in every window at once, and the choice is
-/// saved; a size changed with Ctrl+plus shows here too.
-fn text_size_choice(page: &SettingsPage) -> gtk::MenuButton {
+/// Discrete stepped slider for text sizes (80%..200%, snapping strictly to
+/// the supported levels with no intermediate values) paired with a live
+/// percentage label beside it.
+fn text_size_slider(page: &SettingsPage) -> gtk::Box {
     let sizes: Vec<TextSize> = TextSize::all().collect();
-    let labels: Vec<String> = sizes.iter().map(|size| text_size_label(*size)).collect();
-    let drop_down = ChoiceButton::new(&labels);
-    let list = drop_down.choices.clone();
+    let max_index = (sizes.len().saturating_sub(1)) as f64;
+    let adjustment = gtk::Adjustment::new(0.0, 0.0, max_index, 1.0, 1.0, 0.0);
+    let scale = gtk::Scale::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .adjustment(&adjustment)
+        .digits(0)
+        .round_digits(0)
+        .draw_value(false)
+        .width_request(196)
+        .valign(gtk::Align::Center)
+        .css_classes(["settings-slider", "text-size-slider"])
+        .build();
+    for (index, size) in sizes.iter().enumerate() {
+        let mark_label = (*size == TextSize::DEFAULT).then_some("•");
+        scale.add_mark(index as f64, gtk::PositionType::Bottom, mark_label);
+    }
+    let readout = gtk::Label::builder()
+        .xalign(1.0)
+        .width_chars(14)
+        .valign(gtk::Align::Center)
+        .css_classes(["slider-readout"])
+        .build();
+
     let skin = page.context().skin().clone();
     let shown_sizes = sizes.clone();
     page.follow_preferences(glib::clone!(
         #[weak]
-        list,
+        scale,
+        #[weak]
+        readout,
         #[weak]
         skin,
         move |_| {
-            let position = shown_sizes.iter().position(|size| *size == skin.text_size());
-            list.set_selected(position_u32(position.unwrap_or_default()));
+            let current = skin.text_size();
+            let index = shown_sizes
+                .iter()
+                .position(|size| *size == current)
+                .unwrap_or_default();
+            scale.set_value(index as f64);
+            readout.set_text(&text_size_label(current));
         }
     ));
-    list.connect_selected_notify(glib::clone!(
+
+    scale.connect_value_changed(glib::clone!(
         #[weak]
         page,
-        move |list| {
+        #[weak]
+        readout,
+        move |scale| {
+            let snapped = scale
+                .value()
+                .round()
+                .clamp(0.0, (sizes.len().saturating_sub(1)) as f64);
+            if (scale.value() - snapped).abs() > f64::EPSILON {
+                scale.set_value(snapped);
+                return;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let index = snapped as usize;
+            let Some(&size) = sizes.get(index) else {
+                return;
+            };
+            readout.set_text(&text_size_label(size));
             if !page.is_user_change() {
                 return;
             }
-            if let Some(size) = sizes.get(list.selected() as usize) {
-                choose_text_size(&page, *size);
+            if page.context().skin().text_size() != size {
+                choose_text_size(&page, size);
             }
         }
     ));
-    drop_down.button
+
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .valign(gtk::Align::Center)
+        .css_classes(["slider-control"])
+        .build();
+    container.append(&scale);
+    container.append(&readout);
+    container
 }
 
 /// "125%", or "100% (default)" (`textSizeControls`).
@@ -433,7 +518,9 @@ fn choose_text_size(page: &SettingsPage, size: TextSize) {
 /// Shift+F10's menu and the pane widths.
 fn layout_group(page: &SettingsPage) -> SettingsGroup {
     let group = SettingsGroup::new(&ox_core::i18n::gettext("Layout"));
-    group.add_row(&super::files_folders::compact_view_row(page));
+    let compact = super::files_folders::compact_view_row(page);
+    compact.set_info_visual(&visuals::compact_view_preview());
+    group.add_row(&compact);
     let animate = SettingRow::new(ANIMATE_VIEW_ZOOM);
     let binding = PreferenceBinding {
         read: |preferences| preferences.animate_view_zoom,
@@ -456,6 +543,7 @@ fn layout_group(page: &SettingsPage) -> SettingsGroup {
     group.add_row(&animate_resize);
     group.add_row(&animation_duration_row(page));
     let arrows = SettingRow::new(HIDE_EXPAND_ARROWS);
+    arrows.set_info_visual(&visuals::expand_arrows_preview());
     let binding = PreferenceBinding {
         read: |preferences| preferences.hide_expand_arrows,
         write: |hidden| PreferencesUpdate {
@@ -466,6 +554,7 @@ fn layout_group(page: &SettingsPage) -> SettingsGroup {
     arrows.add_control(&page.preference_switch(binding), ControlName::RowTitle);
     group.add_row(&arrows);
     let pane_items = SettingRow::new(MORE_NAVIGATION_PANE_ITEMS);
+    pane_items.set_info_visual(&visuals::more_sidebar_items_preview());
     let binding = PreferenceBinding {
         read: |preferences| preferences.more_navigation_pane_items,
         write: |on| PreferencesUpdate {

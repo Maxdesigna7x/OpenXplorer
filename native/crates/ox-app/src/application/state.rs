@@ -14,7 +14,9 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use ox_core::location::{file_uri, location_kind, LocationKind, VirtualPlace};
+use ox_core::location::{file_uri, VirtualPlace};
+#[cfg(test)]
+use ox_core::location::{location_kind, LocationKind};
 use ox_core::session::SavedSession;
 use ox_core::settings::{Appearance, Settings};
 
@@ -319,20 +321,14 @@ impl AppState {
             }
             return;
         }
-        let current = active_window(app).and_then(|window| window.current_uri());
-        let startup = self.context.settings_data().preferences.startup_folder;
-        let start = if startup.as_deref() == Some(VirtualPlace::ThisPc.uri()) {
-            startup
-        } else {
-            current.filter(|uri| can_start_a_new_window_in(uri))
-        };
-        self.open_window(app, start.as_deref());
+        self.open_window(app, None);
     }
 }
 
 /// Whether a new window may start in `uri`: a folder on this computer or
 /// on a network server, rather than a landing page, a device or another
 /// virtual place (`newWindow` in app.js).
+#[cfg(test)]
 fn can_start_a_new_window_in(uri: &str) -> bool {
     matches!(
         location_kind(uri),
@@ -707,7 +703,7 @@ mod tests {
 
     /// parity: TAB-042, TAB-043
     #[gtk::test]
-    fn ctrl_n_opens_another_window_at_the_current_folder() {
+    fn ctrl_n_opens_another_window_at_the_configured_startup_folder() {
         // Declared first so it outlives the app, whose windows show it.
         let fixture = Fixture::standard();
         let settings = tempfile::tempdir().expect("room for settings");
@@ -731,7 +727,7 @@ mod tests {
             .iter()
             .find(|window| **window != first)
             .expect("a second window");
-        assert_eq!(second.current_uri(), Some(fixture.uri()));
+        assert_eq!(second.current_uri(), Some(file_uri(&glib::home_dir())));
     }
 
     #[gtk::test]

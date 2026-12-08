@@ -30,11 +30,11 @@ use crate::picture_guard::{self, Limits, Refusal};
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// The art above the controls of an audio file.
 const AUDIO_ART_SIZE: i32 = 64;
-/// The largest picture or player the preview area holds: the width of
-/// the widest pane inside its padding, and a height that leaves room for
-/// the Details rows, as Windows' pane does.
-const PREVIEW_WIDTH: i32 = 216;
-const PREVIEW_HEIGHT: i32 = 180;
+/// Decoding bounds wide enough to stay sharp when the user widens the Details pane.
+const PREVIEW_WIDTH: i32 = 440;
+const PREVIEW_HEIGHT: i32 = 340;
+/// Default visual height of a video stage inside the Details pane.
+const VIDEO_STAGE_HEIGHT: i32 = 210;
 
 impl DetailsPane {
     /// Shows `media` in the preview area, or the item's art without one.
@@ -55,10 +55,51 @@ impl DetailsPane {
         }
         let generation = imp.media_generation.get().wrapping_add(1);
         imp.media_generation.set(generation);
-        self.set_preview_widget(None);
         let Some(media) = media else {
+            self.set_preview_widget(None);
             return;
         };
+
+        // Synchronous fast-path: if the main folder view already decoded a
+        // thumbnail or composed a folder preview in memory, show it immediately
+        // so switching selection never flashes the default placeholder icon.
+        let showed_cached = match media {
+            MediaPreview::Image { path, .. } => {
+                let uri = gio::File::for_path(path).uri().to_string();
+                if let Some(tex) = crate::thumbnails::cached_preview_for_uri(&uri) {
+                    self.show_paintable_preview(tex.upcast_ref(), tex.width(), tex.height());
+                    true
+                } else {
+                    false
+                }
+            }
+            MediaPreview::Document { uri } => {
+                if let Some(tex) = crate::thumbnails::cached_preview_for_uri(uri) {
+                    self.show_paintable_preview(tex.upcast_ref(), tex.width(), tex.height());
+                    true
+                } else {
+                    false
+                }
+            }
+            MediaPreview::Folder { uri } => {
+                let rgb = imp
+                    .icon_options
+                    .get()
+                    .folder_color
+                    .unwrap_or(crate::icons::folder_art::DEFAULT_FOLDER_COLOR);
+                if let Some(paintable) = crate::thumbnails::folder_preview::cached_for_uri(uri, rgb) {
+                    self.show_folder_preview_paintable(&paintable);
+                    true
+                } else {
+                    false
+                }
+            }
+            MediaPreview::Recording { .. } => false,
+        };
+        if !showed_cached {
+            self.set_preview_widget(None);
+        }
+
         match media {
             MediaPreview::Image { path, size } if *size <= MAX_IMAGE_BYTES => {
                 self.load_picture(generation, Some(path.clone()), None, true);
@@ -80,6 +121,32 @@ impl DetailsPane {
         }
     }
 
+    fn show_paintable_preview(&self, paintable: &gdk::Paintable, width: i32, height: i32) {
+        let picture = gtk::Picture::for_paintable(paintable);
+        picture.set_content_fit(gtk::ContentFit::Contain);
+        picture.set_can_shrink(true);
+        picture.set_hexpand(true);
+        picture.set_size_request(-1, preview_height(width, height));
+        picture.add_css_class("detail-picture");
+        picture.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::gettext(
+            "Preview",
+        ))]);
+        self.set_preview_widget(Some(picture.upcast_ref()));
+    }
+
+    fn show_folder_preview_paintable(&self, paintable: &gdk::Paintable) {
+        let picture = gtk::Picture::for_paintable(paintable);
+        picture.set_content_fit(gtk::ContentFit::Contain);
+        picture.set_can_shrink(true);
+        picture.set_halign(gtk::Align::Center);
+        picture.set_size_request(120, 120);
+        picture.add_css_class("detail-folder-preview");
+        picture.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::gettext(
+            "Preview",
+        ))]);
+        self.set_preview_widget(Some(picture.upcast_ref()));
+    }
+
     /// Puts `widget` in the preview area in place of the art, or the art
     /// back for `None`.
     pub(super) fn set_preview_widget(&self, widget: Option<&gtk::Widget>) {
@@ -89,25 +156,64 @@ impl DetailsPane {
         if imp.preview_area.center_widget().as_ref() != Some(widget) {
             imp.preview_area.set_center_widget(Some(widget));
         }
-        // A picture of the content takes the height its shape needs; the
-        // art keeps the area's own height.
         let is_picture = widget.is::<gtk::Picture>();
         crate::window::widget_tree::toggle_class(&*imp.preview_area, "has-picture", is_picture);
     }
 
-    /// Reads the picture of the folder at `uri` ([`folder_picture`]) and
-    /// shows it, if the selection is still `generation`'s; the folder
-    /// keeps its art without one.
+    /// Shows the folder's custom icon, explicit folder picture, or layered
+    /// Windows 11-style open/paper folder preview matching the large icon view.
     fn load_folder_picture(&self, generation: u64, uri: String) {
         let pane = self.downgrade();
+        let display = self.display();
+        let scale = self.scale_factor().max(1);
+        let direction = self.direction();
+        let options = self.imp().icon_options.get();
+        let rgb = options
+            .folder_color
+            .unwrap_or(crate::icons::folder_art::DEFAULT_FOLDER_COLOR);
         glib::spawn_future_local(async move {
+            // 1. Custom icon takes priority (matches the folder view).
+            let custom = crate::folder_view::cells::CustomIcon::for_local_uri(&uri).await;
+            if let Some(paintable) = custom.paintable(&display, 120, scale, direction).await {
+                if let Some(pane) = pane.upgrade() {
+                    if pane.imp().media_generation.get() == generation {
+                        pane.show_folder_preview_paintable(&paintable);
+                    }
+                }
+                return;
+            }
+            // 2. Explicit metadata::folder-picture.
             let picture = folder_picture(&uri).await;
             let Some(pane) = pane.upgrade() else {
                 return;
             };
-            let path = picture.and_then(|picture| local_picture_path(&picture));
-            if pane.imp().media_generation.get() == generation && path.is_some() {
-                pane.load_picture(generation, path, None, false);
+            if pane.imp().media_generation.get() != generation {
+                return;
+            }
+            if let Some(path) = picture.and_then(|picture| local_picture_path(&picture)) {
+                pane.load_picture(generation, Some(path), None, false);
+                return;
+            }
+            // 3. Layered Windows 11 folder preview (paper sheet or media thumbnail).
+            let use_vector = options.theme == ox_core::settings::IconThemeChoice::Desktop
+                || options.folder_color.is_some();
+            if use_vector {
+                let policy = crate::thumbnails::PreviewPolicy {
+                    shown: true,
+                    remote: false,
+                    size_limit: Some(ox_core::settings::PREVIEW_SIZE_LIMIT),
+                    pictures: true,
+                    videos: true,
+                    documents: false,
+                };
+                let pixels = (128 * scale).clamp(128, 256);
+                if let Some(paintable) =
+                    crate::thumbnails::folder_preview::resolve(uri, None, rgb, pixels, policy).await
+                {
+                    if pane.imp().media_generation.get() == generation {
+                        pane.show_folder_preview_paintable(&paintable);
+                    }
+                }
             }
         });
     }
@@ -198,18 +304,7 @@ impl DetailsPane {
             let Some(texture) = texture else {
                 return;
             };
-            let picture = gtk::Picture::for_paintable(&texture);
-            picture.set_content_fit(gtk::ContentFit::Contain);
-            // As wide as the pane allows, which is narrower in a narrow
-            // window: the picture shrinks with it, never widening it.
-            picture.set_can_shrink(true);
-            picture.set_hexpand(true);
-            picture.set_size_request(-1, preview_height(texture.width(), texture.height()));
-            picture.add_css_class("detail-picture");
-            picture.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::gettext(
-                "Preview",
-            ))]);
-            pane.set_preview_widget(Some(picture.upcast_ref()));
+            pane.show_paintable_preview(texture.upcast_ref(), texture.width(), texture.height());
         });
     }
 
@@ -241,10 +336,77 @@ impl DetailsPane {
     fn show_player(&self, path: &std::path::Path, is_video: bool, art: Art) {
         let stream = gtk::MediaFile::for_filename(path);
         let player: gtk::Widget = if is_video {
-            let video = gtk::Video::builder().media_stream(&stream).build();
-            video.set_hexpand(true);
-            video.set_size_request(-1, PREVIEW_HEIGHT);
-            video.upcast()
+            let column = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(6)
+                .hexpand(true)
+                .css_classes(["detail-video-box"])
+                .build();
+
+            // Aspect-ratio-preserving video surface inside a dark letterbox stage.
+            let picture = gtk::Picture::for_paintable(&stream);
+            picture.set_content_fit(gtk::ContentFit::Contain);
+            picture.set_can_shrink(true);
+            picture.set_hexpand(true);
+            picture.set_vexpand(true);
+            picture.set_size_request(-1, VIDEO_STAGE_HEIGHT);
+
+            let play_btn = gtk::Button::builder()
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .css_classes(["detail-video-play"])
+                .build();
+            play_btn.set_child(Some(
+                &gtk::Label::builder()
+                    .label("▶")
+                    .css_classes(["detail-video-play-glyph"])
+                    .build(),
+            ));
+            play_btn.connect_clicked(glib::clone!(
+                #[weak]
+                stream,
+                move |_| {
+                    if stream.is_playing() {
+                        stream.pause();
+                    } else {
+                        stream.play();
+                    }
+                }
+            ));
+            stream.connect_playing_notify(glib::clone!(
+                #[weak]
+                play_btn,
+                move |s| play_btn.set_visible(!s.is_playing())
+            ));
+
+            let click = gtk::GestureClick::new();
+            click.connect_released(glib::clone!(
+                #[weak]
+                stream,
+                move |_, _, _, _| {
+                    if stream.is_playing() {
+                        stream.pause();
+                    } else {
+                        stream.play();
+                    }
+                }
+            ));
+            picture.add_controller(click);
+
+            let stage = gtk::Overlay::builder()
+                .child(&picture)
+                .hexpand(true)
+                .overflow(gtk::Overflow::Hidden)
+                .css_classes(["detail-video-stage"])
+                .build();
+            stage.add_overlay(&play_btn);
+
+            let controls = gtk::MediaControls::new(Some(&stream));
+            controls.add_css_class("detail-video-controls");
+
+            column.append(&stage);
+            column.append(&controls);
+            column.upcast()
         } else {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
             column.append(&ArtImage::new(art, AUDIO_ART_SIZE));

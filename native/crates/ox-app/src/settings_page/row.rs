@@ -146,6 +146,13 @@ impl SettingRow {
         let _ = imp.info.set(info);
     }
 
+    /// Attaches a visual preview widget to the row's ⓘ hover bubble.
+    pub(crate) fn set_info_visual(&self, visual: &impl IsA<gtk::Widget>) {
+        if let Some(info) = self.imp().info.get() {
+            info.set_visual(visual);
+        }
+    }
+
     /// The ⓘ with the row's details, when it has any.
     #[cfg(test)]
     pub(crate) fn info(&self) -> Option<&InfoBubble> {

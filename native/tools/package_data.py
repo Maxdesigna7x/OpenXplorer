@@ -34,7 +34,7 @@ CARGO_MANIFEST = NATIVE / 'Cargo.toml'
 # The launcher icon is the Fluent Emoji file folder the app shows for
 # folders, byte for byte (crates/ox-app/resources/icons/SOURCES.md): the
 # owner's rule is that every icon is an unmodified Fluent file.
-APP_ICON = NATIVE / 'crates/ox-app/resources/icons/hicolor/scalable/places/ox-file-folder-flat.svg'
+APP_ICON = NATIVE / 'crates/ox-app/resources/icons/hicolor/scalable/apps/ox-app-icon.svg'
 
 # The D-Bus activation file; build_service_file fills in its placeholders.
 DBUS_SERVICE_TEMPLATE = PACKAGING_DATA / 'dbus-service.in'

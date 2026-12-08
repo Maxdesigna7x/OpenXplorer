@@ -238,6 +238,16 @@ impl Skin {
         self.draw_text();
     }
 
+    /// Whether text currently uses the desktop's font instead of the Windows stack.
+    pub(crate) fn uses_desktop_font(&self) -> bool {
+        self.imp().uses_desktop_font.get()
+    }
+
+    /// The desktop's interface font family (e.g. "Inter" or "Noto Sans"), if known.
+    pub(crate) fn desktop_font_family(&self) -> Option<String> {
+        self.imp().desktop_text.borrow().family.clone()
+    }
+
     /// Uses the desktop's font, or the Windows font stack, and redraws text.
     pub(crate) fn set_uses_desktop_font(&self, uses_desktop_font: bool) {
         if self.imp().uses_desktop_font.replace(uses_desktop_font) != uses_desktop_font {

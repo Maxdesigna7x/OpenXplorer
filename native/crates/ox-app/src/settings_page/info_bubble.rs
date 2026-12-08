@@ -73,13 +73,16 @@ const INFO_GLYPH: i32 = 14;
 /// How wide the bubble's text grows, in characters, before it wraps.
 const BUBBLE_CHARS: i32 = 44;
 
-/// An ⓘ named after `title` whose bubble says `details`.
+/// An ⓘ named after `title` whose bubble says `details`, with an optional
+/// visual illustration above the text.
 #[derive(Debug, Clone)]
 pub(crate) struct InfoBubble {
     /// The ⓘ.
     button: InfoButton,
     /// The bubble.
     popover: gtk::Popover,
+    /// The bubble's vertical container (optional visual + text).
+    body: gtk::Box,
     /// The text in the bubble.
     text: gtk::Label,
 }
@@ -94,10 +97,16 @@ impl InfoBubble {
             .max_width_chars(BUBBLE_CHARS)
             .css_classes(["info-bubble-text"])
             .build();
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["info-bubble-body"])
+            .build();
+        body.append(&text);
         // The bubble opens and closes with the pointer and the keyboard,
         // so it never takes the keyboard or a click from the page.
         let popover = gtk::Popover::builder()
-            .child(&text)
+            .child(&body)
             .autohide(false)
             .css_classes(["info-bubble"])
             .build();
@@ -122,10 +131,22 @@ impl InfoBubble {
         let bubble = Self {
             button,
             popover,
+            body,
             text,
         };
         bubble.open_on_hover_and_focus();
         bubble
+    }
+
+    /// Places a visual diagram or preview above the text in the bubble.
+    pub(crate) fn set_visual(&self, visual: &impl IsA<gtk::Widget>) {
+        let frame = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["info-bubble-visual"])
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        frame.append(visual);
+        self.body.prepend(&frame);
     }
 
     /// The ⓘ, to put after the setting's name.

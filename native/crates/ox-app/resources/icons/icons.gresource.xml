@@ -134,6 +134,7 @@
     <file>scalable/status/ox-star-20-symbolic.svg</file>
     <file>scalable/status/ox-warning-32-color.svg</file>
     <file>scalable/status/ox-weather-moon-20-symbolic.svg</file>
+    <file>scalable/apps/ox-app-icon.svg</file>
     <file>scalable/status/ox-weather-sunny-20-symbolic.svg</file>
   </gresource>
 </gresources>

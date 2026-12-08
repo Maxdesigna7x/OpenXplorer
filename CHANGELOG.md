@@ -1,3 +1,7 @@
+# 2.0.26 — 2026-12-08
+
+* Redesign Settings, layered vector folders, and Details pane
+
 # 2.0.25 — 2026-12-08
 
 * Quick access shows each folder's assigned icon in Home, This PC and the sidebar. The drive tree keeps its existing icons.

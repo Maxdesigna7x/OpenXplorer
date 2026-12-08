@@ -158,105 +158,119 @@
                               </object>
                             </child>
                             <child>
-                              <!-- The search strip sits above the columns
-                                   (#search-info in index.html). -->
-                              <object class="GtkBox">
-                                <property name="orientation">vertical</property>
+                              <object class="GtkPaned" id="details_split">
+                                <property name="orientation">horizontal</property>
                                 <property name="hexpand">true</property>
-                                <child>
-                                  <object class="OxSearchInfoStrip" id="search_strip"/>
-                                </child>
-                                <child>
-                                  <object class="GtkBox" id="local_search_paging">
-                                    <property name="visible">false</property>
-                                    <property name="spacing">8</property>
-                                    <property name="margin-start">12</property>
-                                    <property name="margin-end">12</property>
-                                    <property name="margin-top">4</property>
-                                    <property name="margin-bottom">4</property>
+                                <property name="wide-handle">true</property>
+                                <property name="resize-start-child">true</property>
+                                <property name="resize-end-child">false</property>
+                                <property name="shrink-start-child">false</property>
+                                <property name="shrink-end-child">false</property>
+                                <style>
+                                  <class name="details-split"/>
+                                </style>
+                                <property name="start-child">
+                                  <!-- The search strip sits above the columns
+                                       (#search-info in index.html). -->
+                                  <object class="GtkBox">
+                                    <property name="orientation">vertical</property>
+                                    <property name="hexpand">true</property>
                                     <child>
-                                      <object class="GtkLabel" id="local_search_page">
-                                        <property name="hexpand">true</property>
-                                        <property name="xalign">0</property>
-                                      </object>
+                                      <object class="OxSearchInfoStrip" id="search_strip"/>
                                     </child>
                                     <child>
-                                      <object class="GtkButton" id="local_search_settings">
-                                        <property name="label" translatable="yes">Indexed folders</property>
-                                      </object>
-                                    </child>
-                                    <child>
-                                      <object class="GtkButton" id="local_search_previous">
-                                        <property name="label" translatable="yes">Previous results</property>
-                                      </object>
-                                    </child>
-                                    <child>
-                                      <object class="GtkButton" id="local_search_next">
-                                        <property name="label" translatable="yes">Next results</property>
-                                      </object>
-                                    </child>
-                                  </object>
-                                </child>
-                                <child>
-                                  <!-- The folder pane, and a second one
-                                       beside it while the tab is split
-                                       (VIEW-059, split_view.rs). -->
-                                  <object class="GtkPaned" id="pane_split">
-                                    <style>
-                                      <class name="pane-split"/>
-                                    </style>
-                                    <property name="shrink-start-child">false</property>
-                                    <property name="shrink-end-child">false</property>
-                                    <property name="start-child">
-                                      <object class="GtkBox" id="start_pane_column">
-                                        <property name="orientation">vertical</property>
-                                        <child>
-                                          <object class="GtkLabel" id="start_pane_caption">
-                                            <property name="visible">false</property>
-                                            <property name="xalign">0</property>
-                                            <property name="ellipsize">middle</property>
-                                            <style>
-                                              <class name="pane-caption"/>
-                                            </style>
-                                          </object>
-                                        </child>
-                                        <child>
-                                          <object class="OxFolderPane" id="folder_pane">
-                                            <style>
-                                              <class name="folder-pane-host"/>
-                                            </style>
-                                          </object>
-                                        </child>
-                                      </object>
-                                    </property>
-                                    <property name="end-child">
-                                      <object class="GtkBox" id="end_pane_column">
-                                        <property name="orientation">vertical</property>
+                                      <object class="GtkBox" id="local_search_paging">
                                         <property name="visible">false</property>
+                                        <property name="spacing">8</property>
+                                        <property name="margin-start">12</property>
+                                        <property name="margin-end">12</property>
+                                        <property name="margin-top">4</property>
+                                        <property name="margin-bottom">4</property>
                                         <child>
-                                          <object class="GtkLabel" id="end_pane_caption">
+                                          <object class="GtkLabel" id="local_search_page">
+                                            <property name="hexpand">true</property>
                                             <property name="xalign">0</property>
-                                            <property name="ellipsize">middle</property>
-                                            <style>
-                                              <class name="pane-caption"/>
-                                            </style>
                                           </object>
                                         </child>
                                         <child>
-                                          <object class="OxFolderPane" id="split_pane">
-                                            <style>
-                                              <class name="folder-pane-host"/>
-                                            </style>
+                                          <object class="GtkButton" id="local_search_settings">
+                                            <property name="label" translatable="yes">Indexed folders</property>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkButton" id="local_search_previous">
+                                            <property name="label" translatable="yes">Previous results</property>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkButton" id="local_search_next">
+                                            <property name="label" translatable="yes">Next results</property>
                                           </object>
                                         </child>
                                       </object>
-                                    </property>
+                                    </child>
+                                    <child>
+                                      <!-- The folder pane, and a second one
+                                           beside it while the tab is split
+                                           (VIEW-059, split_view.rs). -->
+                                      <object class="GtkPaned" id="pane_split">
+                                        <style>
+                                          <class name="pane-split"/>
+                                        </style>
+                                        <property name="shrink-start-child">false</property>
+                                        <property name="shrink-end-child">false</property>
+                                        <property name="start-child">
+                                          <object class="GtkBox" id="start_pane_column">
+                                            <property name="orientation">vertical</property>
+                                            <child>
+                                              <object class="GtkLabel" id="start_pane_caption">
+                                                <property name="visible">false</property>
+                                                <property name="xalign">0</property>
+                                                <property name="ellipsize">middle</property>
+                                                <style>
+                                                  <class name="pane-caption"/>
+                                                </style>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="OxFolderPane" id="folder_pane">
+                                                <style>
+                                                  <class name="folder-pane-host"/>
+                                                </style>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </property>
+                                        <property name="end-child">
+                                          <object class="GtkBox" id="end_pane_column">
+                                            <property name="orientation">vertical</property>
+                                            <property name="visible">false</property>
+                                            <child>
+                                              <object class="GtkLabel" id="end_pane_caption">
+                                                <property name="xalign">0</property>
+                                                <property name="ellipsize">middle</property>
+                                                <style>
+                                                  <class name="pane-caption"/>
+                                                </style>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="OxFolderPane" id="split_pane">
+                                                <style>
+                                                  <class name="folder-pane-host"/>
+                                                </style>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
                                   </object>
-                                </child>
+                                </property>
+                                <property name="end-child">
+                                  <object class="OxDetailsPane" id="details_pane"/>
+                                </property>
                               </object>
-                            </child>
-                            <child>
-                              <object class="OxDetailsPane" id="details_pane"/>
                             </child>
                           </object>
                         </property>

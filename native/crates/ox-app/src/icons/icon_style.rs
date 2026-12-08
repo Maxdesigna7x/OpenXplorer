@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use gtk::prelude::*;
-use gtk::{gdk, gio, graphene};
+use gtk::{gdk, gio};
 use ox_core::icon_packs;
 use ox_core::settings::IconThemeChoice;
 
-type TintKey = (gtk::IconPaintable, i32, u32, bool);
-
 thread_local! {
-    static TINTED: RefCell<HashMap<TintKey, gdk::Paintable>> = RefCell::new(HashMap::new());
     static ACTIVE: RefCell<Option<(IconThemeChoice, gdk::Display, gtk::IconTheme)>> = const { RefCell::new(None) };
 }
 
@@ -53,6 +49,53 @@ pub(super) fn theme(display: &gdk::Display, choice: IconThemeChoice) -> Option<g
     })
 }
 
+/// Looks up up to three representative icons (`folder`, `text-x-generic`,
+/// `image-x-generic`) from `choice` when that icon theme is installed on
+/// `display`, for the Settings visual icon theme cards.
+pub(crate) fn preview_icons(
+    display: &gdk::Display,
+    choice: IconThemeChoice,
+    size: i32,
+) -> Vec<gtk::IconPaintable> {
+    let icon_theme = match choice {
+        IconThemeChoice::Desktop => gtk::IconTheme::for_display(display),
+        _ => {
+            if !available(display, choice) {
+                return Vec::new();
+            }
+            let Some(pack) = icon_packs::pack(choice) else {
+                return Vec::new();
+            };
+            let desktop = gtk::IconTheme::for_display(display);
+            let custom = gtk::IconTheme::new();
+            custom.set_search_path(
+                &desktop
+                    .search_path()
+                    .iter()
+                    .map(std::path::PathBuf::as_path)
+                    .collect::<Vec<_>>(),
+            );
+            custom.add_search_path(pack.directory());
+            custom.set_theme_name(Some(pack.name));
+            custom
+        }
+    };
+    ["folder", "text-x-generic", "image-x-generic"]
+        .into_iter()
+        .filter(|name| icon_theme.has_icon(name))
+        .map(|name| {
+            icon_theme.lookup_icon(
+                name,
+                &[],
+                size,
+                1,
+                gtk::TextDirection::Ltr,
+                gtk::IconLookupFlags::empty(),
+            )
+        })
+        .collect()
+}
+
 pub(super) fn lookup(
     theme: &gtk::IconTheme,
     icon: &gio::Icon,
@@ -68,48 +111,4 @@ pub(super) fn lookup(
             gtk::IconLookupFlags::empty(),
         )
     })
-}
-
-/// Recolor the existing art while preserving its alpha, including the outline.
-pub(super) fn tint(icon: &gtk::IconPaintable, size: i32, rgb: u32, flat: bool) -> Option<gdk::Paintable> {
-    let key = (icon.clone(), size, rgb, flat);
-    if let Some(paintable) = TINTED.with_borrow(|cache| cache.get(&key).cloned()) {
-        return Some(paintable);
-    }
-    let [_, r, g, b] = rgb.to_be_bytes();
-    let [r, g, b] = [r, g, b].map(|channel| f32::from(channel) / 255.0);
-    let shade = if flat { 0.0 } else { 0.4 };
-    let matrix = graphene::Matrix::from_float([
-        r * 0.2126 * shade,
-        g * 0.2126 * shade,
-        b * 0.2126 * shade,
-        0.0,
-        r * 0.7152 * shade,
-        g * 0.7152 * shade,
-        b * 0.7152 * shade,
-        0.0,
-        r * 0.0722 * shade,
-        g * 0.0722 * shade,
-        b * 0.0722 * shade,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-    ]);
-    let base = 1.0 - shade;
-    let snapshot = gtk::Snapshot::new();
-    snapshot.push_color_matrix(&matrix, &graphene::Vec4::new(r * base, g * base, b * base, 0.0));
-    let pixels = f64::from(size);
-    icon.snapshot(&snapshot, pixels, pixels);
-    snapshot.pop();
-    let pixels = f32::from(i16::try_from(size).ok()?);
-    let paintable = snapshot.to_paintable(Some(&graphene::Size::new(pixels, pixels)))?;
-    TINTED.with_borrow_mut(|cache| {
-        if cache.len() >= 64 {
-            cache.clear();
-        }
-        cache.insert(key, paintable.clone());
-    });
-    Some(paintable)
 }

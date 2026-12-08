@@ -86,6 +86,24 @@ impl CustomIcon {
             .then(|| theme.lookup_icon(name, &[], size, scale, direction, gtk::IconLookupFlags::empty()))
     }
 
+    /// Synchronously returns the custom icon paintable if already decoded in
+    /// memory (or if it is a named icon), avoiding any single-frame flash to
+    /// the default folder icon during selection or rebinding.
+    pub(crate) fn cached_paintable(
+        &self,
+        display: &gdk::Display,
+        size: i32,
+        scale: i32,
+        direction: gtk::TextDirection,
+    ) -> Option<gdk::Paintable> {
+        if let Some(image) = &self.image {
+            if let Some(texture) = DECODED.with_borrow(|decoded| decoded.get(image).cloned()) {
+                return Some(texture.upcast());
+            }
+        }
+        self.named_icon(display, size, scale, direction).map(Cast::upcast)
+    }
+
     pub(crate) async fn paintable(
         &self,
         display: &gdk::Display,
@@ -144,15 +162,53 @@ impl FileCell {
         }
         let entry = item.entry();
         let uri = entry.uri.clone();
+        let modified = entry.modified;
         let size = imp.icon_size.get();
         let scale = self.scale_factor().max(1);
         let display = self.display();
         let direction = self.direction();
         let pixels = size * scale;
+        let icon_options = imp.icon_options.get();
+        let is_folder = entry.is_dir;
+        let on_the_folder = imp.is_tile.get() && size >= SMALLEST_PICTURE_ICON;
+
+        // Synchronous fast-path for already-cached custom icons so selection
+        // changes (e.g. rubberband selection box) never flash the default folder.
+        let cached_own = OWN_PICTURES.with_borrow(|cache| cache.get(&uri).cloned());
+        if let Some(paintable) = cached_own
+            .as_ref()
+            .and_then(|own| own.icon.cached_paintable(&display, size, scale, direction))
+        {
+            imp.custom_icon.set_paintable(Some(&paintable));
+            imp.custom_icon.set_visible(true);
+            imp.image.set_opacity(0.0);
+            return;
+        }
+
+        let use_vector_folder = icon_options.theme == ox_core::settings::IconThemeChoice::Desktop
+            || icon_options.folder_color.is_some();
+        let want_folder_preview = is_folder
+            && matches!(item.art(), crate::icons::Art::Folder)
+            && on_the_folder
+            && use_vector_folder
+            && previews.shown
+            && uri.starts_with("file:");
+        let folder_rgb = icon_options
+            .folder_color
+            .unwrap_or(crate::icons::folder_art::DEFAULT_FOLDER_COLOR);
+
         let preview = previews.request(entry, pixels);
         let cached = preview.as_ref().and_then(thumbnails::cached_preview);
+        let cached_folder = want_folder_preview
+            .then(|| thumbnails::folder_preview::cached(&uri, modified, folder_rgb, pixels))
+            .flatten();
+
         if let Some((texture, _)) = &cached {
             imp.custom_icon.set_paintable(Some(texture));
+            imp.custom_icon.set_visible(true);
+            imp.image.set_opacity(0.0);
+        } else if let Some(ref paintable) = cached_folder {
+            imp.custom_icon.set_paintable(Some(paintable));
             imp.custom_icon.set_visible(true);
             imp.image.set_opacity(0.0);
         } else {
@@ -166,14 +222,11 @@ impl FileCell {
         if !uri.starts_with("file:") && preview.is_none() {
             return;
         }
-        let enough_cached = cached.is_some_and(|(_, enough)| enough);
-        let needs_preview = preview.is_some() && !enough_cached;
-        let cached_own = OWN_PICTURES.with_borrow(|cache| cache.get(&uri).cloned());
+        let enough_cached = cached.is_some_and(|(_, enough)| enough) || cached_folder.is_some();
+        let needs_preview = (preview.is_some() || want_folder_preview) && !enough_cached;
         if !needs_preview && cached_own.as_ref().is_some_and(OwnPictures::is_empty) {
             return;
         }
-        let is_folder = entry.is_dir;
-        let on_the_folder = imp.is_tile.get() && imp.icon_size.get() >= SMALLEST_PICTURE_ICON;
         let cell = self.downgrade();
         let lookup = glib::spawn_future_local(async move {
             let own = match cached_own {
@@ -197,6 +250,10 @@ impl FileCell {
             if paintable.is_none() && !enough_cached {
                 if let Some(request) = preview {
                     paintable = thumbnails::preview(request).await.map(|texture| texture.upcast());
+                } else if want_folder_preview {
+                    paintable =
+                        thumbnails::folder_preview::resolve(uri, modified, folder_rgb, pixels, previews)
+                            .await;
                 }
             }
             if let Some(cell) = cell.upgrade() {

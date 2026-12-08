@@ -408,6 +408,10 @@ impl ArtImage {
     }
 
     /// Uses the app's icon theme and the folder color for this view.
+    ///
+    /// Regular folders on the default theme (or with any custom folder color)
+    /// are rendered with our layered Windows 11-style vector engine instead of
+    /// a flat color-matrix overlay.
     pub(crate) fn set_explorer_art(
         &self,
         art: Art,
@@ -417,40 +421,44 @@ impl ArtImage {
         details: bool,
     ) {
         let folder = matches!(art, Art::Folder);
-        let color = if !folder {
+        let explicit_color = if !folder {
             None
         } else if details {
             Some(options.detail_folder_color.unwrap_or(0xff_ffff))
         } else {
             options.folder_color
         };
-        if options.theme == IconThemeChoice::Desktop && color.is_none() {
+
+        if folder && (options.theme == IconThemeChoice::Desktop || explicit_color.is_some()) {
+            let rgb = explicit_color.unwrap_or(super::folder_art::DEFAULT_FOLDER_COLOR);
+            let pixels = (size * self.scale_factor().max(1)).max(16);
+            if let Some(texture) = super::folder_art::closed_folder(rgb, pixels) {
+                self.set_art(art, size);
+                let imp = self.imp();
+                imp.themed.set(true);
+                imp.picture.set_css_classes(&[]);
+                imp.picture.set_pixel_size(size);
+                imp.picture.set_paintable(Some(&texture));
+                return;
+            }
+        }
+
+        if options.theme == IconThemeChoice::Desktop {
             self.set_file_art(art, size, icon);
             return;
         }
 
         let display = self.display();
-        let desktop = gtk::IconTheme::for_display(&display);
         let theme = icon_style::theme(&display, options.theme);
-        let folder_icon = gio::ThemedIcon::new(if details { "folder-symbolic" } else { "folder" }).upcast();
-        let details_icon = (folder && details).then_some(&folder_icon);
-        let candidate = details_icon
-            .or(icon)
-            .or_else(|| (folder && (theme.is_some() || color.is_some())).then_some(&folder_icon));
-        let themed = candidate.and_then(|icon| {
-            theme
-                .as_ref()
-                .and_then(|theme| icon_style::lookup(theme, icon, self, size))
-        });
-        let painted = if let Some(color) = color {
-            let fallback = gio::ThemedIcon::new(super::Icon::FileFolder.name()).upcast();
-            themed
-                .or_else(|| candidate.and_then(|icon| icon_style::lookup(&desktop, icon, self, size)))
-                .or_else(|| icon_style::lookup(&desktop, &fallback, self, size))
-                .and_then(|icon| icon_style::tint(&icon, size, color, details))
-        } else {
-            themed.map(gtk::IconPaintable::upcast)
-        };
+        let folder_icon = gio::ThemedIcon::new("folder").upcast();
+        let candidate = icon.or_else(|| (folder && theme.is_some()).then_some(&folder_icon));
+        let painted = candidate
+            .and_then(|icon| {
+                theme
+                    .as_ref()
+                    .and_then(|theme| icon_style::lookup(theme, icon, self, size))
+            })
+            .map(gtk::IconPaintable::upcast::<gtk::gdk::Paintable>);
         let Some(painted) = painted else {
             self.set_file_art(art, size, icon);
             return;

@@ -22,6 +22,7 @@
 //! [`PreviewPolicy`] says which items of a folder get previews, from the
 //! Settings the user chose (VIEW-058).
 
+pub(crate) mod folder_preview;
 mod network_fs;
 mod service;
 mod slots;
@@ -251,6 +252,17 @@ pub(crate) fn cached_preview(request: &PreviewRequest) -> Option<(gdk::Texture, 
     })
 }
 
+/// Returns any already-decoded preview texture for `uri` from memory synchronously,
+/// so the Details pane can display it immediately without flashing a placeholder icon.
+pub(crate) fn cached_preview_for_uri(uri: &str) -> Option<gdk::Texture> {
+    KEPT.with_borrow(|kept| {
+        kept.iter()
+            .filter(|((kept_uri, _), _)| kept_uri == uri)
+            .max_by_key(|(_, (covered, _))| *covered)
+            .map(|(_, (_, texture))| texture.clone())
+    })
+}
+
 /// Whether gdk-pixbuf may be asked to decode the item of `content_type`,
 /// given the `declared` MIME types its loaders say they read.
 ///
@@ -379,7 +391,8 @@ async fn is_on_network(uri: &str, target: Option<&str>) -> bool {
 /// `normal` thumbnail, it upgrades to `Large` (256 px) and falls back to the
 /// `normal` file if generating `Large` fails.
 async fn thumbnail_of(request: &PreviewRequest) -> Option<PathBuf> {
-    let wants_large = request.pixels > ThumbnailFlavor::Normal.pixels();
+    let wants_large = request.pixels > ThumbnailFlavor::Normal.pixels()
+        || (request.content_type.starts_with("video/") && request.pixels >= 64);
     let file = gio::File::for_uri(&request.uri);
     let info = file
         .query_info_future(
