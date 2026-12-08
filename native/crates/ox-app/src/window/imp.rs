@@ -238,6 +238,8 @@ pub(crate) struct BrowserWindow {
     /// The column Up and Down keep to in the icon grid, across rows of
     /// different lengths; see [`super::grid_keys`].
     pub(super) grid_column: Cell<Option<super::grid_keys::GridColumn>>,
+    /// Low-priority background preview prefetcher for the active folder.
+    pub(super) preview_prefetch: RefCell<Option<crate::thumbnails::PreviewPrefetch>>,
     /// The search box's search.
     pub(super) search: RefCell<FolderSearch>,
     /// Counts the re-reads of changed text matches, so a late one never
@@ -431,6 +433,7 @@ impl ObjectImpl for BrowserWindow {
         self.obj().end_band();
         self.obj().disconnect_external_handlers();
         self.obj().close_network();
+        self.preview_prefetch.borrow_mut().take();
         // Dropping the tabs cancels their listings and folder watches.
         self.session.take();
     }

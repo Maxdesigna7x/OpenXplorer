@@ -198,10 +198,17 @@ impl BrowserWindow {
         if kept {
             return glib::Propagation::Proceed;
         }
+        // Backspace goes back from anywhere outside text fields, menus,
+        // dialogs, Settings and the tab strip (landing pages, Details pane,
+        // sidebar, toolbar chrome, or when nothing has focus).
+        let pane = self.folder_pane();
+        if key == gdk::Key::BackSpace && modifiers.is_empty() && !pane.view_has_focus() {
+            self.go_history(Direction::Backward);
+            return glib::Propagation::Stop;
+        }
         // A list that already has the keyboard typed the character itself,
         // a page without one, or whose rows "Working on it..." hides, has
         // nothing to select, and named keys are not text.
-        let pane = self.folder_pane();
         let selectable = pane.page() == Some(PanePage::Listing) && pane.shows_rows();
         if !selectable || pane.view_has_focus() || !is_text_key(key) {
             return glib::Propagation::Proceed;
@@ -502,6 +509,9 @@ impl BrowserWindow {
             return handled;
         }
         self.select_heading_after_key(key, modifiers);
+        if let Some(handled) = self.enter_folder_key(key, modifiers) {
+            return handled;
+        }
         if let Some(handled) = self.grouped_grid_key(key, modifiers) {
             return handled;
         }
@@ -521,6 +531,9 @@ impl BrowserWindow {
         if let Some(handled) = self.tree_key(key, modifiers) {
             return handled;
         }
+        if let Some(handled) = self.unfocused_list_arrow_key(key, modifiers) {
+            return handled;
+        }
         // The input method composes text before it reaches type-to-select.
         let consumed = controller
             .current_event()
@@ -533,6 +546,101 @@ impl BrowserWindow {
             self.reset_typeahead();
         }
         glib::Propagation::Proceed
+    }
+
+    /// Whether keyboard focus is currently on a Details view column header,
+    /// where Enter and Space sort the column rather than acting on items.
+    fn focus_is_on_column_header(&self) -> bool {
+        let Some(focus) = GtkWindowExt::focus(self) else {
+            return false;
+        };
+        let Some(column_view) = focus.ancestor(gtk::ColumnView::static_type()) else {
+            return false;
+        };
+        std::iter::successors(Some(focus), WidgetExt::parent)
+            .take_while(|widget| widget != &column_view)
+            .any(|widget| widget.css_name() == "header")
+    }
+
+    /// Handles Enter / Return in a folder view reliably, even when GTK
+    /// left keyboard focus on the list/grid container rather than on a
+    /// realized child cell.
+    fn enter_folder_key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> Option<glib::Propagation> {
+        if !matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter) {
+            return None;
+        }
+        // Alt+Enter opens Properties; Super/Meta belong to the desktop.
+        let blocked =
+            gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK | gdk::ModifierType::META_MASK;
+        if modifiers.intersects(blocked) {
+            return None;
+        }
+        let pane = self.folder_pane();
+        if pane.page() != Some(PanePage::Listing) || !pane.shows_rows() || pane.model().n_items() == 0 {
+            return None;
+        }
+        if self.focused_heading().is_some() || self.focus_is_on_column_header() {
+            return None;
+        }
+        let target = GtkWindowExt::focus(self)
+            .and_then(|focus| pane.owners().position_of(&focus))
+            .or_else(|| pane.focused_position())
+            .or_else(|| pane.model().first_selected())?;
+        self.reset_typeahead();
+        self.activate_from_view(target);
+        Some(glib::Propagation::Stop)
+    }
+
+    /// When focus sits on the list/grid container itself (for instance right
+    /// after opening a folder before any item cell took focus), a plain
+    /// navigation key immediately selects and focuses the first item (or
+    /// the restored selection, or the last item for End) instead of letting
+    /// GTK drop the key or move focus to a column header.
+    fn unfocused_list_arrow_key(
+        &self,
+        key: gdk::Key,
+        modifiers: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        if !modifiers.is_empty() {
+            return None;
+        }
+        let is_end = matches!(key, gdk::Key::End | gdk::Key::KP_End);
+        let is_nav = is_end
+            || matches!(
+                key,
+                gdk::Key::Up
+                    | gdk::Key::Down
+                    | gdk::Key::Left
+                    | gdk::Key::Right
+                    | gdk::Key::KP_Up
+                    | gdk::Key::KP_Down
+                    | gdk::Key::KP_Left
+                    | gdk::Key::KP_Right
+                    | gdk::Key::Home
+                    | gdk::Key::KP_Home
+            );
+        if !is_nav {
+            return None;
+        }
+        let pane = self.folder_pane();
+        let n_items = pane.model().n_items();
+        if pane.page() != Some(PanePage::Listing) || !pane.shows_rows() || n_items == 0 {
+            return None;
+        }
+        let focus = GtkWindowExt::focus(self)?;
+        let on_container =
+            focus.is::<gtk::ListView>() || focus.is::<gtk::GridView>() || focus.is::<gtk::ColumnView>();
+        if !on_container {
+            return None;
+        }
+        let target = if is_end {
+            n_items - 1
+        } else {
+            pane.model().first_selected().unwrap_or(0)
+        };
+        self.reset_typeahead();
+        pane.select_and_reveal(target);
+        Some(glib::Propagation::Stop)
     }
 
     /// Escape, Backspace and Space, which act on a typed prefix first:

@@ -1094,3 +1094,82 @@ fn the_keyboard_entering_a_scrolled_list_lands_on_an_item_in_view() {
     );
     assert!(pane.positions_shown().contains(&0), "and is scrolled into view");
 }
+
+#[gtk::test]
+fn backspace_goes_back_from_chrome_and_landing_pages_but_not_text_fields() {
+    let fixture = Fixture::standard();
+    let test = TestWindow::open(&fixture.uri());
+    test.wait_for_listing("the first folder");
+    test.window
+        .navigate(&fixture.uri_of("Documents"))
+        .expect("subfolder");
+    test.wait_for_listing("Documents");
+
+    // In a text field (search box), Backspace belongs to the entry, not history.
+    test.window.search_box().entry().grab_focus();
+    assert!(!press_after_focus(&test, gdk::Key::BackSpace));
+    assert_eq!(test.window.current_uri(), Some(fixture.uri_of("Documents")));
+
+    // On a chrome control (Refresh button), Backspace goes back.
+    let refresh = refresh_button(&test);
+    assert!(refresh.grab_focus());
+    assert!(press_after_focus(&test, gdk::Key::BackSpace));
+    test.wait_for_listing("back to root");
+    assert_eq!(test.window.current_uri(), Some(fixture.uri()));
+
+    // On a landing page (This PC) with no folder view focused, Backspace goes back.
+    test.window.navigate("This PC").expect("This PC");
+    settle();
+    assert!(press_after_focus(&test, gdk::Key::BackSpace));
+    test.wait_for_listing("back from This PC");
+    assert_eq!(test.window.current_uri(), Some(fixture.uri()));
+}
+
+#[gtk::test]
+fn enter_and_arrows_work_when_focus_is_on_the_list_container() {
+    let fixture = Fixture::standard();
+    let test = TestWindow::open(&fixture.uri());
+    test.wait_for_listing("the first folder");
+    test.activate("view", Some("large"));
+    wait_for_frames(&test.window, 2);
+
+    let pane = test.window.folder_pane();
+    let grid = pane.icon_view().grid().clone();
+    // Focus the grid container itself (no item selected or focused).
+    pane.model().select_none();
+    grid.grab_focus();
+    settle();
+
+    // Send Down through the view's capture-phase key controller.
+    let send_key = |widget: &gtk::Widget, key: gdk::Key| -> bool {
+        let no_keycode = 0_u32;
+        let none = gdk::ModifierType::empty();
+        let controllers: Vec<gtk::EventControllerKey> = widget
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+            .filter(|c| c.propagation_phase() == gtk::PropagationPhase::Capture)
+            .collect();
+        controllers
+            .iter()
+            .any(|c| c.emit_by_name::<bool>("key-pressed", &[&key.into_glib(), &no_keycode, &none]))
+    };
+
+    assert!(send_key(grid.upcast_ref(), gdk::Key::Down));
+    settle();
+    assert_eq!(
+        pane.model().first_selected(),
+        Some(0),
+        "Down from an unfocused container selects the first item"
+    );
+
+    // Select the Documents folder, leave focus on the container, and press Return.
+    test.select_named("Documents");
+    grid.grab_focus();
+    settle();
+    assert!(send_key(grid.upcast_ref(), gdk::Key::Return));
+    wait_until("Documents opened via Return", || {
+        test.window.current_uri() == Some(fixture.uri_of("Documents"))
+    });
+}

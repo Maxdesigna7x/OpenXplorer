@@ -135,6 +135,9 @@ impl BrowserWindow {
         }
         if mode == LoadMode::Navigate {
             self.sidebar().cancel_prefetch();
+            if is_active {
+                self.imp().preview_prefetch.borrow_mut().take();
+            }
             // The user took the tab elsewhere: what an application asked
             // to show no longer holds back a mount.
             if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
@@ -551,11 +554,13 @@ impl BrowserWindow {
             self.restore_scroll_after_listing(id);
             self.restore_expanded_after_listing(id);
             self.reveal_located_item(id);
+            self.ensure_selected_item_focus();
             if is_listed {
                 // Searches keep a separate result store. A cache refresh
                 // may have merged the old listing while this reload was
                 // running; show the completed listing's matches now.
                 self.refresh_search_after_listing();
+                self.prefetch_folder_previews(&run.uri);
             }
         } else {
             self.finish_beside_listing(id);
@@ -563,6 +568,74 @@ impl BrowserWindow {
         if end == ListingEnd::ListAgain {
             self.folder_changed(id);
         }
+    }
+
+    /// When the folder view already holds keyboard focus and has a restored
+    /// selection (for instance after going Back), ensure GTK hands focus to
+    /// the realized item widget once layout completes rather than leaving
+    /// focus on the list/grid container.
+    fn ensure_selected_item_focus(&self) {
+        let pane = self.folder_pane();
+        if !pane.lists_items() || !pane.shows_rows() || !pane.view_has_focus() {
+            return;
+        }
+        if pane.focused_position().is_some() || pane.model().first_selected().is_none() {
+            return;
+        }
+        glib::idle_add_local_once(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move || {
+                let pane = window.folder_pane();
+                if pane.lists_items()
+                    && pane.shows_rows()
+                    && pane.view_has_focus()
+                    && pane.focused_position().is_none()
+                {
+                    if let Some(selected) = pane.model().first_selected() {
+                        pane.focus_item(selected);
+                    }
+                }
+            }
+        ));
+    }
+
+    /// Schedules low-priority background pre-caching of previews for all
+    /// eligible items in the active folder so scrolling reveals thumbnails
+    /// immediately without waiting for cells to bind.
+    pub(super) fn prefetch_folder_previews(&self, uri: &str) {
+        self.imp().preview_prefetch.borrow_mut().take();
+        let pane = self.folder_pane();
+        if !pane.lists_items() || !pane.shows_rows() {
+            return;
+        }
+        let options = self.context().settings_data().preferences.view_options;
+        let is_remote = self.is_remote_folder(uri);
+        let policy = crate::thumbnails::PreviewPolicy::for_folder(&options, is_remote);
+        if !policy.shown {
+            return;
+        }
+        let scale = pane.scale_factor().max(1);
+        let logical = match pane.view() {
+            super::folder_pane::FolderView::Icons(size) => size.pixels(),
+            super::folder_pane::FolderView::Tiles | super::folder_pane::FolderView::Content => 64,
+            super::folder_pane::FolderView::Details | super::folder_pane::FolderView::Compact => 48,
+        };
+        let pixels = (logical * scale).clamp(
+            ox_core::entry::ThumbnailFlavor::Normal.pixels(),
+            ox_core::entry::ThumbnailFlavor::Large.pixels(),
+        );
+        let model = pane.model();
+        let count = model.n_items();
+        let mut requests = Vec::new();
+        for pos in 0..count {
+            let Some(item) = model.item(pos) else { continue };
+            if let Some(request) = policy.request(item.entry(), pixels) {
+                requests.push(request);
+            }
+        }
+        let prefetch = crate::thumbnails::prefetch_folder(requests);
+        self.imp().preview_prefetch.replace(prefetch);
     }
 
     /// Ends a listing of Network: `problem` says why discovery could not
