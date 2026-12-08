@@ -29,7 +29,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::window::{group, paragraph, push_button, ApplyFuture, Pending, PropertiesWindow};
-use crate::folder_view::CUSTOM_ICON;
+use crate::folder_view::{CustomIcon, CUSTOM_ICON, CUSTOM_ICON_NAME};
 use crate::icons::{Art, ArtImage};
 
 /// The size of the icon preview.
@@ -41,39 +41,55 @@ struct IconChoice {
     /// The folder's location, which a rename on General changes.
     uri: Rc<RefCell<String>>,
     /// The folder's own icon now, if it has one.
-    current: RefCell<Option<String>>,
+    current: RefCell<CustomIcon>,
     /// The icon the user chose: a picture, or `None` for the default.
-    chosen: RefCell<Option<String>>,
+    chosen: RefCell<CustomIcon>,
     preview: gtk::Box,
     restore: gtk::Button,
+    general_icon: Option<(gtk::Box, Art)>,
 }
 
 impl IconChoice {
-    fn show(&self, icon: Option<&str>) {
-        while let Some(child) = self.preview.first_child() {
-            self.preview.remove(&child);
-        }
-        match icon {
-            Some(icon) => {
-                let picture = gtk::Image::from_gicon(&gio::FileIcon::new(&gio::File::for_uri(icon)));
-                picture.set_pixel_size(PREVIEW_SIZE);
-                self.preview.append(&picture);
-            }
-            None => self.preview.append(&ArtImage::new(Art::Folder, PREVIEW_SIZE)),
-        }
-        self.restore.set_visible(icon.is_some());
-        if let Some(window) = self.window.upgrade() {
-            window.changed();
-        }
-    }
-
-    fn choose(&self, icon: Option<String>) {
-        self.show(icon.as_deref());
+    fn choose(&self, icon: CustomIcon) {
+        show_preview(&self.preview, Art::Folder, PREVIEW_SIZE, &icon);
+        self.restore.set_visible(!icon.is_empty());
         self.chosen.replace(icon);
         if let Some(window) = self.window.upgrade() {
             window.changed();
         }
     }
+}
+
+/// Uses the same image or named theme icon as the file cells.
+pub(super) fn show_preview(container: &gtk::Box, art: Art, size: i32, icon: &CustomIcon) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+    let fallback = ArtImage::new(art, size);
+    container.append(&fallback);
+    if icon.is_empty() {
+        return;
+    }
+    let icon = icon.clone();
+    let display = container.display();
+    let scale = container.scale_factor().max(1);
+    let direction = container.direction();
+    glib::spawn_future_local(glib::clone!(
+        #[weak]
+        container,
+        #[weak]
+        fallback,
+        async move {
+            if let Some(paintable) = icon.paintable(&display, size, scale, direction).await {
+                if fallback.parent().as_ref() == Some(container.upcast_ref()) {
+                    let picture = gtk::Image::from_paintable(Some(&paintable));
+                    picture.set_pixel_size(size);
+                    container.remove(&fallback);
+                    container.append(&picture);
+                }
+            }
+        }
+    ));
 }
 
 impl Pending for IconChoice {
@@ -85,9 +101,12 @@ impl Pending for IconChoice {
         Box::pin(async move {
             let icon = self.chosen.borrow().clone();
             let uri = self.uri.borrow().clone();
-            set_custom_icon(&uri, icon.clone())
+            set_custom_icon(&uri, icon.image.clone())
                 .await
                 .map_err(|error| error.to_string())?;
+            if let Some((general, art)) = &self.general_icon {
+                show_preview(general, *art, super::general_tab::HEADER_ART_SIZE, &icon);
+            }
             self.current.replace(icon);
             if let Some(opener) = self.window.upgrade().and_then(|window| window.opener()) {
                 opener.announce_item_icon(&uri);
@@ -102,7 +121,8 @@ impl Pending for IconChoice {
 pub(super) fn customize_tab(
     window: &PropertiesWindow,
     uri: &Rc<RefCell<String>>,
-    current: Option<&str>,
+    current: &CustomIcon,
+    general_icon: Option<(gtk::Box, Art)>,
 ) -> gtk::Box {
     let page = super::window::page();
     page.append(&folder_type::folder_type_group(window, uri));
@@ -132,16 +152,17 @@ pub(super) fn customize_tab(
     let choice = Rc::new(IconChoice {
         window: window.downgrade(),
         uri: Rc::clone(uri),
-        current: RefCell::new(current.map(str::to_owned)),
-        chosen: RefCell::new(current.map(str::to_owned)),
+        current: RefCell::new(current.clone()),
+        chosen: RefCell::new(current.clone()),
         preview,
         restore: restore.clone(),
+        general_icon,
     });
-    choice.show(current);
+    choice.choose(current.clone());
     let chosen = Rc::clone(&choice);
     change.connect_clicked(move |button| choose_icon(button, &chosen));
     let chosen = Rc::clone(&choice);
-    restore.connect_clicked(move |_| chosen.choose(None));
+    restore.connect_clicked(move |_| chosen.choose(CustomIcon::default()));
     window.add_pending(choice);
     page
 }
@@ -158,8 +179,11 @@ fn choose_icon(button: &gtk::Button, choice: &Rc<IconChoice>) {
         .unwrap_or_default();
     let current = choice.chosen.borrow().clone();
     let choice = Rc::clone(choice);
-    super::change_icon::open(&window, &folder, current.as_deref(), move |icon| {
-        choice.choose(Some(icon));
+    super::change_icon::open(&window, &folder, &current, move |icon| {
+        choice.choose(CustomIcon {
+            image: Some(icon),
+            name: None,
+        });
     });
 }
 
@@ -170,7 +194,21 @@ fn choose_icon(button: &gtk::Button, choice: &Rc<IconChoice>) {
 ///
 /// GIO's error, or the failure of `gio set`.
 pub(crate) async fn set_custom_icon(uri: &str, icon: Option<String>) -> Result<(), glib::Error> {
-    set_metadata(uri, CUSTOM_ICON, icon).await
+    let file = gio::File::for_uri(uri);
+    let info = file
+        .query_info_future(
+            &format!("{CUSTOM_ICON},{CUSTOM_ICON_NAME}"),
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+        )
+        .await?;
+    if icon.is_some() || info.has_attribute(CUSTOM_ICON) {
+        set_metadata(uri, CUSTOM_ICON, icon).await?;
+    }
+    if info.has_attribute(CUSTOM_ICON_NAME) {
+        set_metadata(uri, CUSTOM_ICON_NAME, None).await?;
+    }
+    Ok(())
 }
 
 /// Stores `value` under the `GVfs` metadata `key` of the item at `uri`, or

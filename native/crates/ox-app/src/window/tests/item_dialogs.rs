@@ -2221,28 +2221,66 @@ fn a_custom_icon_shows_in_the_view_until_the_default_is_restored() {
     assert_eq!(stored, None);
 }
 
-/// Files can assign an icon by its theme name, without an image URI.
+/// A named icon from the desktop is used in the file view and Properties.
 #[gtk::test]
-fn a_folder_shows_its_named_theme_icon() {
+fn a_folder_shows_its_named_theme_icon_in_properties_and_in_the_view() {
     use crate::folder_view::cells::FileCell;
+    use crate::folder_view::CUSTOM_ICON_NAME;
 
     let fixture = Fixture::standard();
     fs::create_dir(fixture.path("Album")).expect("a folder");
-    gtk::gio::File::for_path(fixture.path("Album"))
+    let folder = gtk::gio::File::for_path(fixture.path("Album"));
+    let name = "document-open";
+    folder
         .set_attribute_string(
-            "metadata::custom-icon-name",
-            "folder",
+            CUSTOM_ICON_NAME,
+            name,
             gtk::gio::FileQueryInfoFlags::NONE,
             gtk::gio::Cancellable::NONE,
         )
         .expect("the theme icon name is stored");
 
     let test = TestWindow::open(&fixture.uri());
-    wait_until("the named icon", || {
+    let shows_custom = |wanted: bool| {
         descendants::<FileCell>(&test.window)
             .iter()
-            .any(|cell| cell.name() == "Album" && cell.shows_custom_icon())
+            .any(|cell| cell.name() == "Album" && cell.shows_custom_icon() == wanted)
+    };
+    wait_until("the named icon in the file view", || shows_custom(true));
+
+    test.select_named("Album");
+    test.activate("properties", None);
+    let window = test.wait_for_properties("Album Properties");
+    let general = tab(&window, "general");
+    let customize = group_box(&tab(&window, "customize"), "Folder icons");
+    let named_preview = |widget: &gtk::Widget| {
+        descendants::<gtk::Image>(widget).into_iter().any(|image| {
+            image
+                .paintable()
+                .and_downcast::<gtk::IconPaintable>()
+                .is_some_and(|icon| icon.icon_name().as_deref() == Some(std::path::Path::new(name)))
+        })
+    };
+    wait_until("the same theme icon in General and Customize", || {
+        named_preview(&general) && named_preview(&customize)
     });
+
+    press(&customize, "Restore Default");
+    assert!(!named_preview(&customize));
+    assert!(named_preview(&general), "General shows the applied icon");
+    window.apply_button().emit_clicked();
+    wait_until("the stock icon after Apply", || {
+        !named_preview(&general) && shows_custom(false)
+    });
+    assert!(!folder
+        .query_info(
+            CUSTOM_ICON_NAME,
+            gtk::gio::FileQueryInfoFlags::NONE,
+            gtk::gio::Cancellable::NONE
+        )
+        .expect("folder metadata")
+        .has_attribute(CUSTOM_ICON_NAME));
+    window.close();
 }
 
 /// The group box of the Customize tab titled `title`.

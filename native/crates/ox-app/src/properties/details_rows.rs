@@ -637,7 +637,7 @@ mod tests {
             default_app: None,
             mount: None,
             dimensions: None,
-            custom_icon: None,
+            custom_icon: Default::default(),
             size_on_disk: None,
         }
     }

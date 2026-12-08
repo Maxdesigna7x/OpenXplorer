@@ -15,6 +15,8 @@ use ox_core::location::{normalise, parent_location};
 use ox_core::network::{read_mount_table, MountEntry};
 use ox_core::permissions::Account;
 
+use crate::folder_view::{CustomIcon, CUSTOM_ICON, CUSTOM_ICON_NAME};
+
 use super::drive_facts::{drive_type, filesystem_name, read_block_facts, DriveType};
 
 /// The attributes Properties asks for beyond a listing's
@@ -22,7 +24,7 @@ use super::drive_facts::{drive_type, filesystem_name, read_block_facts, DriveTyp
 const PROPERTY_ATTRIBUTES: &str = concat!(
     "time::created,time::access,access::can-read,access::can-write,",
     "access::can-execute,owner::user,owner::group,unix::mode,unix::uid,unix::gid,",
-    "standard::symlink-target,metadata::custom-icon,standard::allocated-size",
+    "standard::symlink-target,standard::allocated-size",
 );
 
 /// The permission bits Properties shows (`& 0o7777`).
@@ -64,8 +66,8 @@ pub(crate) struct ItemProperties {
     /// The width and height of a local image, read from its header
     /// (PROP-013).
     pub dimensions: Option<(i32, i32)>,
-    /// The item's own icon, a picture's URI (PROP-016).
-    pub custom_icon: Option<String>,
+    /// The item's own picture or theme icon (PROP-016).
+    pub custom_icon: CustomIcon,
     /// The bytes the item takes on disk (`standard::allocated-size`), as
     /// Windows Explorer's "Size on disk"; `None` when the backend does not
     /// report them.
@@ -153,7 +155,7 @@ pub(crate) async fn read_properties(uri: String) -> Result<ItemProperties, Entry
 /// [`read_properties`] on the calling thread.
 fn read_properties_blocking(uri: &str) -> Result<ItemProperties, EntryError> {
     let file = gio::File::for_uri(&normalise(uri)?);
-    let attributes = format!("{ATTRIBUTES},{PROPERTY_ATTRIBUTES}");
+    let attributes = format!("{ATTRIBUTES},{PROPERTY_ATTRIBUTES},{CUSTOM_ICON},{CUSTOM_ICON_NAME}");
     let info = file.query_info(
         &attributes,
         gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
@@ -186,7 +188,7 @@ fn read_properties_blocking(uri: &str) -> Result<ItemProperties, EntryError> {
         default_app,
         mount,
         dimensions,
-        custom_icon: optional_string(&info, "metadata::custom-icon").filter(|icon| !icon.is_empty()),
+        custom_icon: CustomIcon::from_info(&info),
         size_on_disk: info
             .has_attribute("standard::allocated-size")
             .then(|| info.attribute_uint64("standard::allocated-size")),
@@ -373,7 +375,7 @@ mod tests {
             default_app: None,
             mount: None,
             dimensions: None,
-            custom_icon: None,
+            custom_icon: CustomIcon::default(),
             size_on_disk: None,
         };
 

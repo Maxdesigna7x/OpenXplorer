@@ -10455,6 +10455,10 @@ msgid "Folder Options replaces Adjust view display style, with Windows' General 
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "Folder Properties shows the same custom file or theme icon as the file view. Restore Default clears either icon assignment."
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "In the Debian package, administrators at the computer install updates without typing a password, through a small helper that only installs a verified, newer official release; Settings › About can turn this off. The Preview pane shows the selected file's contents: text, pictures, PDF pages drawn in a sandbox, and audio and video. Search looks and works like Windows 11's, with Search options and Close search in the command bar, Kind, Date modified and Size options, and the searched words highlighted; Settings › Search can bring back the filter bar. A paste keeps going past an unreadable or missing item and asks about it in the progress window, Compact view and group headings match Windows 11, known extensions are hidden as Windows hides them, and Recent files open as the real file. More of Windows 11's File Explorer keyboard shortcuts work, a tab's menu opens from the keyboard, the Open and Save dialog keeps its size and stays attached to the app that opened it, and a Details column dragged past its start stops at its narrowest width."
 msgstr ""
 
