@@ -1,3 +1,7 @@
+# 2.0.27 — 2026-12-08
+
+* Robust keyboard navigation, whole-folder preview prefetch, and taller app icon
+
 # 2.0.26 — 2026-12-08
 
 * Redesign Settings, layered vector folders, and Details pane
