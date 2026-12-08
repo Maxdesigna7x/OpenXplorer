@@ -19,7 +19,7 @@ use gtk::{gdk, glib};
 use ox_core::location::file_uri;
 
 use super::file_ops_support::{press_shortcut, press_shortcut_where_focused, select_names};
-use super::sidebar::row_named;
+use super::sidebar::{row_named, section_chevron};
 use crate::test_support::harness::{application, settle, wait_until, Fixture, TestWindow};
 use crate::window::folder_pane::FolderView;
 use crate::window::window_action::WindowAction;
@@ -58,11 +58,14 @@ fn window_with_tree(fixture: &Fixture) -> (TestWindow, String) {
     let test = super::folder_tree::open_with_drive(fixture);
     let reports = file_uri(&reports);
     test.window.navigate(&reports).expect("the fixture folder");
-    wait_until("the tree selects the folder shown", || {
-        super::sidebar::row_named(&test, "Fixture drive").is_visible()
-            && test.window.sidebar().labels().contains(&"2026".to_owned())
+    wait_until("drive chevron", || {
+        section_chevron(&test, "Fixture drive").is_visible()
     });
-    super::sidebar::row_named(&test, "Reports").grab_focus();
+    section_chevron(&test, "Fixture drive").emit_clicked();
+    wait_until("the tree selects the folder shown", || {
+        test.window.sidebar().labels().contains(&"2026".to_owned())
+    });
+    row_named(&test, "Reports").grab_focus();
     (test, reports)
 }
 
@@ -168,13 +171,8 @@ fn ctrl_shift_e_opens_the_navigation_pane_down_to_the_folder_shown() {
     let fixture = Fixture::standard();
     let (test, reports) = window_with_tree(&fixture);
     let tree = test.window.sidebar();
-    wait_until("the current folder to expand automatically", || {
-        tree.labels().iter().any(|line| line.trim() == "2026")
-    });
-    assert!(press_on(
-        &test.window.sidebar().list().clone(),
-        gdk::Key::KP_Subtract
-    ));
+    section_chevron(&test, "Fixture drive").emit_clicked();
+    assert!(!tree.labels().iter().any(|line| line.trim() == "Reports"));
     test.window.folder_pane().focus_view();
 
     assert!(press_shortcut_where_focused(
@@ -253,7 +251,7 @@ fn the_keypad_keys_open_and_close_folders_in_the_folder_tree() {
     let tree = test.window.sidebar();
     let view = test.window.sidebar().list().clone();
     let shows = |name: &str| tree.labels().iter().any(|line| line.trim() == name);
-    wait_until("Reports opens by default", || shows("2026"));
+    assert!(shows("2026"), "Reports is expanded");
     assert!(press_on(&view, gdk::Key::KP_Subtract));
     assert!(shows("Reports") && !shows("2026"));
 
@@ -353,7 +351,7 @@ fn the_folder_tree_keys_work_with_num_lock_on() {
     let tree = test.window.sidebar();
     let view = test.window.sidebar().list().clone();
     let shows = |name: &str| tree.labels().iter().any(|line| line.trim() == name);
-    wait_until("Reports opens by default", || shows("2026"));
+    assert!(shows("2026"), "Reports is expanded");
     assert!(press_on(&view, gdk::Key::KP_Subtract));
     assert!(shows("Reports") && !shows("2026"));
 

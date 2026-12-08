@@ -894,7 +894,7 @@ impl Sidebar {
     pub(super) fn select(&self, uri: &str) {
         let previous = self.imp().location.replace(Some(uri.to_owned()));
         if previous.as_deref() != Some(uri) {
-            self.follow_drive_path(uri);
+            self.follow_drive_path(uri, false);
         }
         self.highlight_location();
     }

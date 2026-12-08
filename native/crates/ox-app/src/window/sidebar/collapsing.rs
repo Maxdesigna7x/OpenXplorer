@@ -34,7 +34,14 @@ impl Sidebar {
             .find(|entry| entry.level == RowLevel::Group && section_key(entry.section) == Some(key))
             .map(|entry| entry.section);
         if let Some(section) = section {
-            self.collapse_section(section, !self.is_collapsed(section));
+            self.set_section_from_input(section, !self.is_collapsed(section));
+        }
+    }
+
+    fn set_section_from_input(&self, section: Section, collapsed: bool) {
+        self.collapse_section(section, collapsed);
+        if section == Section::ThisPc && !collapsed {
+            self.follow_selected_drive();
         }
     }
 
@@ -205,7 +212,7 @@ impl Sidebar {
         if self.is_collapsed(section) != expand {
             return false;
         }
-        self.collapse_section(section, !expand);
+        self.set_section_from_input(section, !expand);
         let _ = self.focus_entry(index);
         true
     }

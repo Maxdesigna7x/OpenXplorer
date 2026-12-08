@@ -5421,8 +5421,8 @@ msgid "Could not save the sidebar: {error}"
 msgstr "无法保存侧边栏：{error}"
 
 #: crates/ox-app/src/window/sidebar_resizer.rs
-msgid "Drag to resize sidebar · double-click to reset"
-msgstr "拖动以调整侧边栏大小 · 双击可重置"
+msgid "Drag to resize sidebar · double-click to hide"
+msgstr "拖动以调整侧边栏大小 · 双击可隐藏"
 
 #: crates/ox-app/src/window/sidebar_resizer.rs
 msgid "Resize sidebar"

@@ -7339,7 +7339,7 @@ msgid "Could not save the sidebar: {error}"
 msgstr ""
 
 #: crates/ox-app/src/window/sidebar_resizer.rs
-msgid "Drag to resize sidebar · double-click to reset"
+msgid "Drag to resize sidebar · double-click to hide"
 msgstr ""
 
 #: crates/ox-app/src/window/sidebar_resizer.rs
@@ -10428,6 +10428,10 @@ msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "Brave's downloads, its Save page as and Save as PDF, and its upload dialogs can open OpenXplorer's own Open and Save dialogs, also when the desktop portal reads its settings from a different folder, and the Brave sync can make Brave ask where to save each download. A Save dialog names the file for the type chosen in it. By default, an unselected item's check box shows on hover only while Ctrl is held, as in Windows Explorer, and an experimental, off-by-default option indexes frequently opened folders for instant search. Compressed archives, launcher previews during a drag and search results now have memory limits, and the share mount helper only rolls back what its own setup changed. Large cached folders, fast file operations and custom folder icons take less time."
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "Collapsed drives stay folded while you browse. Expanding the current drive in the navigation pane reveals the folder already open. Double-click the sidebar divider to hide the sidebar."
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml

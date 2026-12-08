@@ -1,3 +1,7 @@
+# 2.0.23 — 2026-12-07
+
+* **Navigation pane** keeps drives folded while you browse. Expanding the current drive or reopening **This PC** in the pane reveals the folder already open. Double-click the sidebar divider to hide the sidebar and keep its width for next time.
+
 # 2.0.22 — 2026-12-07
 
 * **Indexed search** uses OpenXplorer's built-in SQLite index. Search from **This PC** across mounted local disks or from a folder within its filesystem. Set indexing rules in **Settings → Search** and use **Include omitted files** for a one-off search.

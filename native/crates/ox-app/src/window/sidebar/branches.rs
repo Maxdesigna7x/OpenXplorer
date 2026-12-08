@@ -286,11 +286,11 @@ impl Sidebar {
     pub(super) fn follow_selected_drive(&self) {
         let location = self.imp().location.borrow().clone();
         if let Some(uri) = location {
-            self.follow_drive_path(&uri);
+            self.follow_drive_path(&uri, true);
         }
     }
 
-    pub(super) fn follow_drive_path(&self, uri: &str) {
+    pub(super) fn follow_drive_path(&self, uri: &str, open_drive: bool) {
         if !self.branch_options().shown || self.is_collapsed(Section::ThisPc) {
             return;
         }
@@ -308,8 +308,11 @@ impl Sidebar {
         if target.equal(&drive) {
             return;
         }
-        // Only the ancestors of the current folder, and the folder itself,
-        // are opened. Sibling drives and folders wait for their chevron.
+        let drive_uri = drive.uri();
+        if !open_drive && !self.imp().branches.borrow().expanded.contains(drive_uri.as_str()) {
+            return;
+        }
+        // Follow the current path below the drive, leaving siblings alone.
         let mut path = Vec::new();
         let mut folder = target;
         loop {
@@ -429,15 +432,19 @@ impl Sidebar {
         if !changed {
             return false;
         }
-        if !self.toggle_branch_in_place(uri, expand) {
-            if expand {
-                self.load_branch(uri.to_owned());
-            }
-            self.rebuild_branches();
-            return true;
-        }
+        let updated_in_place = self.toggle_branch_in_place(uri, expand);
         if expand {
             self.load_branch(uri.to_owned());
+            let location = self.imp().location.borrow().clone();
+            if let Some(location) =
+                location.filter(|location| gio::File::for_uri(location).has_prefix(&gio::File::for_uri(uri)))
+            {
+                self.follow_drive_path(&location, false);
+            }
+        }
+        if !updated_in_place {
+            self.rebuild_branches();
+        } else if expand {
             self.start_branch_probe();
         }
         true
