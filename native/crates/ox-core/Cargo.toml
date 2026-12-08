@@ -50,6 +50,7 @@ rusqlite.workspace = true
 oo7.workspace = true
 # ZIP decompression and CRC-32 checks for `archive`; see the workspace manifest.
 flate2.workspace = true
+tar = { version = "0.4.46", default-features = false }
 bzip2.workspace = true
 lzma-rust2.workspace = true
 crc32fast.workspace = true

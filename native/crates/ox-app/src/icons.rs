@@ -38,6 +38,7 @@ mod composition;
 mod emblem;
 mod file_type;
 mod icon;
+pub(crate) mod icon_style;
 mod tint;
 
 use std::cell::RefCell;

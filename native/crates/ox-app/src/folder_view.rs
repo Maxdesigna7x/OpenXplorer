@@ -37,6 +37,6 @@ pub(crate) mod tree;
 pub(crate) mod watch;
 
 pub(crate) use cells::{
-    icon_texture, stop_active_video_preview, CustomIcon, FolderPicture, CUSTOM_ICON, CUSTOM_ICON_NAME,
-    FOLDER_PICTURE,
+    forget_own_pictures, icon_texture, stop_active_video_preview, CustomIcon, FolderPicture, CUSTOM_ICON,
+    CUSTOM_ICON_NAME, FOLDER_PICTURE,
 };

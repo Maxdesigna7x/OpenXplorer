@@ -214,6 +214,13 @@ impl BrowserWindow {
         }
         let (rows, anything_hidden) = self.shown_sidebar_rows(entries);
         self.sidebar().set_capacity_bars(more_items);
+        self.sidebar().set_pin_icons(
+            self.context()
+                .settings_data()
+                .preferences
+                .appearance_options
+                .file_icons,
+        );
         self.sidebar().set_rows(rows, anything_hidden);
         if let Some(uri) = self.current_uri() {
             self.sidebar().select(&uri);
@@ -287,10 +294,8 @@ impl BrowserWindow {
         }
         super::home_page::leave(body);
         let locations = self.imp().locations.borrow();
-        let quick_access_expanded = self
-            .context()
-            .settings_data()
-            .preferences
+        let preferences = self.context().settings_data().preferences;
+        let quick_access_expanded = preferences
             .home_folded
             .iter()
             .any(|key| key == landing::QUICK_ACCESS_EXPANDED);
@@ -301,6 +306,7 @@ impl BrowserWindow {
             &locations,
             self.skin().drawn_text_size(),
             quick_access_expanded,
+            preferences.appearance_options.file_icons,
         );
     }
 }

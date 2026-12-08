@@ -265,7 +265,7 @@ fn show_swatch(style: &gtk::CssProvider, hex: &gtk::Label, rgb: u32) {
     hex.set_label(&format!("#{rgb:06X}"));
 }
 
-fn packed_color(color: &gdk::RGBA) -> u32 {
+pub(super) fn packed_color(color: &gdk::RGBA) -> u32 {
     [color.red(), color.green(), color.blue()]
         .into_iter()
         .fold(0, |packed, channel| {

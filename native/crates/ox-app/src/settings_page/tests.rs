@@ -776,6 +776,50 @@ fn appearance_offers_the_python_choices() {
     );
 }
 
+#[gtk::test]
+fn folder_icon_colors_are_independent_in_appearance() {
+    let settings = SettingsTest::open();
+    for theme in ["System icon theme", "Papirus Dark", "Numix", "Flat Remix Blue"] {
+        assert!(settings
+            .row(theme)
+            .controls()
+            .iter()
+            .any(|control| control.is::<gtk::CheckButton>()));
+    }
+
+    let preset = |label| {
+        settings
+            .row(label)
+            .controls()
+            .into_iter()
+            .find_map(|control| control.downcast::<gtk::DropDown>().ok())
+            .expect("folder color choices")
+    };
+    let folders = preset("Folder color");
+    let details = preset("Folder color in Details");
+    let default = |picker: &gtk::DropDown| {
+        picker
+            .model()
+            .and_downcast::<gtk::StringList>()
+            .unwrap()
+            .string(0)
+            .unwrap()
+    };
+    assert_eq!(default(&folders), "Theme default");
+    assert_eq!(default(&details), "White (default)");
+    folders.set_selected(2);
+    details.set_selected(4);
+    wait_until("the different folder colors to be saved", || {
+        let colors = settings.saved_preferences().appearance_options.file_icons;
+        colors.folder_color == Some(0x54_a9f8) && colors.detail_folder_color == Some(0xb0_8ae9)
+    });
+    folders.set_selected(0);
+    wait_until("only the general folder color to reset", || {
+        let colors = settings.saved_preferences().appearance_options.file_icons;
+        colors.folder_color.is_none() && colors.detail_folder_color == Some(0xb0_8ae9)
+    });
+}
+
 /// parity: SET-019, VIEW-045
 #[gtk::test]
 fn the_text_size_row_draws_and_saves_the_chosen_size() {

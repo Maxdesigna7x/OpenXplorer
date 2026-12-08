@@ -312,15 +312,14 @@ fn folder_tile(
     window: Option<&BrowserWindow>,
     locations: &LocationContext,
     compact: bool,
+    icon_options: ox_core::settings::IconOptions,
 ) -> Item {
-    let art = if place.is_shared {
-        ArtImage::new(
-            Art::for_quick_access(place.known_folder, Storage::Network),
-            TILE_ICON,
-        )
+    let fallback = if place.is_shared {
+        Art::for_quick_access(place.known_folder, Storage::Network)
     } else {
-        ArtImage::new(Art::Folder, TILE_ICON)
+        Art::Folder
     };
+    let art = ArtImage::new_for_pin(fallback, TILE_ICON, &place.uri, icon_options);
     let icon = gtk::Overlay::builder()
         .child(&art)
         .valign(gtk::Align::Center)
@@ -331,6 +330,7 @@ fn folder_tile(
         emblem.set_valign(gtk::Align::End);
         emblem.set_margin_bottom(6);
         emblem.add_css_class("home-emblem");
+        art.set_pin_decoration(&emblem);
         icon.add_overlay(&emblem);
     }
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 1);
@@ -1275,7 +1275,15 @@ pub(super) fn render(
     let tiles: Vec<Item> = places
         .quick_access
         .iter()
-        .map(|place| folder_tile(place, window.as_ref(), locations, is_compact(page)))
+        .map(|place| {
+            folder_tile(
+                place,
+                window.as_ref(),
+                locations,
+                is_compact(page),
+                preferences.appearance_options.file_icons,
+            )
+        })
         .collect();
     if tiles.is_empty() {
         quick_body.append(&empty_label(ox_core::i18n::gettext_static(

@@ -19,10 +19,13 @@
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
+use ox_core::settings::{IconOptions, IconThemeChoice};
 
 use super::art::Art;
 use super::composition::{compose, Badge, Corner, NetworkBar, Picture};
 use super::emblem::{EmblemPieces, Emblems};
+use super::icon_style;
+use crate::folder_view::CustomIcon;
 
 /// The CSS name of the widget, for the skin's rules about icons.
 const CSS_NAME: &str = "art";
@@ -156,6 +159,10 @@ mod imp {
         pub(super) themed: Cell<bool>,
         /// The themed GIO icon currently displayed, if any.
         pub(super) shown_gicon: RefCell<Option<(gio::Icon, i32)>>,
+        pub(super) place_uri: OnceCell<String>,
+        pub(super) place_picture: OnceCell<gtk::Image>,
+        pub(super) place_lookup: RefCell<Option<glib::JoinHandle<()>>>,
+        pub(super) place_decoration: glib::WeakRef<gtk::Widget>,
     }
 
     impl Default for ArtImage {
@@ -175,6 +182,10 @@ mod imp {
                 shown: Cell::new(None),
                 themed: Cell::new(false),
                 shown_gicon: RefCell::new(None),
+                place_uri: OnceCell::new(),
+                place_picture: OnceCell::new(),
+                place_lookup: RefCell::new(None),
+                place_decoration: glib::WeakRef::new(),
             }
         }
     }
@@ -208,6 +219,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(lookup) = self.place_lookup.take() {
+                lookup.abort();
+            }
             self.overlay.unparent();
         }
     }
@@ -273,6 +287,74 @@ impl ArtImage {
         image
     }
 
+    /// A Quick access icon. Its assigned image takes precedence over its art.
+    pub(crate) fn new_for_pin(art: Art, size: i32, uri: &str, options: IconOptions) -> Self {
+        let image = Self::default();
+        image.set_explorer_art(art, size, None, options, false);
+        if uri.starts_with("file:") {
+            image.imp().place_uri.set(uri.to_owned()).expect("a new pin icon");
+            image.refresh_pin(uri);
+        }
+        image
+    }
+
+    /// The decoration of the default icon for a standard folder on Home.
+    pub(crate) fn set_pin_decoration(&self, decoration: &impl IsA<gtk::Widget>) {
+        self.imp().place_decoration.set(Some(decoration.as_ref()));
+    }
+
+    pub(crate) fn refresh_pin(&self, uri: &str) {
+        let imp = self.imp();
+        if imp.place_uri.get().is_none_or(|shown| shown != uri) {
+            return;
+        }
+        if let Some(lookup) = imp.place_lookup.take() {
+            lookup.abort();
+        }
+        imp.column.set_opacity(1.0);
+        if let Some(picture) = imp.place_picture.get() {
+            picture.set_visible(false);
+        }
+        if let Some(decoration) = imp.place_decoration.upgrade() {
+            decoration.set_visible(true);
+        }
+        let uri = uri.to_owned();
+        let image = self.downgrade();
+        let size = imp.shown.get().map_or(16, |shown| shown.size);
+        let task = glib::spawn_future_local(async move {
+            let custom = CustomIcon::for_local_uri(&uri).await;
+            if custom.is_empty() {
+                return;
+            }
+            let Some((display, scale, direction)) = image
+                .upgrade()
+                .map(|image| (image.display(), image.scale_factor().max(1), image.direction()))
+            else {
+                return;
+            };
+            let icon = custom.paintable(&display, size, scale, direction).await;
+            if let (Some(icon), Some(image)) =
+                (icon, image.upgrade().filter(|image| image.parent().is_some()))
+            {
+                let imp = image.imp();
+                let picture = imp.place_picture.get_or_init(|| {
+                    let picture = super::decorative_image();
+                    picture.add_css_class("pin-custom-icon");
+                    imp.overlay.add_overlay(&picture);
+                    picture
+                });
+                picture.set_pixel_size(size);
+                picture.set_paintable(Some(&icon));
+                picture.set_visible(true);
+                imp.column.set_opacity(0.0);
+                if let Some(decoration) = imp.place_decoration.upgrade() {
+                    decoration.set_visible(false);
+                }
+            }
+        });
+        imp.place_lookup.replace(Some(task));
+    }
+
     /// Shows `art` at `size` logical pixels, replacing what was shown.
     pub(crate) fn set_art(&self, art: Art, size: i32) {
         let imp = self.imp();
@@ -323,6 +405,62 @@ impl ArtImage {
             }
         }
         self.set_art(art, size);
+    }
+
+    /// Uses the app's icon theme and the folder color for this view.
+    pub(crate) fn set_explorer_art(
+        &self,
+        art: Art,
+        size: i32,
+        icon: Option<&gio::Icon>,
+        options: IconOptions,
+        details: bool,
+    ) {
+        let folder = matches!(art, Art::Folder);
+        let color = if !folder {
+            None
+        } else if details {
+            Some(options.detail_folder_color.unwrap_or(0xff_ffff))
+        } else {
+            options.folder_color
+        };
+        if options.theme == IconThemeChoice::Desktop && color.is_none() {
+            self.set_file_art(art, size, icon);
+            return;
+        }
+
+        let display = self.display();
+        let desktop = gtk::IconTheme::for_display(&display);
+        let theme = icon_style::theme(&display, options.theme);
+        let folder_icon = gio::ThemedIcon::new(if details { "folder-symbolic" } else { "folder" }).upcast();
+        let details_icon = (folder && details).then_some(&folder_icon);
+        let candidate = details_icon
+            .or(icon)
+            .or_else(|| (folder && (theme.is_some() || color.is_some())).then_some(&folder_icon));
+        let themed = candidate.and_then(|icon| {
+            theme
+                .as_ref()
+                .and_then(|theme| icon_style::lookup(theme, icon, self, size))
+        });
+        let painted = if let Some(color) = color {
+            let fallback = gio::ThemedIcon::new(super::Icon::FileFolder.name()).upcast();
+            themed
+                .or_else(|| candidate.and_then(|icon| icon_style::lookup(&desktop, icon, self, size)))
+                .or_else(|| icon_style::lookup(&desktop, &fallback, self, size))
+                .and_then(|icon| icon_style::tint(&icon, size, color, details))
+        } else {
+            themed.map(gtk::IconPaintable::upcast)
+        };
+        let Some(painted) = painted else {
+            self.set_file_art(art, size, icon);
+            return;
+        };
+        self.set_art(art, size);
+        let imp = self.imp();
+        imp.themed.set(true);
+        imp.picture.set_css_classes(&[]);
+        imp.picture.set_pixel_size(size);
+        imp.picture.set_paintable(Some(&painted));
     }
 
     /// Shows `emblems` over the art, `size` logical pixels square, or

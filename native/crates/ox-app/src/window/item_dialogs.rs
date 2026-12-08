@@ -494,6 +494,12 @@ impl BrowserWindow {
     /// Shows the new icon of the item at `uri` in the folder view and in
     /// the details pane (PROP-016).
     pub(crate) fn refresh_item_icon(&self, uri: &str) {
+        crate::folder_view::forget_own_pictures(uri);
+        if self.places().quick_access.iter().any(|pin| pin.uri == uri) {
+            for icon in super::widget_tree::descendants::<crate::icons::ArtImage>(self) {
+                icon.refresh_pin(uri);
+            }
+        }
         for pane in self.folder_panes() {
             pane.owners().refresh_custom_icon(uri);
         }

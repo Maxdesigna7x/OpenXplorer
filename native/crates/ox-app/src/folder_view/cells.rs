@@ -28,7 +28,7 @@ use gtk::subclass::prelude::*;
 use gtk::{glib, pango};
 
 pub(crate) use cell_owners::{CellOwners, PositionMap};
-pub(crate) use custom_icon::{icon_texture, CustomIcon, CUSTOM_ICON, CUSTOM_ICON_NAME};
+pub(crate) use custom_icon::{forget_own_pictures, icon_texture, CustomIcon, CUSTOM_ICON, CUSTOM_ICON_NAME};
 pub(crate) use expander::connect_expanders;
 pub(crate) use folder_picture::{folder_picture_of, FolderPicture, FOLDER_PICTURE};
 pub(crate) use row_tooltip::{show_row_tooltip, CellTooltip, RowTooltip, TooltipCell};
@@ -241,6 +241,8 @@ mod imp {
         pub(super) label: gtk::Label,
         /// Icon edge in logical pixels.
         pub(super) icon_size: Cell<i32>,
+        pub(super) icon_options: Cell<ox_core::settings::IconOptions>,
+        pub(super) details: Cell<bool>,
         /// The text field in the name's place while the item is renamed.
         pub(super) name_editor: RefCell<Option<gtk::Entry>>,
         /// The item's custom icon (PROP-016) or preview (VIEW-057), shown
@@ -346,7 +348,10 @@ impl FileCell {
         // A folder until bound, so the cell has its full size from the start.
         imp.image.set_art(Art::Folder, icon_size);
         match layout {
-            CellLayout::DetailsRow => cell.lay_out_as_row(),
+            CellLayout::DetailsRow => {
+                imp.details.set(true);
+                cell.lay_out_as_row();
+            }
             CellLayout::IconTile => cell.lay_out_as_tile(),
             CellLayout::CompactItem => cell.lay_out_as_compact_item(),
             CellLayout::Tile => cell.lay_out_with_lines(false),
@@ -790,10 +795,8 @@ impl FileCell {
     pub(crate) fn bind(&self, item: &FileItem) {
         self.hide_name_editor();
         let imp = self.imp();
-        let icon_size = imp.icon_size.get();
-        imp.image
-            .set_file_art(item.art(), icon_size, item.entry().icon().as_ref());
-        imp.image.set_emblems(item.emblems(), icon_size);
+        self.show_item_art(item);
+        imp.image.set_emblems(item.emblems(), imp.icon_size.get());
         imp.label.set_text(&item.entry().name);
         if imp.shows_item_lines.get() {
             let mut lines = ItemLines::of(item);
@@ -803,6 +806,21 @@ impl FileCell {
             }
             self.show_item_lines(&lines);
         }
+    }
+
+    pub(super) fn set_icon_options(&self, options: ox_core::settings::IconOptions) {
+        self.imp().icon_options.set(options);
+    }
+
+    pub(super) fn show_item_art(&self, item: &FileItem) {
+        let imp = self.imp();
+        imp.image.set_explorer_art(
+            item.art(),
+            imp.icon_size.get(),
+            item.entry().icon().as_ref(),
+            imp.icon_options.get(),
+            imp.details.get(),
+        );
     }
 
     /// Shows `lines` beside the name, each line hidden while empty.
@@ -1030,6 +1048,7 @@ pub(crate) fn connect_mapped_file_cells_sized(
             let name = bind_owners.shown_name(&item);
             list_item.set_accessible_label(&name);
             cell.set_icon_size(bind_size.get());
+            cell.set_icon_options(bind_owners.icon_options());
             cell.bind(&item);
             cell.show_name(&name, &bind_owners.marked_words());
             cell.show_item_check(bind_owners.shows_item_checks());
