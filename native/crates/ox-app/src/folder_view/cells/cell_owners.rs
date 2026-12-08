@@ -213,10 +213,14 @@ impl CellOwners {
         if self.icon_options.replace(options) == options {
             return;
         }
+        let previews = self.previews();
         for (cell, item) in self.owners.borrow().iter().filter_map(CellOwner::bound_cell) {
             if let Ok(cell) = cell.downcast::<FileCell>() {
                 cell.set_icon_options(options);
                 cell.show_item_art(&item);
+                if item.entry().is_dir {
+                    cell.look_up_picture(&item, previews);
+                }
             }
         }
     }

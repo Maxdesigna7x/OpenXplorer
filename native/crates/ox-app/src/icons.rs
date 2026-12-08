@@ -37,6 +37,7 @@ mod art_image;
 mod composition;
 mod emblem;
 mod file_type;
+pub(crate) mod folder_art;
 mod icon;
 pub(crate) mod icon_style;
 mod tint;
@@ -79,6 +80,7 @@ pub(crate) fn register(display: &gdk::Display) {
     REGISTER_BUNDLE.call_once(|| {
         gio::resources_register_include!("icons.gresource")
             .expect("build.rs compiles a valid icon bundle into the binary");
+        gtk::Window::set_default_icon_name("ox-app-icon");
     });
     let theme = gtk::IconTheme::for_display(display);
     let is_added = theme.resource_path().iter().any(|path| path == RESOURCE_PATH);

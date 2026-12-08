@@ -408,7 +408,7 @@
       "status": "native-tested",
       "note": "New window (Ctrl+N, Settings, the windows menu and --new-window) opens a window in the same application.",
       "evidence": [
-        "native/crates/ox-app/src/application/state.rs::ctrl_n_opens_another_window_at_the_current_folder",
+        "native/crates/ox-app/src/application/state.rs::ctrl_n_opens_another_window_at_the_configured_startup_folder",
         "native/crates/ox-app/src/application/state.rs::new_window_opens_its_locations_in_a_window_of_its_own"
       ]
     },

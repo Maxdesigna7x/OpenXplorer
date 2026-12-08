@@ -434,7 +434,7 @@ msgstr ""
 msgid "{error}\n\nNo existing file was replaced."
 msgstr ""
 
-#: crates/ox-app/src/archive_view/extract_dialog.rs crates/ox-app/src/window/compress_dialog.rs crates/ox-app/src/window/place_editor.rs
+#: crates/ox-app/src/archive_view/extract_dialog.rs crates/ox-app/src/settings_page/startup.rs crates/ox-app/src/window/compress_dialog.rs crates/ox-app/src/window/place_editor.rs
 msgid "Browse…"
 msgstr ""
 
@@ -1730,7 +1730,7 @@ msgstr ""
 msgid "No flash, compulsory"
 msgstr ""
 
-#: crates/ox-app/src/properties/details_rows.rs
+#: crates/ox-app/src/properties/details_rows.rs crates/ox-app/src/settings_page/visuals.rs
 msgid "Normal"
 msgstr ""
 
@@ -2662,7 +2662,7 @@ msgstr ""
 msgid "Working on it..."
 msgstr ""
 
-#: crates/ox-app/src/properties/window.rs crates/ox-app/src/settings_page/custom_appearance.rs
+#: crates/ox-app/src/properties/window.rs crates/ox-app/src/settings_page/custom_appearance.rs crates/ox-app/src/settings_page/startup.rs
 msgid "Apply"
 msgstr ""
 
@@ -2954,6 +2954,11 @@ msgstr ""
 
 #: crates/ox-app/src/settings_page/appearance.rs crates/ox-app/src/theme/appearance_button.rs
 msgid "Dark"
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-app/src/settings_page/appearance.rs
+msgid "Desktop font: {font}"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/appearance.rs
@@ -3263,6 +3268,10 @@ msgid "Dark palette"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
+msgid "Default"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/custom_appearance.rs
 msgid "Dividers and borders"
 msgstr ""
 
@@ -3295,6 +3304,10 @@ msgid "Light palette"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
+msgid "Live preview"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/custom_appearance.rs
 msgid "Menu background"
 msgstr ""
 
@@ -3319,7 +3332,7 @@ msgid "Restore the original colors for this theme."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
-msgid "Rounds windows, selections and menus. 0 makes them square. −1 uses the default."
+msgid "Rounds windows, selections and menus. 0 makes them square; slide left for the default."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
@@ -3339,11 +3352,11 @@ msgid "Sidebar background"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
-msgid "Space between tiles, in pixels. −1 uses the default."
+msgid "Space between tiles in the icon grid. Slide all the way left for the default."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
-msgid "Space inside each tile, in pixels. −1 uses the default."
+msgid "Space inside each tile around the icon and label. Slide left for the default."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
@@ -3371,7 +3384,7 @@ msgid "highlight accent selected blue contrast"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
-msgid "pixels margin spacing density radius padding"
+msgid "pixels margin spacing density radius padding custom layout"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/custom_appearance.rs
@@ -4035,11 +4048,23 @@ msgid "taskbar panel list switch focus quit"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Black"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
 msgid "Blue"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
 msgid "Choose a separate color for folders in the Details view."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Choose the icon pack used for folders and files. Extra packs are downloaded on demand."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Clean flat"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
@@ -4060,11 +4085,15 @@ msgid "Custom folder color"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Desktop default"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
 msgid "Download"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
-msgid "Downloading icons…"
+msgid "Downloading…"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
@@ -4076,7 +4105,7 @@ msgid "Folder color in Details"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
-msgid "Follow the icon theme selected in the desktop."
+msgid "Gray"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
@@ -4088,7 +4117,23 @@ msgid "Icon theme"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Icons & folders"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Modern blue"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Orange"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
 msgid "Purple"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Red"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
@@ -4100,7 +4145,19 @@ msgid "The icon download stopped unexpectedly."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "Warm minimal"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "White"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
 msgid "Yellow"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/icon_appearance.rs
+msgid "system icon theme papirus dark numix flat remix blue icons theme pack download folders"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/indexed_folders.rs
@@ -4572,12 +4629,24 @@ msgstr ""
 msgid "local drives volumes automatic search discovery"
 msgstr ""
 
+#: crates/ox-app/src/settings_page/startup.rs
+msgid "Choose or type a folder path…"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/startup.rs
+msgid "Choose startup folder"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/startup.rs
+msgid "Custom folder"
+msgstr ""
+
 #: crates/ox-app/src/settings_page/startup.rs crates/ox-app/src/window/crumb_menus.rs crates/ox-app/src/window/folder_options.rs crates/ox-app/src/window/home_page.rs crates/ox-app/src/window/sidebar/entries.rs crates/ox-core/src/location/virtual_place.rs
 msgid "Home"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
-msgid "Home shows your Quick access folders, the files you opened lately and your favorite files, as in Windows 11, instead of the home folder's contents. Off by default."
+msgid "Home shows your Quick access folders, recent files and favorites instead of the home folder's contents."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
@@ -4597,31 +4666,23 @@ msgid "Settings cannot be the startup folder."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
-msgid "Start on This PC instead of restoring the previous tabs."
-msgstr ""
-
-#: crates/ox-app/src/settings_page/startup.rs
 msgid "Start up"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
-msgid "Starting OpenXplorer without a folder reopens the tabs and split panes the last window had."
+msgid "Starting OpenXplorer without a folder reopens the tabs and split panes from last time. New windows, new tabs and Ctrl+E still use the start up location above."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/startup.rs crates/ox-app/src/window/crumb_menus.rs crates/ox-app/src/window/sidebar/entries.rs crates/ox-core/src/location/virtual_place.rs
+msgid "This PC"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
-msgid "The folder a new window shows first. Leave it empty for Home."
+msgid "Use current"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
-msgid "Use Home"
-msgstr ""
-
-#: crates/ox-app/src/settings_page/startup.rs
-msgid "Use This PC"
-msgstr ""
-
-#: crates/ox-app/src/settings_page/startup.rs
-msgid "Use current location"
+msgid "Where new windows, new tabs (Ctrl+T), and Ctrl+E open."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
@@ -4629,7 +4690,7 @@ msgid "home page quick access recent files favorites favourites pinned folders w
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
-msgid "open new windows at startup start home folder location default show on startup open explorer to"
+msgid "open new windows at startup start home this pc custom folder location default show on startup open explorer to new tab ctrl+e"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
@@ -4675,6 +4736,18 @@ msgstr ""
 
 #: crates/ox-app/src/settings_page/troubleshooting.rs
 msgid "Zorin + Brave setup and troubleshooting"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/visuals.rs
+msgid "Compact"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/visuals.rs
+msgid "Hovered"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/visuals.rs
+msgid "Idle"
 msgstr ""
 
 #. Keep each {name} as it is: the app puts a value there.
@@ -5664,10 +5737,6 @@ msgstr ""
 
 #: crates/ox-app/src/window/crumb_menus.rs
 msgid "Show subfolders"
-msgstr ""
-
-#: crates/ox-app/src/window/crumb_menus.rs crates/ox-app/src/window/sidebar/entries.rs crates/ox-core/src/location/virtual_place.rs
-msgid "This PC"
 msgstr ""
 
 #: crates/ox-app/src/window/desktop_link.rs

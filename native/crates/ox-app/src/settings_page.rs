@@ -49,6 +49,7 @@ mod section;
 mod startup;
 mod status_card;
 mod troubleshooting;
+mod visuals;
 
 #[cfg(test)]
 mod tests;

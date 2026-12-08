@@ -100,24 +100,32 @@ const COLORS: [ColorRole; 12] = [
 
 pub(super) fn append_groups(page: &SettingsPage, section: &SettingsSection) {
     let layout = SettingsGroup::new(&gettext("Custom layout"));
-    layout.add_row(&number_row(
+
+    // Interactive live preview stage showing gap, padding, corner radius, and selection color.
+    let preview = build_live_layout_preview(page);
+    layout.add_plain_row(&preview);
+
+    layout.add_row(&slider_row(
         page,
         message_id("Icon grid gap"),
-        message_id("Space between tiles, in pixels. −1 uses the default."),
+        message_id("Space between tiles in the icon grid. Slide all the way left for the default."),
+        24,
         |options| options.icon_gap,
         AppearanceChange::Gap,
     ));
-    layout.add_row(&number_row(
+    layout.add_row(&slider_row(
         page,
         message_id("Icon grid padding"),
-        message_id("Space inside each tile, in pixels. −1 uses the default."),
+        message_id("Space inside each tile around the icon and label. Slide left for the default."),
+        24,
         |options| options.icon_padding,
         AppearanceChange::Padding,
     ));
-    layout.add_row(&number_row(
+    layout.add_row(&slider_row(
         page,
         message_id("Corner radius"),
-        message_id("Rounds windows, selections and menus. 0 makes them square. −1 uses the default."),
+        message_id("Rounds windows, selections and menus. 0 makes them square; slide left for the default."),
+        24,
         |options| options.corner_radius,
         AppearanceChange::Radius,
     ));
@@ -127,7 +135,7 @@ pub(super) fn append_groups(page: &SettingsPage, section: &SettingsSection) {
         description: message_id("Uses the blue preset in place of the selected-item color in both themes."),
         keywords: "highlight accent selected blue contrast",
     });
-    let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    let switch = parts::switch();
     page.follow_preferences(glib::clone!(
         #[weak]
         switch,
@@ -171,37 +179,201 @@ pub(super) fn append_groups(page: &SettingsPage, section: &SettingsSection) {
     }
 }
 
-fn number_row(
+/// Interactive live preview of Custom layout (gap, padding, corner radius, blue selection).
+fn build_live_layout_preview(page: &SettingsPage) -> gtk::Box {
+    let wrapper = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["custom-layout-preview-row"])
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+
+    let header = gtk::Label::builder()
+        .label(gettext("Live preview"))
+        .xalign(0.0)
+        .css_classes(["custom-layout-preview-caption"])
+        .build();
+    wrapper.append(&header);
+
+    let stage = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk::Align::Center)
+        .css_classes(["custom-layout-stage"])
+        .build();
+
+    let mut tiles: Vec<gtk::Box> = Vec::with_capacity(3);
+    for (name, selected) in [("Documents", false), ("Photos", true), ("Notes", false)] {
+        let tile = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(5)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .css_classes(if selected {
+                vec!["custom-preview-tile", "selected"]
+            } else {
+                vec!["custom-preview-tile"]
+            })
+            .build();
+        let folder = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .css_classes(["custom-preview-folder"])
+            .build();
+        let label = gtk::Label::builder()
+            .label(name)
+            .css_classes(["custom-preview-label"])
+            .build();
+        tile.append(&folder);
+        tile.append(&label);
+        stage.append(&tile);
+        tiles.push(tile);
+    }
+
+    let css = gtk::CssProvider::new();
+    for tile in &tiles {
+        #[allow(deprecated, reason = "Per-preview live CSS update")]
+        tile.style_context()
+            .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 10);
+    }
+    #[allow(deprecated, reason = "Per-preview live CSS update")]
+    stage
+        .style_context()
+        .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 10);
+
+    let apply_preview = move |stage: &gtk::Box, options: &AppearanceOptions| {
+        let gap = i32::from(options.icon_gap.unwrap_or(6)).clamp(0, 24);
+        let padding = i32::from(options.icon_padding.unwrap_or(8)).clamp(0, 24);
+        let radius = i32::from(options.corner_radius.unwrap_or(6)).clamp(0, 24);
+        stage.set_spacing(gap);
+        let selected_bg = if options.blue_selection {
+            "#225287"
+        } else {
+            "@ox_item_selected"
+        };
+        let selected_border = if options.blue_selection {
+            "#54a9f8"
+        } else {
+            "@ox_accent"
+        };
+        css.load_from_string(&format!(
+            ".custom-layout-stage {{ border-radius: {radius}px; }}\n\
+             .custom-preview-tile {{ padding: {padding}px; border-radius: {radius}px; }}\n\
+             .custom-preview-tile.selected {{ background-color: {selected_bg}; border-color: {selected_border}; }}\n"
+        ));
+    };
+
+    page.follow_preferences(glib::clone!(
+        #[weak]
+        stage,
+        move |preferences| {
+            apply_preview(&stage, &preferences.appearance_options);
+        }
+    ));
+
+    wrapper.append(&stage);
+    wrapper
+}
+
+fn slider_row(
     page: &SettingsPage,
     title: &'static str,
     description: &'static str,
+    max_px: u8,
     read: fn(&AppearanceOptions) -> Option<u8>,
     change: fn(Option<u8>) -> AppearanceChange,
 ) -> SettingRow {
     let row = SettingRow::new(RowText {
         title,
         description,
-        keywords: "pixels margin spacing density radius padding",
+        keywords: "pixels margin spacing density radius padding custom layout",
     });
-    let spin = gtk::SpinButton::with_range(-1.0, 32.0, 1.0);
-    page.follow_preferences(glib::clone!(
-        #[weak]
-        spin,
-        move |preferences| {
-            let value = read(&preferences.appearance_options);
-            spin.set_value(value.map_or(-1.0, f64::from));
-        }
-    ));
-    spin.connect_value_changed(glib::clone!(
+
+    let adjustment = gtk::Adjustment::new(-1.0, -1.0, f64::from(max_px), 1.0, 2.0, 0.0);
+    let scale = gtk::Scale::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .adjustment(&adjustment)
+        .digits(0)
+        .round_digits(0)
+        .draw_value(false)
+        .width_request(160)
+        .valign(gtk::Align::Center)
+        .css_classes(["settings-slider"])
+        .build();
+    scale.add_mark(-1.0, gtk::PositionType::Bottom, None);
+    scale.add_mark(0.0, gtk::PositionType::Bottom, None);
+
+    let readout = gtk::Label::builder()
+        .xalign(1.0)
+        .width_chars(8)
+        .valign(gtk::Align::Center)
+        .css_classes(["slider-readout"])
+        .build();
+
+    let reset = parts::button(&gettext("Default"), ButtonStyle::Bordered);
+    reset.add_css_class("slider-reset");
+    reset.connect_clicked(glib::clone!(
         #[weak]
         page,
-        move |spin| {
+        move |_| save(&page, change(None))
+    ));
+
+    let format_value = |value: Option<u8>| -> String {
+        match value {
+            None => gettext("Default"),
+            Some(px) => format!("{px} px"),
+        }
+    };
+
+    page.follow_preferences(glib::clone!(
+        #[weak]
+        scale,
+        #[weak]
+        readout,
+        #[weak]
+        reset,
+        move |preferences| {
+            let value = read(&preferences.appearance_options);
+            scale.set_value(value.map_or(-1.0, f64::from));
+            readout.set_text(&format_value(value));
+            reset.set_visible(value.is_some());
+        }
+    ));
+
+    scale.connect_value_changed(glib::clone!(
+        #[weak]
+        page,
+        #[weak]
+        readout,
+        #[weak]
+        reset,
+        move |scale| {
+            let snapped = scale.value().round().clamp(-1.0, f64::from(max_px));
+            if (scale.value() - snapped).abs() > f64::EPSILON {
+                scale.set_value(snapped);
+                return;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let int_val = snapped as i32;
+            let value = u8::try_from(int_val).ok();
+            readout.set_text(&format_value(value));
+            reset.set_visible(value.is_some());
             if page.is_user_change() {
-                save(&page, change(u8::try_from(spin.value_as_int()).ok()));
+                save(&page, change(value));
             }
         }
     ));
-    row.add_control(&spin, ControlName::RowTitle);
+
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .valign(gtk::Align::Center)
+        .css_classes(["slider-control"])
+        .build();
+    container.append(&scale);
+    container.append(&readout);
+    container.append(&reset);
+
+    row.add_control(&container, ControlName::RowTitle);
     row
 }
 

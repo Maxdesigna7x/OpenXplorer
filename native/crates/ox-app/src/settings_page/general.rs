@@ -209,6 +209,9 @@ fn add_split_view_rows(page: &SettingsPage, group: &SettingsGroup) {
     ];
     for (text, binding) in bindings {
         let row = SettingRow::new(text);
+        if text == BEGIN_SPLIT {
+            row.set_info_visual(&super::visuals::split_view_preview());
+        }
         row.add_control(&page.preference_switch(binding), ControlName::RowTitle);
         group.add_row(&row);
     }
@@ -218,6 +221,7 @@ fn add_split_view_rows(page: &SettingsPage, group: &SettingsGroup) {
 fn address_group(page: &SettingsPage) -> SettingsGroup {
     let group = SettingsGroup::new(&ox_core::i18n::gettext("Address bar"));
     let full_path = SettingRow::new(FULL_PATH);
+    full_path.set_info_visual(&super::visuals::address_bar_preview(true));
     let show_full_path = PreferenceBinding {
         read: |preferences| preferences.show_full_path,
         write: |on| PreferencesUpdate {
@@ -238,6 +242,7 @@ fn address_group(page: &SettingsPage) -> SettingsGroup {
     title_path.add_control(&page.preference_switch(full_path_in_title), ControlName::RowTitle);
     group.add_row(&title_path);
     let editable = SettingRow::new(EDITABLE_ADDRESS);
+    editable.set_info_visual(&super::visuals::address_bar_preview(false));
     let editable_location = PreferenceBinding {
         read: |preferences| preferences.editable_location,
         write: |on| PreferencesUpdate {

@@ -192,6 +192,8 @@ mod imp {
         /// The item under the pointer, which the pane describes while it
         /// follows the pointer.
         pub(super) hovered: RefCell<Option<FileItem>>,
+        /// Active icon theme and folder color options, kept in sync with preferences.
+        pub(super) icon_options: Cell<ox_core::settings::IconOptions>,
     }
 
     #[glib::object_subclass]
@@ -406,15 +408,22 @@ impl DetailsPane {
         self.imp().title.borrow().clone()
     }
 
+    /// Updates the icon theme and folder color options used by the pane.
+    pub(super) fn set_icon_options(&self, options: ox_core::settings::IconOptions) {
+        self.imp().icon_options.set(options);
+    }
+
     /// Shows `content`.
     pub(super) fn set_content(&self, content: &PaneContent) {
         let imp = self.imp();
+        let options = imp.icon_options.get();
         let icon = content.desktop_icon.as_ref().and_then(gio::Icon::deserialize);
         if let Preview::Art(art) = content.preview {
-            imp.preview.set_file_art(art, PREVIEW_SIZE, icon.as_ref());
+            imp.preview
+                .set_explorer_art(art, PREVIEW_SIZE, icon.as_ref(), options, false);
         }
         imp.small_art
-            .set_file_art(content.preview.art(), SMALL_ART, icon.as_ref());
+            .set_explorer_art(content.preview.art(), SMALL_ART, icon.as_ref(), options, false);
         imp.name.set_text(&content.name);
         imp.has_selection
             .set(content.subject == content::Subject::Selection);

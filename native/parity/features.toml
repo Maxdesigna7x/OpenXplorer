@@ -2463,7 +2463,7 @@ python_tests = [
 bridge = ["newWindow", "environment"]
 dolphin = "File > New Window (Ctrl+N); Ctrl+N new window"
 native = "done"
-native_note = "Ctrl+N, --new-window and the launcher's app.new-window all go through AppState::open_window/new_window_at in one GtkApplication; each BrowserWindow has its own tabs, listings and workers; the renderer choice is process-wide, so every window shares it. Tests: native/crates/ox-app/src/application/state.rs (a_new_window_starts_in_the_home_folder, ctrl_n_opens_another_window_at_the_current_folder, new_window_opens_its_locations_in_a_window_of_its_own)."
+native_note = "Ctrl+N, --new-window and the launcher's app.new-window all go through AppState::open_window/new_window_at in one GtkApplication; each BrowserWindow has its own tabs, listings and workers; the renderer choice is process-wide, so every window shares it. Tests: native/crates/ox-app/src/application/state.rs (a_new_window_starts_in_the_home_folder, ctrl_n_opens_another_window_at_the_configured_startup_folder, new_window_opens_its_locations_in_a_window_of_its_own)."
 
 [[feature]]
 id = "TAB-043"
@@ -2492,7 +2492,7 @@ python_tests = [
 bridge = ["newWindow"]
 dolphin = "Dolphin: Ctrl+N new window.; Ctrl+N New Window; file_new: Ctrl+N"
 native = "done"
-native_note = "Ctrl+N (window_keys.rs, not from text fields) and the windows menu's New window run app.new-window, which opens the active window's folder when it is local or SMB and Home otherwise, and is refused while an update installs or waits for its restart (AppState::new_window). Tests: native/crates/ox-app/src/application/state.rs (ctrl_n_opens_another_window_at_the_current_folder, a_new_window_can_start_in_a_local_or_smb_folder_only), native/crates/ox-app/src/update/tests.rs checks the refusal text."
+native_note = "Ctrl+N (window_keys.rs, not from text fields) and the windows menu's New window run app.new-window, which opens the active window's folder when it is local or SMB and Home otherwise, and is refused while an update installs or waits for its restart (AppState::new_window). Tests: native/crates/ox-app/src/application/state.rs (ctrl_n_opens_another_window_at_the_configured_startup_folder, a_new_window_can_start_in_a_local_or_smb_folder_only), native/crates/ox-app/src/update/tests.rs checks the refusal text."
 
 [[feature]]
 id = "TAB-044"

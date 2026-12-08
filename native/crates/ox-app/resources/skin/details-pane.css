@@ -1,45 +1,161 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* The details pane, as Windows 11 Explorer lays out its Details pane
-   (PROP-009; src/window/details_pane.rs, resources/ui/details-pane.ui). */
+/* The details pane (PROP-009; src/window/details_pane.rs,
+   resources/ui/details-pane.ui): resizable right sidebar with a framed
+   preview stage, clean header, action bar, and structured Details card. */
 
-.details { background-color: @ox_bg; border-left: 1px solid @ox_border; }
-.details-inner { padding: 22px 22px 16px 22px; }
-/* The picture's room: 148px tall, room for the large icon or a player,
-   with no background, border or corners (#233); a picture of the content
-   takes the height its shape needs. */
-.details .detail-preview { min-height: 148px; }
-.details .detail-preview.has-picture { min-height: 0; }
-/* The art's soft shadow (GTK's cairo renderer drops a shadow this faint,
-   its GL renderers draw it). */
-.details .detail-preview image { -gtk-icon-shadow: 0 4px 4px @ox_preview_shadow; }
-/* The small icon and the name under the preview. */
-.details .detail-title { margin-top: 14px; margin-bottom: 14px; }
-.details .detail-title image { -gtk-icon-shadow: none; }
-.details .detail-name { font-weight: 600; font-size: 14px; }
-/* Share and Properties: bordered buttons 32px tall, as wide as their
-   text. */
-.details button.detail-button { min-height: 30px; padding: 0 12px; }
-.details .detail-title + button.detail-button { margin-bottom: 18px; }
-.details .detail-section { font-weight: 600; margin-bottom: 10px; }
-.details grid + button.detail-button { margin-top: 20px; }
-.details .detail-key { color: @ox_muted; }
-/* Windows' hint with nothing selected: an (i) and its text in a rounded
-   box on the chrome color. */
-.details .detail-hint {
-  background-color: @ox_chrome;
-  border: 1px solid @ox_border;
-  border-radius: 7px;
-  padding: 10px 12px;
+/* Resizable divider between the main file pane and the Details pane. */
+paned.details-split > separator {
+  min-width: 1px;
+  background-color: @ox_border;
+  transition: background-color 100ms linear;
 }
-.details .detail-hint image { color: @ox_muted; margin-top: 1px; }
-/* The Preview pane's file contents (VIEW-070; details_pane/contents.rs):
-   "No preview available." in the middle of the pane, and a PDF's pages on
-   white with a thin edge, following the theme. A text file's beginning is
-   black on white in a fixed-width font in both themes, as Windows 11's
-   text preview stays black on white when Explorer is dark, with the
-   system's blue selection; it keeps the window's text size. */
+paned.details-split > separator:hover,
+paned.details-split > separator:active {
+  min-width: 3px;
+  background-color: @ox_accent;
+}
+
+.details {
+  background-color: @ox_sidebar;
+  border-left: none;
+}
+.details-inner {
+  padding: 18px 18px 20px 18px;
+}
+
+/* Framed preview stage: clean rounded card that centers icons, photos,
+   folder thumbnails, audio players, and letterboxed video players. */
+.details .detail-preview {
+  min-height: 152px;
+  padding: 14px;
+  border-radius: 10px;
+  background-color: @ox_card;
+  border: 1px solid @ox_border;
+}
+.details .detail-preview.has-picture {
+  min-height: 120px;
+  padding: 10px;
+}
+.details .detail-preview image {
+  -gtk-icon-shadow: 0 4px 8px @ox_preview_shadow;
+}
+.details .detail-picture {
+  border-radius: 6px;
+}
+.details .detail-folder-preview {
+  min-width: 112px;
+  min-height: 112px;
+}
+
+/* Aspect-ratio-preserving video player with dark letterbox bars & centered play pill. */
+.details .detail-video-box {
+  padding: 0;
+}
+.details .detail-video-stage {
+  background-color: #0b0b0d;
+  border-radius: 8px;
+  min-height: 180px;
+}
+window.ox .details button.detail-video-play {
+  min-width: 46px;
+  min-height: 46px;
+  border-radius: 23px;
+  background-color: rgba(0, 0, 0, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+window.ox .details button.detail-video-play:hover {
+  background-color: rgba(0, 0, 0, 0.78);
+}
+.details .detail-video-play-glyph {
+  font-size: 16px;
+  margin-left: 3px;
+  color: #ffffff;
+}
+.details .detail-video-controls {
+  padding: 2px 4px;
+}
+
+/* Title row (small icon + filename) */
+.details .detail-title {
+  margin-top: 14px;
+  margin-bottom: 12px;
+  padding: 0 2px;
+}
+.details .detail-title image {
+  -gtk-icon-shadow: none;
+}
+.details .detail-name {
+  font-weight: 600;
+  font-size: 14px;
+  color: @ox_text;
+}
+
+/* Action buttons (Share, Properties) */
+.details button.detail-button {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+}
+.details .detail-title + button.detail-button {
+  margin-bottom: 16px;
+}
+
+/* Structured Details section */
+.details .detail-section {
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.3px;
+  color: @ox_muted;
+  margin-top: 4px;
+  margin-bottom: 8px;
+  padding-top: 12px;
+  border-top: 1px solid @ox_border;
+}
+.details grid {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: @ox_card;
+  border: 1px solid @ox_border;
+}
+.details grid + button.detail-button {
+  margin-top: 16px;
+}
+.details .detail-key {
+  color: @ox_muted;
+  font-weight: 500;
+}
+.details .detail-value {
+  color: @ox_text;
+}
+
+/* Hint box when nothing is selected */
+.details .detail-hint {
+  background-color: @ox_card;
+  border: 1px solid @ox_border;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.details .detail-hint image {
+  color: @ox_accent;
+  margin-top: 1px;
+}
+
+/* Preview pane file contents (VIEW-070; details_pane/contents.rs) */
 .details .preview-message { color: @ox_text; }
 .details textview.preview-text,
-.details textview.preview-text text { background-color: @ox_text_preview_bg; color: @ox_text_preview_fg; font-family: monospace; }
-.details textview.preview-text text selection { background-color: @ox_text_preview_selection_bg; color: @ox_text_preview_selection_fg; }
-.details .preview-page { background-color: @ox_document_page; border: 1px solid @ox_border; }
+.details textview.preview-text text {
+  background-color: @ox_text_preview_bg;
+  color: @ox_text_preview_fg;
+  font-family: monospace;
+}
+.details textview.preview-text text selection {
+  background-color: @ox_text_preview_selection_bg;
+  color: @ox_text_preview_selection_fg;
+}
+.details .preview-page {
+  background-color: @ox_document_page;
+  border: 1px solid @ox_border;
+  border-radius: 6px;
+}

@@ -258,7 +258,20 @@ fn details_group(page: &SettingsPage) -> SettingsGroup {
     ];
     for (text, binding) in rows {
         let row = SettingRow::new(text);
-        row.add_control(&page.preference_switch(binding), ControlName::RowTitle);
+        if text == EXPANDABLE_FOLDERS {
+            row.set_info_visual(&super::visuals::expandable_folders_preview());
+        } else if text == ITEM_CHECK_BOXES {
+            row.set_info_visual(&super::visuals::item_checkbox_preview());
+        }
+        let switch = page.preference_switch(binding);
+        if text == CHECKS_ON_CTRL {
+            page.follow_preferences(glib::clone!(
+                #[weak]
+                switch,
+                move |preferences| switch.set_sensitive(preferences.selection_marker)
+            ));
+        }
+        row.add_control(&switch, ControlName::RowTitle);
         group.add_row(&row);
     }
     add_folder_size_rows(page, &group);
@@ -371,7 +384,15 @@ fn add_preview_rows(page: &SettingsPage, group: &SettingsGroup) {
     ];
     for (text, binding) in rows {
         let row = SettingRow::new(text);
-        row.add_control(&view_option_switch(page, binding), ControlName::RowTitle);
+        let switch = view_option_switch(page, binding);
+        if text != SHOW_PREVIEWS {
+            page.follow_preferences(glib::clone!(
+                #[weak]
+                switch,
+                move |preferences| switch.set_sensitive(preferences.view_options.show_previews)
+            ));
+        }
+        row.add_control(&switch, ControlName::RowTitle);
         group.add_row(&row);
     }
 }

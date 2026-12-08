@@ -150,6 +150,7 @@ pub(super) fn build(page: &SettingsPage) -> SettingsSection {
 fn search_results_group(page: &SettingsPage) -> SettingsGroup {
     let group = SettingsGroup::new(&ox_core::i18n::gettext("Search results"));
     let row = SettingRow::new(SEARCH_FILTER_BAR);
+    row.set_info_visual(&super::visuals::search_filter_bar_preview());
     let filter_bar = PreferenceBinding {
         read: |preferences| preferences.show_search_filter_bar,
         write: |shown| PreferencesUpdate {

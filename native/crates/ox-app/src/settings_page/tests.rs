@@ -25,7 +25,7 @@ use crate::test_support::harness::{
 };
 use crate::test_support::python::{python_preference, python_saves_preferences};
 use crate::text_size::TextSize;
-use crate::window::WindowAction;
+use crate::window::{children, WindowAction};
 
 mod indexing;
 mod moved_from_more;
@@ -655,11 +655,12 @@ fn every_setting_of_the_python_page_has_a_row() {
 /// Rows that work but disable their button while there is nothing for it
 /// to do, as Restore previous with no handler recorded (INT-030), or the
 /// Super+E switch outside KDE Plasma (INT-033).
-const ROWS_FOLLOWING_THEIR_STATE: [&str; 4] = [
+const ROWS_FOLLOWING_THEIR_STATE: [&str; 5] = [
     "Restore the previous file handlers",
     "Give ZIP files back to the previous app",
     "Open ZIP files from other apps with OpenXplorer",
     "Super+E opens OpenXplorer",
+    "Show check boxes only while Ctrl is held",
 ];
 
 /// Every row of every category works: its controls take input, except
@@ -737,8 +738,24 @@ fn the_arrow_keys_move_between_the_theme_cards_and_choose_them() {
     assert_eq!(skin().theme(), Theme::Dark);
 }
 
+/// Helper: finds the first `gtk::Scale` and readout `gtk::Label` inside a row's controls.
+fn slider_of(row: &SettingRow) -> (gtk::Scale, gtk::Label) {
+    let container = row
+        .controls()
+        .into_iter()
+        .find_map(|c| c.downcast::<gtk::Box>().ok())
+        .expect("a slider container");
+    let scale = children(&container)
+        .find_map(|c| c.downcast::<gtk::Scale>().ok())
+        .expect("a Scale widget");
+    let readout = children(&container)
+        .find_map(|c| c.downcast::<gtk::Label>().ok())
+        .expect("a readout Label");
+    (scale, readout)
+}
+
 /// The choices of the Python "Appearance & layout" section: the theme,
-/// the text sizes with "100% (default)", the two menus, and the reset of
+/// the discrete text size slider, the two menus, and the reset of
 /// the pane widths.
 ///
 /// parity: SET-005
@@ -748,19 +765,12 @@ fn appearance_offers_the_python_choices() {
     for theme in ["System", "Light", "Dark"] {
         settings.theme_radio(theme);
     }
-    assert_eq!(
-        choices_of(&settings.row("Text size")).options(),
-        [
-            "80%",
-            "90%",
-            "100% (default)",
-            "110%",
-            "125%",
-            "150%",
-            "175%",
-            "200%"
-        ]
-    );
+    let (scale, readout) = slider_of(&settings.row("Text size"));
+    let adj = scale.adjustment();
+    assert_eq!(adj.lower(), 0.0);
+    assert_eq!(adj.upper(), 7.0);
+    assert_eq!(adj.step_increment(), 1.0);
+    assert_eq!(readout.text(), "100% (default)");
     assert_eq!(
         choices_of(&settings.row("Right-click menu")).options(),
         ["Windows 10 · Classic", "Windows 11 · Compact actions (default)"]
@@ -779,45 +789,53 @@ fn appearance_offers_the_python_choices() {
 #[gtk::test]
 fn folder_icon_colors_are_independent_in_appearance() {
     let settings = SettingsTest::open();
-    for theme in ["System icon theme", "Papirus Dark", "Numix", "Flat Remix Blue"] {
-        assert!(settings
-            .row(theme)
-            .controls()
-            .iter()
-            .any(|control| control.is::<gtk::CheckButton>()));
-    }
+    let icon_row = settings.row("Icon theme");
+    let flow = icon_row
+        .controls()
+        .into_iter()
+        .find_map(|c| c.downcast::<gtk::FlowBox>().ok())
+        .expect("icon theme FlowBox");
+    assert_eq!(children(&flow).count(), 4);
 
-    let preset = |label| {
-        settings
+    let swatch_buttons = |label: &str| -> Vec<gtk::Button> {
+        let container = settings
             .row(label)
             .controls()
             .into_iter()
-            .find_map(|control| control.downcast::<gtk::DropDown>().ok())
-            .expect("folder color choices")
+            .find_map(|c| c.downcast::<gtk::Box>().ok())
+            .expect("swatch container");
+        let dots = children(&container)
+            .find_map(|c| c.downcast::<gtk::Box>().ok())
+            .expect("dots box");
+        children(&dots)
+            .filter_map(|c| c.downcast::<gtk::Button>().ok())
+            .collect()
     };
-    let folders = preset("Folder color");
-    let details = preset("Folder color in Details");
-    let default = |picker: &gtk::DropDown| {
-        picker
-            .model()
-            .and_downcast::<gtk::StringList>()
-            .unwrap()
-            .string(0)
-            .unwrap()
-    };
-    assert_eq!(default(&folders), "Theme default");
-    assert_eq!(default(&details), "White (default)");
-    folders.set_selected(2);
-    details.set_selected(4);
+    let folders = swatch_buttons("Folder color");
+    let details = swatch_buttons("Folder color in Details");
+    assert!(folders[0].has_css_class("chosen"), "default starts chosen");
+    assert!(
+        details[0].has_css_class("chosen"),
+        "details default starts chosen"
+    );
+
+    // Index 2 is Blue (0x2e90fa), index 6 is Purple (0x8b5cf6).
+    folders[2].emit_clicked();
+    details[6].emit_clicked();
     wait_until("the different folder colors to be saved", || {
         let colors = settings.saved_preferences().appearance_options.file_icons;
-        colors.folder_color == Some(0x54_a9f8) && colors.detail_folder_color == Some(0xb0_8ae9)
+        colors.folder_color == Some(0x2e_90fa) && colors.detail_folder_color == Some(0x8b_5cf6)
     });
-    folders.set_selected(0);
+    assert!(folders[2].has_css_class("chosen"));
+    assert!(details[6].has_css_class("chosen"));
+
+    folders[0].emit_clicked();
     wait_until("only the general folder color to reset", || {
         let colors = settings.saved_preferences().appearance_options.file_icons;
-        colors.folder_color.is_none() && colors.detail_folder_color == Some(0xb0_8ae9)
+        colors.folder_color.is_none() && colors.detail_folder_color == Some(0x8b_5cf6)
     });
+    assert!(folders[0].has_css_class("chosen"));
+    assert!(details[6].has_css_class("chosen"));
 }
 
 /// parity: SET-019, VIEW-045
@@ -825,10 +843,13 @@ fn folder_icon_colors_are_independent_in_appearance() {
 fn the_text_size_row_draws_and_saves_the_chosen_size() {
     let _text_size = TextSizeGuard::keep();
     let settings = SettingsTest::open();
-    let choices = choices_of(&settings.row("Text size"));
-    assert_eq!(choices.chosen_label(), "100% (default)");
+    let (scale, readout) = slider_of(&settings.row("Text size"));
+    assert_eq!(readout.text(), "100% (default)");
 
-    choices.choose_labelled("125%");
+    // Step 4 is 125%; fractional values snap strictly to the nearest discrete step.
+    scale.set_value(4.3);
+    assert_eq!(scale.value(), 4.0, "slider snaps to discrete steps");
+    assert_eq!(readout.text(), "125%");
 
     assert_eq!(skin().text_size().percent(), 125);
     wait_until("the text size to be saved", || {
@@ -838,6 +859,29 @@ fn the_text_size_row_draws_and_saves_the_chosen_size() {
         python_preference(settings.test.settings_directory(), "textSize"),
         "125"
     );
+}
+
+#[gtk::test]
+fn desktop_font_switch_updates_skin_and_saves_without_reverting() {
+    let _text_size = TextSizeGuard::keep();
+    let prev = skin().uses_desktop_font();
+    skin().set_uses_desktop_font(false);
+    let settings = SettingsTest::open();
+    let switch = switch_of(&settings.row("Use the desktop font"));
+    assert!(!switch.is_active());
+
+    switch.set_active(true);
+    assert!(switch.is_active(), "switch must not bounce back to off");
+    assert!(
+        skin().uses_desktop_font(),
+        "skin applies desktop font immediately"
+    );
+    wait_until("desktop font preference to be saved", || {
+        settings.saved_preferences().desktop_font
+    });
+    assert!(switch.is_active());
+
+    skin().set_uses_desktop_font(prev);
 }
 
 /// "Hide expand arrows" is off by default and saves the choice, which
