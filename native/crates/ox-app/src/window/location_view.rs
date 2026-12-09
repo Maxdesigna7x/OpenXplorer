@@ -194,6 +194,7 @@ fn tab_view(
     locations: &LocationContext,
     network: &[NetworkLocation],
     names_query: bool,
+    icon_options: ox_core::settings::IconOptions,
 ) -> TabView {
     let uri = tab.uri();
     let is_search = tab.history.current_search().is_some();
@@ -211,6 +212,7 @@ fn tab_view(
         } else {
             tab_icon(uri, locations, network)
         },
+        icon_options,
         active: session.is_active(tab.id),
         previous_version: None,
     }
@@ -431,20 +433,33 @@ impl BrowserWindow {
         }
         let address = locations.display_location(uri);
         let icon = step_icon(uri, &locations.home_uri(), is_search);
-        self.address_bar().show_location(&crumbs, &address, icon);
+        let icon_options = self
+            .context()
+            .settings_data()
+            .preferences
+            .appearance_options
+            .file_icons;
+        self.address_bar()
+            .show_location(uri, &crumbs, &address, icon, icon_options);
     }
 
     /// Redraws the tab strip.
     pub(super) fn render_tabs(&self) {
         let network = self.network_locations();
         let names_query = !self.shows_search_filter_bar();
+        let icon_options = self
+            .context()
+            .settings_data()
+            .preferences
+            .appearance_options
+            .file_icons;
         let mut views: Vec<TabView> = {
             let session = self.imp().session.borrow();
             let locations = self.imp().locations.borrow();
             let tab_views = session
                 .tabs()
                 .iter()
-                .map(|tab| tab_view(tab, &session, &locations, &network, names_query));
+                .map(|tab| tab_view(tab, &session, &locations, &network, names_query, icon_options));
             tab_views.collect()
         };
         self.mark_snapshot_tabs(&mut views);
@@ -640,7 +655,14 @@ mod tests {
             let mut session = Session::default();
             let id = session.add(case.uri, super::super::session::TabPlacement::Foreground);
             let tab = session.tab(id).expect("the tab was added");
-            let view = tab_view(tab, &session, &locations, &[], true);
+            let view = tab_view(
+                tab,
+                &session,
+                &locations,
+                &[],
+                true,
+                ox_core::settings::IconOptions::default(),
+            );
             assert_eq!(view.title, case.title, "{}", case.uri);
             assert_eq!(view.tooltip, case.tooltip, "{}", case.uri);
             assert!(view.active);

@@ -57,6 +57,7 @@
     "Publishing on Flathub", lists the remaining steps.
   -->
   <releases>
+    <release version="2.0.28" date="2026-12-08" type="stable"><description><p>Open trash:/// from desktop/CLI, match tab and address folder icons, simplify drag preview, and hide GTK drop border</p></description></release>
     <release version="2.0.27" date="2026-12-08" type="stable"><description><p>Robust keyboard navigation, whole-folder preview prefetch, and taller app icon</p></description></release>
     <release version="2.0.26" date="2026-12-08" type="stable"><description><p>Redesign Settings, layered vector folders, and Details pane</p></description></release>
     <release version="2.0.25" date="2026-12-08" type="stable"><description><p>Quick access shows assigned folder icons. Appearance adds downloadable icon themes and independent folder colors for Details.</p></description></release>

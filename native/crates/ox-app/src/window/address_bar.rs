@@ -129,6 +129,12 @@ mod imp {
         pub(super) list_dismissed: Cell<bool>,
         /// The protocols offered under the empty entry (NET-029).
         pub(super) protocols: OnceCell<gtk::Popover>,
+        /// The local folder URI currently shown as a folder icon.
+        pub(super) icon_uri: RefCell<Option<String>>,
+        /// The folder icon options used for the current folder icon.
+        pub(super) icon_options: Cell<ox_core::settings::IconOptions>,
+        /// Pending custom-icon lookup for the current folder.
+        pub(super) icon_lookup: RefCell<Option<glib::JoinHandle<()>>>,
     }
 
     #[glib::object_subclass]
@@ -155,6 +161,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(lookup) = self.icon_lookup.take() {
+                lookup.abort();
+            }
             if let Some(popover) = self.suggestion_popover.get() {
                 popover.unparent();
             }
@@ -304,9 +313,16 @@ impl AddressBar {
 
     /// Shows the location's crumbs, address text and icon. Text the user
     /// is typing is left alone.
-    pub(super) fn show_location(&self, crumbs: &[CrumbButton], address: &str, icon: Icon) {
+    pub(super) fn show_location(
+        &self,
+        uri: &str,
+        crumbs: &[CrumbButton],
+        address: &str,
+        icon: Icon,
+        icon_options: ox_core::settings::IconOptions,
+    ) {
         let imp = self.imp();
-        icons::set_icon(&imp.icon, icon, ICON_SIZE);
+        self.set_location_icon(uri, icon, icon_options);
         self.set_tooltip_text(Some(&ox_core::i18n::format_message(
             "{address} · Click blank space or press Ctrl+L to edit",
             &[("address", address)],
@@ -316,6 +332,62 @@ impl AddressBar {
             imp.entry.set_text(address);
         }
         self.show_crumb_buttons(crumbs);
+    }
+
+    /// Re-reads the custom icon of `uri` if the address bar is showing it.
+    pub(super) fn refresh_custom_icon(&self, uri: &str) {
+        let imp = self.imp();
+        let matches = imp
+            .icon_uri
+            .borrow()
+            .as_deref()
+            .is_some_and(|shown| ox_core::location::same_location(shown, uri));
+        if matches {
+            let options = imp.icon_options.get();
+            self.set_location_icon(uri, Icon::FileFolder, options);
+        }
+    }
+
+    fn set_location_icon(&self, uri: &str, icon: Icon, icon_options: ox_core::settings::IconOptions) {
+        let imp = self.imp();
+        if let Some(lookup) = imp.icon_lookup.take() {
+            lookup.abort();
+        }
+        if icon != Icon::FileFolder {
+            imp.icon_uri.replace(None);
+            icons::set_icon(&imp.icon, icon, ICON_SIZE);
+            return;
+        }
+        imp.icon_options.set(icon_options);
+        icons::set_folder_image(&imp.icon, ICON_SIZE, icon_options);
+        if !uri.starts_with("file:") {
+            imp.icon_uri.replace(None);
+            return;
+        }
+        imp.icon_uri.replace(Some(uri.to_owned()));
+        let uri = uri.to_owned();
+        let bar = self.downgrade();
+        let task = glib::spawn_future_local(async move {
+            let custom = crate::folder_view::CustomIcon::for_local_uri(&uri).await;
+            if custom.is_empty() {
+                return;
+            }
+            let Some((display, scale, direction)) = bar
+                .upgrade()
+                .map(|bar| (bar.display(), bar.scale_factor().max(1), bar.direction()))
+            else {
+                return;
+            };
+            let paintable = custom.paintable(&display, ICON_SIZE, scale, direction).await;
+            if let (Some(paintable), Some(bar)) = (paintable, bar.upgrade()) {
+                let imp = bar.imp();
+                if imp.icon_uri.borrow().as_deref() == Some(uri.as_str()) {
+                    imp.icon.set_pixel_size(ICON_SIZE);
+                    imp.icon.set_paintable(Some(&paintable));
+                }
+            }
+        });
+        imp.icon_lookup.replace(Some(task));
     }
 
     /// Replaces the crumb buttons, the last one announced as the current

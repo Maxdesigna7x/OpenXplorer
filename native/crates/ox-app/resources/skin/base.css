@@ -103,6 +103,23 @@ window.ox button:focus-visible { outline: 2px solid @ox_focus_outer; outline-off
    scroll it, as the Details pane does with no file selected (ACC-016,
    window/tab_order.rs): no Tab stop is invisible. */
 window.ox scrolledwindow.keyboard-on-itself { outline: 2px solid @ox_focus_outer; outline-offset: -2px; }
+/* Suppress GTK's default green :drop(active) box-shadow and border on
+   containers with DropTarget controllers; OpenXplorer draws its own drop
+   highlights with .file-drop-active. */
+window.ox :drop(active),
+window.ox :drop(active):focus {
+  box-shadow: none;
+}
+window.ox scrolledwindow:drop(active),
+window.ox gridview:drop(active),
+window.ox columnview:drop(active),
+window.ox listview:drop(active),
+window.ox overlay:drop(active),
+window.ox stack:drop(active),
+window.ox .folder-pane:drop(active),
+window.ox .folder-pane-host:drop(active) {
+  border-color: transparent;
+}
 
 /* Bordered buttons: the details pane's action, the empty state's action,
    secondary buttons on landing pages (E06, §4.14 "Bordered button"). The

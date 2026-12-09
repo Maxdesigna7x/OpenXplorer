@@ -283,33 +283,21 @@ pub(super) fn drag_actions(
     }
 }
 
-/// The icon that follows the pointer: the first item's art, with the
-/// number of items beside it when there are several, and under them the
-/// label that says what a release would do ([`label`]).
-fn drag_icon(art: Art, count: usize, preview: Option<&DragPreview>) -> gtk::Widget {
-    let pictures = gtk::Box::builder().spacing(4).build();
+/// The icon that follows the pointer: only a single representation of the
+/// dragged item, without a multi-item count badge or hover action label,
+/// so its geometry never shifts while hovering over folders.
+fn drag_icon(art: Art, _count: usize, preview: Option<&DragPreview>) -> gtk::Widget {
+    let icon = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["drag-icon"])
+        .build();
     if let Some(preview) = preview {
         let picture = gtk::Picture::for_paintable(&preview.image);
         picture.set_can_shrink(false);
-        pictures.append(&picture);
+        icon.append(&picture);
     } else {
-        pictures.append(&ArtImage::new(art, DRAG_ICON_SIZE));
+        icon.append(&ArtImage::new(art, DRAG_ICON_SIZE));
     }
-    if count > 1 {
-        let badge = gtk::Label::builder()
-            .label(ox_core::format::group_digits(count as u64))
-            .valign(gtk::Align::Start)
-            .css_classes(["drag-count"])
-            .build();
-        pictures.append(&badge);
-    }
-    let icon = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .css_classes(["drag-icon"])
-        .build();
-    icon.append(&pictures);
-    icon.append(&label::drag_label());
     icon.upcast()
 }
 
@@ -835,5 +823,25 @@ mod tests {
         let two = ["file:///home/demo/a".to_owned(), "file:///home/demo/b".to_owned()];
         assert_eq!(drag_announcement(&one), "Dragging Report 2026.odt");
         assert_eq!(drag_announcement(&two), "Dragging 2 items");
+    }
+
+    #[gtk::test]
+    fn drag_icon_shows_single_representation_without_count_or_label() {
+        let icon = drag_icon(Art::Folder, 3, None);
+        show_drag_label(Some(&DragLabel {
+            verb: DragVerb::Move,
+            place: "Documents".to_owned(),
+        }));
+        let labels = crate::test_support::harness::descendants::<gtk::Label>(&icon);
+        assert!(
+            labels.is_empty(),
+            "no count badge or move label should be rendered"
+        );
+        let boxes = crate::test_support::harness::descendants::<gtk::Box>(&icon);
+        assert!(
+            !boxes.iter().any(|b| b.has_css_class("drag-label")),
+            "no drag-label box should be attached"
+        );
+        label::forget_drag_label();
     }
 }
