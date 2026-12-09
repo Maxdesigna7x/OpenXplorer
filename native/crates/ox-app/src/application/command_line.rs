@@ -13,7 +13,7 @@
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
-use ox_core::location::{normalise, LocationError};
+use ox_core::location::{normalise_navigation, LocationError};
 use ox_core::network::outside_location;
 
 /// A command-line option the application registers, as `CLI_OPTIONS`
@@ -153,6 +153,7 @@ impl CommandRequest {
         // `--` when later operands begin with a dash. Only that separator
         // is syntax; later `--` and option-like names remain file names.
         let mut passed_separator = false;
+        let home = glib::home_dir();
         let locations = arguments
             .iter()
             .skip(1)
@@ -165,7 +166,7 @@ impl CommandRequest {
                 }
             })
             .map(|argument| command_line.create_file_for_arg(argument))
-            .map(|file| normalise(&file.uri()))
+            .map(|file| normalise_navigation(&file.uri(), None, &home))
             .collect::<Result<Vec<_>, _>>()?;
         Self::from_options(|option| options.contains(option.name()), locations)
     }
@@ -387,6 +388,57 @@ mod tests {
                 "{arguments:?}"
             );
         }
+    }
+
+    #[gtk::test]
+    fn virtual_places_open_from_the_command_line() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        for (arg, expected) in [
+            ("trash:///", "trash:///"),
+            ("trash:///old%20folder", "trash:///old%20folder"),
+            ("recent:///", "recent:///"),
+            ("network:///", "network:///"),
+        ] {
+            let application = gio::Application::new(
+                None,
+                gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::NON_UNIQUE,
+            );
+            add_options(&application);
+            let received = Rc::new(RefCell::new(None));
+            let answer = Rc::clone(&received);
+            application.connect_command_line(move |_, command_line| {
+                answer.replace(Some(CommandRequest::from_command_line(command_line)));
+                glib::ExitCode::SUCCESS
+            });
+            assert_eq!(
+                application.run_with_args(&["openxplorer", arg]),
+                glib::ExitCode::SUCCESS
+            );
+            assert_eq!(
+                received.take().expect("the command line arrived").unwrap(),
+                CommandRequest::Open(vec![expected.to_owned()]),
+                "{arg}"
+            );
+        }
+
+        let application = gio::Application::new(
+            None,
+            gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::NON_UNIQUE,
+        );
+        add_options(&application);
+        let received = Rc::new(RefCell::new(None));
+        let answer = Rc::clone(&received);
+        application.connect_command_line(move |_, command_line| {
+            answer.replace(Some(CommandRequest::from_command_line(command_line)));
+            glib::ExitCode::SUCCESS
+        });
+        assert_eq!(
+            application.run_with_args(&["openxplorer", "trash://host/item"]),
+            glib::ExitCode::SUCCESS
+        );
+        assert!(received.take().expect("the command line arrived").is_err());
     }
 
     #[test]
