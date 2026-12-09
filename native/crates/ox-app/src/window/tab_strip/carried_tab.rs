@@ -38,7 +38,7 @@ pub(super) fn carried_tab(
         .margin_bottom(margin)
         .css_classes(["tab", "active", "tab-dragging"])
         .build();
-    tab.append(&tab_icon(view.icon));
+    tab.append(&tab_icon(view));
     let label = title(&view.title);
     if let Some(font) = font {
         let attributes = pango::AttrList::new();

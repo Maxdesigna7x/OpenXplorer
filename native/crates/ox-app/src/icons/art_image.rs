@@ -581,6 +581,32 @@ const fn corner_alignment(corner: Corner) -> gtk::Align {
     }
 }
 
+/// Renders a default folder icon onto `image` using the configured folder
+/// color and icon theme, matching how regular folders look in the folder view.
+pub(crate) fn set_folder_image(image: &gtk::Image, size: i32, options: IconOptions) {
+    if options.theme == IconThemeChoice::Desktop || options.folder_color.is_some() {
+        let rgb = options
+            .folder_color
+            .unwrap_or(super::folder_art::DEFAULT_FOLDER_COLOR);
+        let pixels = (size * image.scale_factor().max(1)).max(16);
+        if let Some(texture) = super::folder_art::closed_folder(rgb, pixels) {
+            image.set_pixel_size(size);
+            image.set_paintable(Some(&texture));
+            return;
+        }
+    }
+    let display = image.display();
+    if let Some(theme) = icon_style::theme(&display, options.theme) {
+        let folder_icon: gio::Icon = gio::ThemedIcon::new("folder").upcast();
+        if let Some(painted) = icon_style::lookup(&theme, &folder_icon, image, size) {
+            image.set_pixel_size(size);
+            image.set_paintable(Some(&painted));
+            return;
+        }
+    }
+    super::set_icon(image, super::Icon::FileFolder, size);
+}
+
 #[cfg(test)]
 mod tests {
     use ox_core::places::NetworkKind;

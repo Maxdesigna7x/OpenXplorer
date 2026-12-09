@@ -75,6 +75,8 @@ pub(super) struct TabView {
     /// The tab's icon: a glyph for a landing page or a device, else the
     /// folder, on the network bar for a share.
     pub icon: Art,
+    /// Folder icon theme and color used when drawing folder tabs.
+    pub icon_options: ox_core::settings::IconOptions,
     /// The tab is in front.
     pub active: bool,
     /// The name of the snapshot the tab shows a previous version from,
@@ -492,8 +494,12 @@ fn show_in_front(widget: &gtk::Box, active: bool) {
     widget.update_state(&[gtk::accessible::State::Selected(Some(active))]);
 }
 
-fn tab_icon(icon: Art) -> ArtImage {
-    let image = ArtImage::new(icon, ICON_SIZE);
+fn tab_icon(tab: &TabView) -> ArtImage {
+    let image = if matches!(tab.icon, Art::Folder) {
+        ArtImage::new_for_pin(tab.icon, ICON_SIZE, &tab.uri, tab.icon_options)
+    } else {
+        ArtImage::new(tab.icon, ICON_SIZE)
+    };
     image.add_css_class(TAB_ICON_CLASS);
     image
 }
@@ -514,7 +520,7 @@ fn tab_widget(tab: &TabView) -> gtk::Box {
     }
     widget.update_property(&[gtk::accessible::Property::Label(&tab.title)]);
     widget.update_state(&[gtk::accessible::State::Selected(Some(tab.active))]);
-    widget.append(&tab_icon(tab.icon));
+    widget.append(&tab_icon(tab));
     widget.append(&title(&tab.title));
     if let Some(snapshot) = &tab.previous_version {
         mark_previous_version(&widget, &tab.title, snapshot);
@@ -856,6 +862,7 @@ mod tests {
             title: "Plans".to_owned(),
             tooltip: "/srv/Documents/.snapshot/daily/Plans".to_owned(),
             icon: Art::Folder,
+            icon_options: ox_core::settings::IconOptions::default(),
             active: true,
             previous_version: previous_version.map(str::to_owned),
         }
