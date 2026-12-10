@@ -895,7 +895,7 @@ impl CompactStore {
 
     /// Removes `root` from memory and updates the snapshot on disk.
     pub(super) fn remove_root(&self, root: &str) -> Result<bool, SearchError> {
-        let _ = self.reload_if_changed();
+        self.reload_if_changed();
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let had_live = state.roots.remove(root).is_some();
         let had_staged = state.staging.remove(root).is_some();
@@ -904,6 +904,28 @@ impl CompactStore {
             self.save_locked(&mut state)?;
         }
         Ok(had_live || had_staged)
+    }
+
+    /// Removes every local root from memory and deletes `search-index.oxdb`.
+    pub(super) fn clear_all(&self) -> Result<(), SearchError> {
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        state.roots.clear();
+        state.staging.clear();
+        state.staged_cache.clear();
+        state.revision = None;
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(SearchError::Io {
+                path: self.path.clone(),
+                error,
+            }),
+        }
+    }
+
+    /// Size of `search-index.oxdb` on disk in bytes (0 if absent).
+    pub(super) fn disk_size_bytes(&self) -> u64 {
+        fs::symlink_metadata(&self.path).map_or(0, |meta| meta.len())
     }
 
     /// Whether `root` currently has a live snapshot loaded.

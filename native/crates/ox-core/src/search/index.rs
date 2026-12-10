@@ -183,13 +183,26 @@ impl SearchIndex {
             .filter(|root| root.is_enabled())
             .map(|root| root.entry_count)
             .sum();
+        let index_size_bytes = self.disk_size_bytes();
         Ok(CacheStatus {
             contents_revision,
             roots,
             entry_count,
+            index_size_bytes,
             engine: self.engine,
             database: self.database.clone(),
         })
+    }
+
+    /// Total on-disk size in bytes of the compact snapshot and SQLite files.
+    fn disk_size_bytes(&self) -> u64 {
+        let mut total = self.compact.disk_size_bytes();
+        for name in [DATABASE_FILE, "search.sqlite3-wal", "search.sqlite3-shm"] {
+            if let Ok(meta) = std::fs::symlink_metadata(self.directory.join(name)) {
+                total = total.saturating_add(meta.len());
+            }
+        }
+        total
     }
 
     /// Chooses whether `uri` is indexed (SRCH-019). The user's choice makes
@@ -266,6 +279,28 @@ impl SearchIndex {
             (RootStatus::NotIndexed.as_str(), &uri),
         )?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Deletes all cached entries across every root, removes the compact
+    /// snapshot file and compacts SQLite to reclaim disk space.
+    ///
+    /// # Errors
+    ///
+    /// Storage or database errors.
+    pub(crate) fn clear_all(&self) -> Result<(), SearchError> {
+        let mut connection = self.connect()?;
+        let transaction = begin_immediate(&mut connection)?;
+        self.compact.clear_all()?;
+        transaction.execute("DELETE FROM entries", ())?;
+        transaction.execute("DELETE FROM root_counts", ())?;
+        transaction.execute(
+            "UPDATE roots SET status=?1, updated=0, scanned=0, generation='', error='' WHERE enabled=1",
+            [RootStatus::NotIndexed.as_str()],
+        )?;
+        bump_revision(&transaction)?;
+        transaction.commit()?;
+        let _ = connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
     }
 

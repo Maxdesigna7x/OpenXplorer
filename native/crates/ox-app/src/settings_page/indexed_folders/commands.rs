@@ -48,6 +48,8 @@ pub(crate) enum IndexCommand {
     Stop(String),
     /// Delete the folder's cached names but keep it (`cacheClear`).
     Clear(String),
+    /// Delete the entire search index cache on disk while keeping configured roots.
+    ClearAll,
     /// Stop indexing the folder and delete its names (`cacheSet` off).
     StopIndexing(String),
 }
@@ -102,6 +104,7 @@ async fn run(
         IndexCommand::RefreshAll => cache.refresh(None).await?,
         IndexCommand::Stop(uri) => cache.stop(&uri).await?,
         IndexCommand::Clear(uri) => cache.clear(&uri).await?,
+        IndexCommand::ClearAll => cache.clear_all().await?,
         IndexCommand::StopIndexing(uri) => cache.set_caching(&uri, Caching::Disabled, "").await?,
     }
     Ok(None)
