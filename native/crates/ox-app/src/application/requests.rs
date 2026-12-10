@@ -77,13 +77,14 @@ impl AppState {
         window.open_settings(None::<SettingsView>);
     }
 
-    /// `--new-window`: a window at the first location, or home, with the
-    /// other locations as tabs (INT-006).
+    /// `--new-window`: a window at the first location, or the configured
+    /// startup folder, with the other locations as tabs (INT-006).
     fn new_window_at(&self, app: &gtk::Application, locations: Vec<String>) {
         if let Some(refusal) = self.context().updates().new_window_refusal() {
             report_in_active_window(app, &refusal);
             return;
         }
+        let locations = resolve_external_home_launch(self.context(), locations);
         let mut locations = locations.into_iter();
         let window = open_window(app, self.context(), locations.next().as_deref());
         let rest: Vec<String> = locations.collect();
@@ -97,6 +98,7 @@ impl AppState {
     /// tabs of the active window, or in a new window when Settings asks
     /// for that, so the tab in use stays where it is, as in Dolphin.
     pub(super) fn open_in_active_window(&self, app: &gtk::Application, locations: Vec<String>) {
+        let locations = resolve_external_home_launch(self.context(), locations);
         let Some(window) = active_window(app) else {
             open_window(app, self.context(), None).open_locations(locations);
             return;
@@ -278,6 +280,24 @@ fn report_in_every_window(app: &gtk::Application, message: &str) {
     for window in browser_windows_of(app) {
         window.show_message(message);
     }
+}
+
+/// Desktop shortcuts such as GNOME/Zorin's `Super+E` (`media-keys home`)
+/// launch the default file manager with the user's home directory URI
+/// (`file:///home/<user>`). When the user has configured a startup location in
+/// Settings (such as `This PC`, the default), honour that configured startup
+/// location so every desktop entry point opens where Settings asks.
+///
+/// Navigating to Home from inside the app does not pass through here, and
+/// opening any other folder (e.g. `~/Downloads`) is left untouched.
+fn resolve_external_home_launch(context: &AppContext, locations: Vec<String>) -> Vec<String> {
+    if locations.len() == 1 {
+        let home_uri = ox_core::location::file_uri(&glib::home_dir());
+        if ox_core::location::same_location(&locations[0], &home_uri) {
+            return vec![super::state::startup_location(context)];
+        }
+    }
+    locations
 }
 
 #[cfg(test)]

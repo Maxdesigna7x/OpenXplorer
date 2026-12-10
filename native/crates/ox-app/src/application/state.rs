@@ -767,6 +767,32 @@ mod tests {
         assert_eq!(second.current_uri().as_deref(), Some(this_pc));
     }
 
+    #[gtk::test]
+    fn external_home_launch_honours_configured_startup_location() {
+        let fixture = Fixture::standard();
+        let app = TestApp::new();
+        let this_pc = VirtualPlace::ThisPc.uri();
+        app.state.activate(&application());
+        let first = browser_windows()[0].clone();
+        assert_eq!(first.current_uri().as_deref(), Some(this_pc));
+
+        // Opening an explicit subfolder still opens that folder.
+        app.state
+            .open(&application(), &[gio_file(&fixture.path("Documents"))]);
+        wait_until("Documents tab to open", || {
+            first.current_uri() == Some(fixture.uri_of("Documents"))
+        });
+
+        // Desktop Super+E (GNOME/Zorin media-keys home) launches the default
+        // file manager with the user's home directory URI: it must honour
+        // Settings -> Startup (This PC by default), not override it with Home.
+        app.state.open(&application(), &[gio_file(&glib::home_dir())]);
+        wait_until("external home launch to open This PC", || {
+            first.current_uri().as_deref() == Some(this_pc)
+        });
+        assert_eq!(first.current_uri().as_deref(), Some(this_pc));
+    }
+
     /// parity: TAB-043
     #[test]
     fn a_new_window_can_start_in_a_local_or_smb_folder_only() {
