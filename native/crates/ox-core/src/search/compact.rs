@@ -18,7 +18,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crc32fast::Hasher as Crc32;
 use flate2::read::DeflateDecoder;
@@ -763,11 +763,11 @@ impl RootBuilder {
 #[derive(Debug, Default)]
 struct StoreState {
     revision: Option<FileRevision>,
-    roots: BTreeMap<String, CompactRoot>,
+    roots: BTreeMap<String, Arc<CompactRoot>>,
     staging: HashMap<String, RootBuilder>,
     /// Cached finalized views of uncommitted `staging` roots so repeated
     /// queries during an initial scan do not re-sort on every keystroke.
-    staged_cache: HashMap<String, CompactRoot>,
+    staged_cache: HashMap<String, Arc<CompactRoot>>,
 }
 
 /// Current Unix timestamp in whole seconds.
@@ -784,6 +784,9 @@ pub(super) struct CompactStore {
     directory: PathBuf,
     path: PathBuf,
     state: RwLock<StoreState>,
+    /// Serializes snapshot compression and atomic rename without holding
+    /// `state`'s write lock, so searches stay instant while snapshots save.
+    save_lock: Mutex<()>,
 }
 
 impl CompactStore {
@@ -794,8 +797,9 @@ impl CompactStore {
             directory: directory.to_path_buf(),
             path,
             state: RwLock::new(StoreState::default()),
+            save_lock: Mutex::new(()),
         };
-        let _ = store.reload_if_changed();
+        store.reload_if_changed();
         store
     }
 
@@ -831,43 +835,47 @@ impl CompactStore {
     }
 
     /// Finalizes a scan of `root`, swapping or merging it into the live index
-    /// and persisting the compressed snapshot atomically.
+    /// and persisting the compressed snapshot atomically without blocking
+    /// concurrent searches.
     pub(super) fn finish_scan(
         &self,
         root: &str,
         generation: &str,
         complete: bool,
     ) -> Result<u64, SearchError> {
-        let _ = self.reload_if_changed();
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        state.staged_cache.remove(root);
-        let staged = state
-            .staging
-            .remove(root)
-            .filter(|builder| builder.generation == generation);
-        let count = if complete {
-            let compact = match staged {
-                Some(builder) => builder.finalize()?,
-                None => CompactRoot::empty(root, generation, unix_now_secs()),
-            };
-            let count = compact.entry_count();
-            state.roots.insert(root.to_owned(), compact);
-            count
-        } else if let Some(staged) = staged {
-            let merged = if let Some(existing) = state.roots.get(root) {
-                let mut builder = RootBuilder::from_compact(existing, generation, unix_now_secs());
-                builder.merge_from(&staged)?;
-                builder.finalize()?
+        self.reload_if_changed();
+        let (count, snapshot) = {
+            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            state.staged_cache.remove(root);
+            let staged = state
+                .staging
+                .remove(root)
+                .filter(|builder| builder.generation == generation);
+            let count = if complete {
+                let compact = match staged {
+                    Some(builder) => builder.finalize()?,
+                    None => CompactRoot::empty(root, generation, unix_now_secs()),
+                };
+                let count = compact.entry_count();
+                state.roots.insert(root.to_owned(), Arc::new(compact));
+                count
+            } else if let Some(staged) = staged {
+                let merged = if let Some(existing) = state.roots.get(root) {
+                    let mut builder = RootBuilder::from_compact(existing, generation, unix_now_secs());
+                    builder.merge_from(&staged)?;
+                    builder.finalize()?
+                } else {
+                    staged.finalize()?
+                };
+                let count = merged.entry_count();
+                state.roots.insert(root.to_owned(), Arc::new(merged));
+                count
             } else {
-                staged.finalize()?
+                state.roots.get(root).map_or(0, |r| r.entry_count())
             };
-            let count = merged.entry_count();
-            state.roots.insert(root.to_owned(), merged);
-            count
-        } else {
-            state.roots.get(root).map_or(0, CompactRoot::entry_count)
+            (count, state.roots.clone())
         };
-        self.save_locked(&mut state)?;
+        self.save_snapshot(&snapshot)?;
         Ok(count)
     }
 
@@ -879,35 +887,43 @@ impl CompactStore {
         folder: &str,
         children: &BTreeMap<String, &ListedItem>,
     ) -> Result<(Vec<String>, u64), SearchError> {
-        let _ = self.reload_if_changed();
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        state.staged_cache.remove(root);
-        let seen = unix_now_secs();
-        let compact = state
-            .roots
-            .entry(root.to_owned())
-            .or_insert_with(|| CompactRoot::empty(root, generation, seen));
-        let new_folders = compact.replace_folder_contents(folder, children, generation, seen)?;
-        let count = compact.entry_count();
-        self.save_locked(&mut state)?;
+        self.reload_if_changed();
+        let (new_folders, count, snapshot) = {
+            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            state.staged_cache.remove(root);
+            let seen = unix_now_secs();
+            let mut updated = state
+                .roots
+                .get(root)
+                .map_or_else(|| CompactRoot::empty(root, generation, seen), |r| (**r).clone());
+            let new_folders = updated.replace_folder_contents(folder, children, generation, seen)?;
+            let count = updated.entry_count();
+            state.roots.insert(root.to_owned(), Arc::new(updated));
+            (new_folders, count, state.roots.clone())
+        };
+        self.save_snapshot(&snapshot)?;
         Ok((new_folders, count))
     }
 
     /// Removes `root` from memory and updates the snapshot on disk.
     pub(super) fn remove_root(&self, root: &str) -> Result<bool, SearchError> {
         self.reload_if_changed();
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        let had_live = state.roots.remove(root).is_some();
-        let had_staged = state.staging.remove(root).is_some();
-        state.staged_cache.remove(root);
-        if had_live {
-            self.save_locked(&mut state)?;
+        let (removed, snapshot) = {
+            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            let had_live = state.roots.remove(root).is_some();
+            let had_staged = state.staging.remove(root).is_some();
+            state.staged_cache.remove(root);
+            (had_live || had_staged, had_live.then(|| state.roots.clone()))
+        };
+        if let Some(snapshot) = snapshot {
+            self.save_snapshot(&snapshot)?;
         }
-        Ok(had_live || had_staged)
+        Ok(removed)
     }
 
     /// Removes every local root from memory and deletes `search-index.oxdb`.
     pub(super) fn clear_all(&self) -> Result<(), SearchError> {
+        let _guard = self.save_lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         state.roots.clear();
         state.staging.clear();
@@ -1005,7 +1021,7 @@ impl CompactStore {
                 if !state.roots.contains_key(&root.uri) && !state.staged_cache.contains_key(&root.uri) {
                     if let Some(builder) = state.staging.get(&root.uri) {
                         let finalized = builder.finalize()?;
-                        state.staged_cache.insert(root.uri.clone(), finalized);
+                        state.staged_cache.insert(root.uri.clone(), Arc::new(finalized));
                     }
                 }
             }
@@ -1024,167 +1040,90 @@ impl CompactStore {
                     is_at_or_below(&root.uri, &other.uri) || is_at_or_below(&other.uri, &root.uri)
                 })
             });
-        let single_root = active_roots.len() == 1;
+        let has_path_word = words.iter().any(|w| w.contains('/') || w.contains('\\'));
+
+        let targets: Vec<(&IndexRoot, Arc<CompactRoot>)> = active_roots
+            .iter()
+            .filter_map(|&root_meta| {
+                let compact = state
+                    .roots
+                    .get(&root_meta.uri)
+                    .or_else(|| state.staged_cache.get(&root_meta.uri))?;
+                if let Some((scope_uri, _)) = scope {
+                    if !is_at_or_below(&compact.uri, scope_uri) && !is_at_or_below(scope_uri, &compact.uri) {
+                        return None;
+                    }
+                }
+                Some((root_meta, Arc::clone(compact)))
+            })
+            .collect();
+        drop(state);
+
+        let per_root: Result<Vec<Vec<SearchHit>>, SearchError> = if targets.len() <= 1 {
+            targets
+                .iter()
+                .map(|(root_meta, compact)| {
+                    search_one_root(
+                        root_meta,
+                        compact,
+                        words,
+                        scope,
+                        hidden_items,
+                        is_page_mode,
+                        facets,
+                        check_facets,
+                        rules,
+                        has_path_word,
+                        needed,
+                        cancellable,
+                    )
+                })
+                .collect()
+        } else {
+            std::thread::scope(|thread_scope| {
+                let handles: Vec<_> = targets
+                    .iter()
+                    .map(|(root_meta, compact)| {
+                        thread_scope.spawn(move || {
+                            search_one_root(
+                                root_meta,
+                                compact,
+                                words,
+                                scope,
+                                hidden_items,
+                                is_page_mode,
+                                facets,
+                                check_facets,
+                                rules,
+                                has_path_word,
+                                needed,
+                                cancellable,
+                            )
+                        })
+                    })
+                    .collect();
+                let mut results = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    let hits = handle.join().unwrap_or_else(|_| Ok(Vec::new()))?;
+                    results.push(hits);
+                }
+                Ok(results)
+            })
+        };
 
         let mut all_hits: Vec<SearchHit> = Vec::new();
-        let mut seen_uris: HashSet<String> = HashSet::new();
-
-        for root_meta in &active_roots {
-            let Some(compact) = state
-                .roots
-                .get(&root_meta.uri)
-                .or_else(|| state.staged_cache.get(&root_meta.uri))
-            else {
-                continue;
-            };
-            // Skip roots completely disjoint from `scope`.
-            if let Some((scope_uri, _)) = scope {
-                if !is_at_or_below(&compact.uri, scope_uri) && !is_at_or_below(scope_uri, &compact.uri) {
-                    continue;
+        if may_overlap {
+            let mut seen_uris: HashSet<String> = HashSet::new();
+            for chunk in per_root? {
+                for hit in chunk {
+                    if seen_uris.insert(hit.uri.clone()) {
+                        all_hits.push(hit);
+                    }
                 }
             }
-            let scope_mask = scope.map(|(s, nested)| compact.scope_mask(s, nested));
-            let folder_cache = FolderWordCache::new(compact.folders.len(), words.len());
-            let root_folded_display = fold(&display_path(&compact.uri));
-            let mut type_cache: HashMap<String, String> = HashMap::new();
-
-            let mut root_folder_hits = 0usize;
-            let mut root_file_hits = 0usize;
-
-            // 1. Scan folders (already sorted by folded name).
-            for idx in 0..compact.folders.len() {
-                if idx % CANCEL_CHECK_INTERVAL == 0 {
-                    if let Some(c) = cancellable {
-                        check_cancelled(c)?;
-                    }
-                }
-                let row = compact.folders.rows[idx];
-                if row.is_implicit() {
-                    continue;
-                }
-                if hidden_items == HiddenItems::Skip && row.is_hidden() {
-                    continue;
-                }
-                if let Some((_, ref mask)) = scope_mask {
-                    if !mask[idx] {
-                        continue;
-                    }
-                }
-                let name = compact.folders.name(idx);
-                if check_facets && !facets.matches_metadata(name, true, None, row.modified_opt(), None) {
-                    continue;
-                }
-                let folded_name = compact.folders.folded(idx);
-                if !matches_words(
-                    words,
-                    folded_name,
-                    row.parent,
-                    is_page_mode,
-                    compact,
-                    &root_folded_display,
-                    &folder_cache,
-                ) {
-                    continue;
-                }
-                let Some((uri, parent_uri)) = compact.entry_uris(name, row.parent) else {
-                    continue;
-                };
-                if let Some(rules) = rules {
-                    if !rules.allows(&uri, name, true, None) {
-                        continue;
-                    }
-                }
-                if may_overlap && !seen_uris.insert(uri.clone()) {
-                    continue;
-                }
-                all_hits.push(build_hit(
-                    uri,
-                    parent_uri,
-                    name,
-                    true,
-                    row,
-                    compact.seen,
-                    root_meta,
-                    &mut type_cache,
-                ));
-                root_folder_hits += 1;
-                if (preview && all_hits.len() >= needed) || (single_root && root_folder_hits >= needed) {
-                    break;
-                }
-            }
-
-            if (preview && all_hits.len() >= needed) || (single_root && root_folder_hits >= needed) {
-                continue;
-            }
-
-            // 2. Scan files (already sorted by folded name).
-            let file_budget = if single_root {
-                needed.saturating_sub(root_folder_hits)
-            } else {
-                needed
-            };
-            for idx in 0..compact.files.len() {
-                if idx % CANCEL_CHECK_INTERVAL == 0 {
-                    if let Some(c) = cancellable {
-                        check_cancelled(c)?;
-                    }
-                }
-                let row = compact.files.rows[idx];
-                if hidden_items == HiddenItems::Skip && row.is_hidden() {
-                    continue;
-                }
-                if let Some((root_in_scope, ref mask)) = scope_mask {
-                    let allowed = if row.parent == NO_PARENT {
-                        root_in_scope
-                    } else {
-                        mask.get(row.parent as usize).copied().unwrap_or(false)
-                    };
-                    if !allowed {
-                        continue;
-                    }
-                }
-                let name = compact.files.name(idx);
-                let size = row.size_opt();
-                if check_facets && !facets.matches_metadata(name, false, size, row.modified_opt(), None) {
-                    continue;
-                }
-                let folded_name = compact.files.folded(idx);
-                if !matches_words(
-                    words,
-                    folded_name,
-                    row.parent,
-                    is_page_mode,
-                    compact,
-                    &root_folded_display,
-                    &folder_cache,
-                ) {
-                    continue;
-                }
-                let Some((uri, parent_uri)) = compact.entry_uris(name, row.parent) else {
-                    continue;
-                };
-                if let Some(rules) = rules {
-                    if !rules.allows(&uri, name, false, size) {
-                        continue;
-                    }
-                }
-                if may_overlap && !seen_uris.insert(uri.clone()) {
-                    continue;
-                }
-                all_hits.push(build_hit(
-                    uri,
-                    parent_uri,
-                    name,
-                    false,
-                    row,
-                    compact.seen,
-                    root_meta,
-                    &mut type_cache,
-                ));
-                root_file_hits += 1;
-                if (preview && all_hits.len() >= needed) || root_file_hits >= file_budget {
-                    break;
-                }
+        } else {
+            for chunk in per_root? {
+                all_hits.extend(chunk);
             }
         }
 
@@ -1227,8 +1166,11 @@ impl CompactStore {
         }
     }
 
-    /// Atomically writes `state.roots` to `search-index.oxdb` with mode `0600`.
-    fn save_locked(&self, state: &mut StoreState) -> Result<(), SearchError> {
+    /// Atomically writes `roots` to `search-index.oxdb` with mode `0600`
+    /// without holding `self.state`'s write lock, so concurrent searches stay
+    /// instant while snapshots compress and flush.
+    fn save_snapshot(&self, roots: &BTreeMap<String, Arc<CompactRoot>>) -> Result<(), SearchError> {
+        let _guard = self.save_lock.lock().unwrap_or_else(PoisonError::into_inner);
         private_directory(&self.directory)?;
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_path = self
@@ -1240,7 +1182,7 @@ impl CompactStore {
             allow_unlinked: false,
         };
         let file = private_file(&tmp_path, create)?;
-        if let Err(error) = write_snapshot(file, &state.roots) {
+        if let Err(error) = write_snapshot(file, roots) {
             let _ = fs::remove_file(&tmp_path);
             return Err(SearchError::Io {
                 path: tmp_path,
@@ -1252,73 +1194,173 @@ impl CompactStore {
             error,
         })?;
         if let Ok(meta) = fs::symlink_metadata(&self.path) {
+            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
             state.revision = Some(FileRevision::from(&meta));
         }
         Ok(())
     }
 }
 
-/// Lazy per-folder cache of whether each query word occurs in a folder's folded
-/// display path, so each folder path is reconstructed and checked at most once
-/// per query instead of once per file.
-struct FolderWordCache {
-    /// Flattened `(folder_idx * word_count + word_idx)` -> `0=unknown, 1=no, 2=yes`.
-    cells: std::cell::RefCell<Vec<u8>>,
-    word_count: usize,
-}
+/// Searches a single [`CompactRoot`] (folders then files, both pre-sorted by
+/// folded name), returning at most `needed` hits.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "hot inner loop scanning one root's pre-sorted folder and file arenas"
+)]
+fn search_one_root(
+    root_meta: &IndexRoot,
+    compact: &CompactRoot,
+    words: &[String],
+    scope: Option<(&str, &[String])>,
+    hidden_items: HiddenItems,
+    is_page_mode: bool,
+    facets: super::facets::FacetMatcher,
+    check_facets: bool,
+    rules: Option<&IndexRules>,
+    has_path_word: bool,
+    needed: usize,
+    cancellable: Option<&gio::Cancellable>,
+) -> Result<Vec<SearchHit>, SearchError> {
+    let scope_mask = scope.map(|(s, nested)| compact.scope_mask(s, nested));
+    let root_folded_display = if has_path_word {
+        fold(&display_path(&compact.uri))
+    } else {
+        String::new()
+    };
+    let mut type_cache: HashMap<String, String> = HashMap::new();
+    let mut hits: Vec<SearchHit> = Vec::new();
+    let mut folder_hits = 0usize;
 
-impl FolderWordCache {
-    fn new(folder_count: usize, word_count: usize) -> Self {
-        let len = folder_count.saturating_mul(word_count);
-        Self {
-            cells: std::cell::RefCell::new(if len <= 4_000_000 {
-                vec![0; len]
-            } else {
-                Vec::new()
-            }),
-            word_count,
-        }
-    }
-
-    fn folder_contains_word(
-        &self,
-        compact: &CompactRoot,
-        folder_idx: u32,
-        word_idx: usize,
-        word: &str,
-        root_folded_display: &str,
-    ) -> bool {
-        if folder_idx == NO_PARENT {
-            return root_folded_display.contains(word);
-        }
-        let flat = (folder_idx as usize)
-            .saturating_mul(self.word_count)
-            .saturating_add(word_idx);
-        {
-            let cells = self.cells.borrow();
-            if let Some(&cached) = cells.get(flat) {
-                if cached != 0 {
-                    return cached == 2;
-                }
+    // 1. Scan folders (already sorted by folded name).
+    for idx in 0..compact.folders.len() {
+        if idx % CANCEL_CHECK_INTERVAL == 0 {
+            if let Some(c) = cancellable {
+                check_cancelled(c)?;
             }
         }
-        let matched = compact
-            .folder_path(folder_idx as usize)
-            .is_some_and(|path| fold(&path.to_string_lossy()).contains(word));
-        let mut cells = self.cells.borrow_mut();
-        if let Some(slot) = cells.get_mut(flat) {
-            *slot = if matched { 2 } else { 1 };
+        let row = compact.folders.rows[idx];
+        if row.is_implicit() {
+            continue;
         }
-        matched
+        if hidden_items == HiddenItems::Skip && row.is_hidden() {
+            continue;
+        }
+        if let Some((_, ref mask)) = scope_mask {
+            if !mask[idx] {
+                continue;
+            }
+        }
+        let name = compact.folders.name(idx);
+        if check_facets && !facets.matches_metadata(name, true, None, row.modified_opt(), None) {
+            continue;
+        }
+        let folded_name = compact.folders.folded(idx);
+        if !matches_words(
+            words,
+            folded_name,
+            row.parent,
+            is_page_mode,
+            compact,
+            &root_folded_display,
+        ) {
+            continue;
+        }
+        let Some((uri, parent_uri)) = compact.entry_uris(name, row.parent) else {
+            continue;
+        };
+        if let Some(rules) = rules {
+            if !rules.allows(&uri, name, true, None) {
+                continue;
+            }
+        }
+        hits.push(build_hit(
+            uri,
+            parent_uri,
+            name,
+            true,
+            row,
+            compact.seen,
+            root_meta,
+            &mut type_cache,
+        ));
+        folder_hits += 1;
+        if folder_hits >= needed {
+            return Ok(hits);
+        }
     }
+
+    // 2. Scan files (already sorted by folded name).
+    let file_budget = needed.saturating_sub(folder_hits);
+    let mut file_hits = 0usize;
+    for idx in 0..compact.files.len() {
+        if idx % CANCEL_CHECK_INTERVAL == 0 {
+            if let Some(c) = cancellable {
+                check_cancelled(c)?;
+            }
+        }
+        let row = compact.files.rows[idx];
+        if hidden_items == HiddenItems::Skip && row.is_hidden() {
+            continue;
+        }
+        if let Some((root_in_scope, ref mask)) = scope_mask {
+            let allowed = if row.parent == NO_PARENT {
+                root_in_scope
+            } else {
+                mask.get(row.parent as usize).copied().unwrap_or(false)
+            };
+            if !allowed {
+                continue;
+            }
+        }
+        let name = compact.files.name(idx);
+        let size = row.size_opt();
+        if check_facets && !facets.matches_metadata(name, false, size, row.modified_opt(), None) {
+            continue;
+        }
+        let folded_name = compact.files.folded(idx);
+        if !matches_words(
+            words,
+            folded_name,
+            row.parent,
+            is_page_mode,
+            compact,
+            &root_folded_display,
+        ) {
+            continue;
+        }
+        let Some((uri, parent_uri)) = compact.entry_uris(name, row.parent) else {
+            continue;
+        };
+        if let Some(rules) = rules {
+            if !rules.allows(&uri, name, false, size) {
+                continue;
+            }
+        }
+        hits.push(build_hit(
+            uri,
+            parent_uri,
+            name,
+            false,
+            row,
+            compact.seen,
+            root_meta,
+            &mut type_cache,
+        ));
+        file_hits += 1;
+        if file_hits >= file_budget {
+            break;
+        }
+    }
+    Ok(hits)
 }
 
 /// Checks whether an item matches all query words.
 ///
-/// In local-disk (`This PC`) mode, plain words match only the item's own name
-/// (matching Voidtools Everything's default behavior, so a parent folder like
-/// `Descargas` does not flood a search for `car`). Typing a path separator
-/// (`/` or `\`) matches against the full folded path instead.
+/// Plain words match only the item's own name by default (matching Voidtools
+/// Everything's default behavior, so a parent folder like `Descargas` does not
+/// flood a search for `car`). Typing a path separator (`/` or `\`) matches
+/// against the full folded path instead.
 fn matches_words(
     words: &[String],
     folded_name: &str,
@@ -1326,37 +1368,34 @@ fn matches_words(
     is_page_mode: bool,
     compact: &CompactRoot,
     root_folded_display: &str,
-    folder_cache: &FolderWordCache,
 ) -> bool {
-    for (word_idx, word) in words.iter().enumerate() {
+    for word in words {
         if is_wildcard(word) {
             if !wildcard_matches(word, folded_name) {
                 return false;
             }
-        } else if is_page_mode {
-            if word.contains('/') || word.contains('\\') {
-                let needle = if word.contains('\\') {
-                    word.replace('\\', "/")
-                } else {
-                    word.clone()
-                };
-                let parent_path = if parent == NO_PARENT {
-                    root_folded_display.to_owned()
-                } else {
-                    compact
-                        .folder_path(parent as usize)
-                        .map_or_else(String::new, |p| fold(&p.to_string_lossy()))
-                };
-                let full = format!("{}/{folded_name}", parent_path.trim_end_matches('/'));
-                if !full.contains(&needle) {
-                    return false;
-                }
-            } else if !folded_name.contains(word.as_str()) {
+        } else if word.contains('/') || word.contains('\\') {
+            let needle = if word.contains('\\') {
+                word.replace('\\', "/")
+            } else {
+                word.clone()
+            };
+            let parent_path = if parent == NO_PARENT {
+                root_folded_display.to_owned()
+            } else {
+                compact
+                    .folder_path(parent as usize)
+                    .map_or_else(String::new, |p| fold(&p.to_string_lossy()))
+            };
+            let full = format!("{}/{folded_name}", parent_path.trim_end_matches('/'));
+            if !full.contains(&needle) {
                 return false;
             }
-        } else if !word_in_name(word, folded_name)
-            && !folder_cache.folder_contains_word(compact, parent, word_idx, word, root_folded_display)
-        {
+        } else if is_page_mode {
+            if !folded_name.contains(word.as_str()) {
+                return false;
+            }
+        } else if !word_in_name(word, folded_name) {
             return false;
         }
     }
@@ -1581,7 +1620,7 @@ fn read_table(input: &mut impl Read, max_parent: usize) -> io::Result<NameTable>
     Ok(table)
 }
 
-fn write_snapshot(file: File, roots: &BTreeMap<String, CompactRoot>) -> io::Result<()> {
+fn write_snapshot(file: File, roots: &BTreeMap<String, Arc<CompactRoot>>) -> io::Result<()> {
     // Compress into memory buffer or stream; buffering compressed bytes lets us
     // write the exact CRC-32 in the fixed 16-byte header without seeking.
     let mut compressed = Vec::new();
@@ -1613,7 +1652,7 @@ fn write_snapshot(file: File, roots: &BTreeMap<String, CompactRoot>) -> io::Resu
     Ok(())
 }
 
-fn read_snapshot(path: &Path) -> io::Result<BTreeMap<String, CompactRoot>> {
+fn read_snapshot(path: &Path) -> io::Result<BTreeMap<String, Arc<CompactRoot>>> {
     let file = File::open(path)?;
     let mut input = BufReader::with_capacity(256 * 1024, file);
     let mut header = [0u8; 16];
@@ -1652,14 +1691,14 @@ fn read_snapshot(path: &Path) -> io::Result<BTreeMap<String, CompactRoot>> {
         let root_path = local_path(&uri).unwrap_or_else(|| PathBuf::from("/"));
         roots.insert(
             uri.clone(),
-            CompactRoot {
+            Arc::new(CompactRoot {
                 uri,
                 root_path,
                 generation,
                 seen,
                 folders,
                 files,
-            },
+            }),
         );
     }
     // Drain any trailing bytes before verifying CRC.
@@ -1879,6 +1918,34 @@ mod tests {
             .unwrap();
         let path_names: Vec<_> = with_path.hits.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(path_names, ["video_notes.mp4"]);
+
+        let folder_plain = index
+            .search(
+                &SearchQuery {
+                    scope: Some("file:///home/demo/Descargas".to_owned()),
+                    ..SearchQuery::new("car")
+                },
+                None,
+            )
+            .unwrap();
+        let folder_names: Vec<_> = folder_plain.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            folder_names,
+            ["Descargas", "fast_car.mp4"],
+            "folder-scoped search inside Descargas must match filenames only (excluding unrelated children)"
+        );
+
+        let folder_with_path = index
+            .search(
+                &SearchQuery {
+                    scope: Some("file:///home/demo/Descargas".to_owned()),
+                    ..SearchQuery::new("descargas/video")
+                },
+                None,
+            )
+            .unwrap();
+        let folder_path_names: Vec<_> = folder_with_path.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(folder_path_names, ["video_notes.mp4"]);
     }
 
     /// Evaluates real-world search accuracy and cross-disk isolation from a
@@ -2025,5 +2092,117 @@ mod tests {
         assert_eq!(this_pc_found, samples.len(), "This PC missed some files");
         assert_eq!(own_disk_found, samples.len(), "Own-disk search missed some files");
         assert_eq!(cross_disk_leaks, 0, "Cross-disk isolation leaked files");
+    }
+
+    /// Benchmarks load time and query latency directly against an existing
+    /// `search-index.oxdb` snapshot (read-only) specified via `OX_BENCH_OXDB`.
+    #[test]
+    #[ignore = "opt-in benchmark against a real search-index.oxdb snapshot"]
+    fn benchmark_real_oxdb_snapshot() {
+        use std::time::Instant;
+
+        let oxdb = PathBuf::from(std::env::var("OX_BENCH_OXDB").expect("set OX_BENCH_OXDB"));
+        let bytes = fs::metadata(&oxdb).unwrap().len();
+        let t0 = Instant::now();
+        let roots = read_snapshot(&oxdb).unwrap();
+        let load_ms = t0.elapsed();
+        let total_folders: usize = roots.values().map(|r| r.folders.len()).sum();
+        let total_files: usize = roots.values().map(|r| r.files.len()).sum();
+        println!(
+            "Loaded {} ({:.2} MB) in {:?}: {} roots, {} folders + {} files = {} total",
+            oxdb.display(),
+            bytes as f64 / (1024.0 * 1024.0),
+            load_ms,
+            roots.len(),
+            total_folders,
+            total_files,
+            total_folders + total_files
+        );
+        for (uri, r) in &roots {
+            println!(
+                "  root {uri}: {} folders, {} files",
+                r.folders.len(),
+                r.files.len()
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = CompactStore::open(dir.path());
+        {
+            let mut st = store.state.write().unwrap();
+            st.roots = roots;
+        }
+        let enabled_roots: Vec<IndexRoot> = store
+            .state
+            .read()
+            .unwrap()
+            .roots
+            .keys()
+            .map(|uri| IndexRoot {
+                uri: uri.clone(),
+                label: uri.clone(),
+                caching: crate::search::Caching::Enabled,
+                status: crate::search::RootStatus::Ready,
+                updated: Some(1),
+                scanned: 0,
+                error: None,
+                generation: None,
+                hidden_items: HiddenItems::Skip,
+                update_mode: crate::search::UpdateMode::LiveLocalEvents,
+                watch_count: 0,
+                watch_error: None,
+                last_event: None,
+                entry_count: 0,
+                origin: crate::search::RootOrigin::Disk,
+            })
+            .collect();
+        let page = LocalSearchPage {
+            roots: enabled_roots.iter().map(|r| r.uri.clone()).collect(),
+            ..LocalSearchPage::default()
+        };
+
+        for (query, limit) in [
+            ("car", 500),
+            ("car", 2000),
+            ("car", 10_000),
+            ("mp4", 500),
+            ("pdf", 500),
+            ("zzznonexistentxyz", 500),
+        ] {
+            let words = vec![query.to_owned()];
+            let mut times = Vec::new();
+            let mut hit_count = 0;
+            let mut sample_names = Vec::new();
+            for _ in 0..5 {
+                let start = Instant::now();
+                let (hits, truncated) = store
+                    .search(
+                        &enabled_roots,
+                        &words,
+                        None,
+                        HiddenItems::Skip,
+                        Some(&page),
+                        None,
+                        limit,
+                        None,
+                    )
+                    .unwrap();
+                times.push(start.elapsed());
+                hit_count = hits.len();
+                if sample_names.is_empty() {
+                    sample_names = hits
+                        .iter()
+                        .take(5)
+                        .map(|h| format!("{} ({})", h.name, if h.is_dir { "dir" } else { "file" }))
+                        .collect();
+                    let _ = truncated;
+                }
+            }
+            times.sort_unstable();
+            println!(
+                "query={query:?} limit={limit}: median={:?} max={:?} hits={hit_count} sample={sample_names:?}",
+                times[2], times[4]
+            );
+        }
     }
 }

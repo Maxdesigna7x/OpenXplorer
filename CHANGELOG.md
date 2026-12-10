@@ -1,3 +1,7 @@
+# 2.0.32 — 2026-12-10
+
+* parallelize compact search, enforce name-only local matching, skip live walks of indexing disks, and open This PC on --this-pc
+
 # 2.0.31 — 2026-12-10
 
 * match filenames by default in This PC like Everything, remove preview swap, and raise page limit to 10,000
