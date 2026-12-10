@@ -117,7 +117,6 @@ fn local_page(
         facets: search.facets,
         ..LocalSearchPage::default()
     };
-    let mut indexed_count = 0_u64;
     for root in if search.include_omitted {
         Vec::new()
     } else {
@@ -146,7 +145,6 @@ fn local_page(
             covered_mounts.push(path);
             covered_folders.insert(root.uri.clone());
         }
-        indexed_count = indexed_count.saturating_add(root.entry_count);
         native.roots.push(root.uri);
     }
     let walk_roots: Vec<_> = search
@@ -156,22 +154,6 @@ fn local_page(
         .collect();
     if !native.roots.is_empty() {
         let mut query = search.query.clone();
-        if search.offset == 0 && indexed_count >= 25_000 {
-            let preview = LocalSearchPage {
-                preview: true,
-                ..native.clone()
-            };
-            query.limit = limit.min(50);
-            let first = index.search_with_rules(
-                &query,
-                Some(&preview),
-                Arc::clone(&search.rules),
-                Some(&search.cancellable),
-            )?;
-            if !first.hits.is_empty() {
-                progress(LocalProgress::Indexed(first));
-            }
-        }
         let room = limit - indexed.hits.len();
         query.limit = room.max(1);
         let page = index.search_with_rules(

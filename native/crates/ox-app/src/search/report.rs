@@ -12,6 +12,14 @@ use super::source::SearchSource;
 /// `runSearch`, PERF-005).
 pub(crate) const RESULT_LIMIT: usize = 500;
 
+/// Most results a local-disk (`This PC`) search shows per page.
+#[cfg(not(test))]
+pub(crate) const LOCAL_RESULT_LIMIT: usize = 10_000;
+
+/// Smaller page size in tests so pagination tests stay fast.
+#[cfg(test)]
+pub(crate) const LOCAL_RESULT_LIMIT: usize = 500;
+
 /// The tooltip of the strip's note on cached results.
 pub(crate) const FRESHNESS_TOOLTIP: &str = crate::i18n::message_id(
     "Names and paths are stored locally. Refresh the cache to \
