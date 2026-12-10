@@ -39,17 +39,30 @@ pub(crate) struct ProgressThrottle {
 impl ProgressThrottle {
     /// True when `progress`, reported at `now`, should reach the interface.
     pub(crate) fn admits(&mut self, progress: &Progress, now: Instant) -> bool {
-        let slot = if progress.scope == ProgressScope::Batch {
-            &mut self.last_batch_delivery
-        } else {
-            &mut self.last_delivery
-        };
-        let interval_has_passed = slot.is_none_or(|last| now.duration_since(last) >= PROGRESS_INTERVAL);
+        if progress.scope == ProgressScope::Batch {
+            let is_bulk = progress.items.is_some_and(|items| items.total > 32);
+            if !is_bulk {
+                self.last_batch_delivery = Some(now);
+                return true;
+            }
+            let interval_has_passed = self
+                .last_batch_delivery
+                .is_none_or(|last| now.duration_since(last) >= PROGRESS_INTERVAL);
+            let is_complete = progress.fraction >= 1.0;
+            if !(interval_has_passed || is_complete) {
+                return false;
+            }
+            self.last_batch_delivery = Some(now);
+            return true;
+        }
+        let interval_has_passed = self
+            .last_delivery
+            .is_none_or(|last| now.duration_since(last) >= PROGRESS_INTERVAL);
         let is_complete = progress.fraction >= 1.0;
         if !(interval_has_passed || is_complete) {
             return false;
         }
-        *slot = Some(now);
+        self.last_delivery = Some(now);
         true
     }
 }
