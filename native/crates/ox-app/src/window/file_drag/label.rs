@@ -13,13 +13,8 @@
 
 use std::cell::RefCell;
 
-use gtk::glib;
-use gtk::prelude::*;
-
-use crate::icons::{self, Icon};
-
-/// The edge of the glyph before the text.
-const GLYPH_SIZE: i32 = 12;
+#[cfg(test)]
+use crate::icons::Icon;
 
 /// What a release would do with the dragged items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +36,7 @@ pub(crate) struct DragLabel {
     pub(crate) place: String,
 }
 
+#[cfg(test)]
 impl DragLabel {
     /// The label's text, in Windows' words.
     pub(crate) fn text(&self) -> String {
@@ -62,63 +58,17 @@ impl DragLabel {
     }
 }
 
-/// The parts of the label on the icon of the drag this process makes now.
-#[derive(Debug)]
-struct ShownLabel {
-    /// The label, hidden while there is nothing to say.
-    row: glib::WeakRef<gtk::Box>,
-    /// Its glyph.
-    glyph: glib::WeakRef<gtk::Image>,
-    /// Its text.
-    text: glib::WeakRef<gtk::Label>,
-}
-
 thread_local! {
-    /// The label of this process's file drag, while it lasts.
-    static SHOWN: RefCell<Option<ShownLabel>> = const { RefCell::new(None) };
+    /// The hovered drop description of this process's file drag, kept in
+    /// memory without rendering a label on the drag icon.
+    static SHOWN: RefCell<Option<DragLabel>> = const { RefCell::new(None) };
 }
 
-/// A new, hidden label for the icon of the drag that starts now; the
-/// drop targets fill it in as the drag moves over them.
-pub(super) fn drag_label() -> gtk::Box {
-    let glyph = icons::image(Icon::ArrowRight, GLYPH_SIZE);
-    let text = gtk::Label::builder().single_line_mode(true).build();
-    let row = gtk::Box::builder()
-        .spacing(6)
-        .halign(gtk::Align::Start)
-        .css_classes(["drag-label"])
-        .visible(false)
-        .build();
-    row.append(&glyph);
-    row.append(&text);
-    SHOWN.with(|shown| {
-        shown.replace(Some(ShownLabel {
-            row: row.downgrade(),
-            glyph: glyph.downgrade(),
-            text: text.downgrade(),
-        }))
-    });
-    row
-}
-
-/// Says on the drag icon what a release would do, or hides the label with
-/// `None`. Nothing happens while this process makes no file drag.
+/// Records what a release would do, or clears it with `None`, without
+/// showing a label widget on the drag icon.
 pub(crate) fn show_drag_label(label: Option<&DragLabel>) {
     SHOWN.with(|shown| {
-        let shown = shown.borrow();
-        let Some(shown) = shown.as_ref() else {
-            return;
-        };
-        let (Some(row), Some(glyph), Some(text)) =
-            (shown.row.upgrade(), shown.glyph.upgrade(), shown.text.upgrade())
-        else {
-            return;
-        };
-        if let Some(label) = label {
-            icons::set_icon(&glyph, label.glyph(), GLYPH_SIZE);
-            text.set_label(&label.text());
-        }
-        row.set_visible(label.is_some());
+        shown.replace(label.cloned());
     });
 }
 
@@ -127,30 +77,20 @@ pub(super) fn forget_drag_label() {
     SHOWN.with(|shown| shown.replace(None));
 }
 
-/// The label's text while it shows, for tests.
+/// The label's text while it is active, for tests.
 #[cfg(test)]
 pub(crate) fn shown_drag_label() -> Option<String> {
-    SHOWN.with(|shown| {
-        let shown = shown.borrow();
-        let shown = shown.as_ref()?;
-        let row = shown.row.upgrade()?;
-        let text = shown.text.upgrade()?;
-        row.is_visible().then(|| text.label().to_string())
-    })
+    SHOWN.with(|shown| shown.borrow().as_ref().map(DragLabel::text))
 }
 
-/// The label's glyph while it shows, for tests.
+/// The label's glyph while it is active, for tests.
 #[cfg(test)]
 pub(crate) fn shown_drag_glyph() -> Option<String> {
     SHOWN.with(|shown| {
-        let shown = shown.borrow();
-        let shown = shown.as_ref()?;
-        let row = shown.row.upgrade()?;
-        let glyph = shown.glyph.upgrade()?;
-        row.is_visible()
-            .then(|| glyph.icon_name())
-            .flatten()
-            .map(|name| name.to_string())
+        shown
+            .borrow()
+            .as_ref()
+            .map(|label| label.glyph().name().to_owned())
     })
 }
 

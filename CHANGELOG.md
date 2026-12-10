@@ -1,3 +1,7 @@
+# 2.0.28 — 2026-12-08
+
+* Open trash:/// from desktop/CLI, match tab and address folder icons, simplify drag preview, and hide GTK drop border
+
 # 2.0.27 — 2026-12-08
 
 * Robust keyboard navigation, whole-folder preview prefetch, and taller app icon

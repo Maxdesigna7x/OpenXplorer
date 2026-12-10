@@ -10625,6 +10625,10 @@ msgstr ""
 msgid "NAS"
 msgstr ""
 
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "Open trash:/// from desktop/CLI, match tab and address folder icons, simplify drag preview, and hide GTK drop border"
+msgstr ""
+
 #: packaging/data/io.winspace.Development.Native.metainfo.xml
 msgid "OpenXplorer Native Preview"
 msgstr ""
