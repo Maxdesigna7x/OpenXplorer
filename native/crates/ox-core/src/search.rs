@@ -58,6 +58,7 @@
 //! | `error` | The error of every operation | both |
 
 mod commands;
+mod compact;
 mod contents;
 mod crawl;
 mod disks;

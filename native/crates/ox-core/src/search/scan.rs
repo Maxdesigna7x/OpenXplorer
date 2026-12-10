@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{OptionalExtension, Transaction};
 
+use super::compact::is_local_root;
 use super::error::{check_cancelled, SearchError};
-use super::index::{begin_immediate, SearchIndex, MAX_ERROR_CHARS};
+use super::index::{begin_immediate, bump_revision, set_root_count, SearchIndex, MAX_ERROR_CHARS};
 use super::root::{HiddenItems, IndexRoot, RootStatus, ScanGeneration};
 use super::text::{
     display_path, fold, folder_prefix, is_at_or_below, is_same_folder, parent_uri, truncate_chars, unix_now,
@@ -175,6 +176,9 @@ impl SearchIndex {
         if changed != 1 {
             return Err(SearchError::NotEnabled);
         }
+        if is_local_root(root) {
+            self.compact().begin_scan(root, generation.as_str());
+        }
         Ok(generation)
     }
 
@@ -200,6 +204,22 @@ impl SearchIndex {
         })?;
         if space.f_bavail.saturating_mul(space.f_frsize) < FREE_SPACE_RESERVE {
             return Err(SearchError::IndexSpaceLow);
+        }
+        if is_local_root(root) {
+            let mut connection = self.connect()?;
+            let transaction = begin_immediate(&mut connection)?;
+            if current_generation(&transaction, root)?.as_deref() != Some(generation.as_str()) {
+                return Ok(0);
+            }
+            let (stored_count, total_staged) =
+                self.compact().store_scanned(root, generation.as_str(), items)?;
+            let stored = i64::try_from(stored_count).unwrap_or(i64::MAX);
+            transaction.execute("UPDATE roots SET scanned=scanned+?1 WHERE uri=?2", (stored, root))?;
+            if !self.compact().has_root(root) {
+                set_root_count(&transaction, root, total_staged)?;
+            }
+            transaction.commit()?;
+            return Ok(stored_count);
         }
         let entries = entries_below(root, items)?;
         let mut connection = self.connect()?;
@@ -235,20 +255,32 @@ impl SearchIndex {
         if current_generation(&transaction, root)?.as_deref() != Some(generation.as_str()) {
             return Ok(());
         }
+        let local = is_local_root(root);
         match outcome {
             // Safety rule "only a complete scan prunes" (SRCH-024): what
             // this scan did not see is gone only when it read everything.
             ScanOutcome::Complete => {
-                transaction.execute(
-                    "DELETE FROM entries WHERE root=?1 AND generation<>?2",
-                    (root, generation.as_str()),
-                )?;
+                if local {
+                    let count = self.compact().finish_scan(root, generation.as_str(), true)?;
+                    set_root_count(&transaction, root, count)?;
+                    bump_revision(&transaction)?;
+                } else {
+                    transaction.execute(
+                        "DELETE FROM entries WHERE root=?1 AND generation<>?2",
+                        (root, generation.as_str()),
+                    )?;
+                }
                 transaction.execute(
                     "UPDATE roots SET updated=?1, status=?2, error='' WHERE uri=?3",
                     (unix_now(), RootStatus::Ready.as_str(), root),
                 )?;
             }
             ScanOutcome::Incomplete { error } => {
+                if local {
+                    let count = self.compact().finish_scan(root, generation.as_str(), false)?;
+                    set_root_count(&transaction, root, count)?;
+                    bump_revision(&transaction)?;
+                }
                 transaction.execute(
                     "UPDATE roots SET status=?1, error=?2 WHERE uri=?3",
                     (
@@ -308,20 +340,31 @@ impl SearchIndex {
         if !is_current {
             return Ok(Vec::new());
         }
-        let root = root.uri.as_str();
-        let cached = cached_children(&transaction, root, folder)?;
+        let root_uri = root.uri.as_str();
+        let seen = unix_now();
+        if is_local_root(root_uri) {
+            let (new_folders, count) =
+                self.compact()
+                    .replace_folder_contents(root_uri, generation.as_str(), folder, &children)?;
+            set_root_count(&transaction, root_uri, count)?;
+            bump_revision(&transaction)?;
+            transaction.execute("UPDATE roots SET last_event=?1 WHERE uri=?2", (seen, root_uri))?;
+            check_cancelled(cancellable)?;
+            transaction.commit()?;
+            return Ok(new_folders);
+        }
+        let cached = cached_children(&transaction, root_uri, folder)?;
         for (uri, was_folder) in &cached {
             let still_a_folder = children.get(uri).is_some_and(|item| item.is_dir);
             if !children.contains_key(uri) || (*was_folder && !still_a_folder) {
-                delete_subtree(&transaction, root, uri)?;
+                delete_subtree(&transaction, root_uri, uri)?;
             }
         }
-        let seen = unix_now();
         for (uri, item) in &children {
             let entry = StoredEntry::new(uri.clone(), folder.to_owned(), item);
-            entry.upsert(&transaction, root, generation.as_str(), seen)?;
+            entry.upsert(&transaction, root_uri, generation.as_str(), seen)?;
         }
-        transaction.execute("UPDATE roots SET last_event=?1 WHERE uri=?2", (seen, root))?;
+        transaction.execute("UPDATE roots SET last_event=?1 WHERE uri=?2", (seen, root_uri))?;
         check_cancelled(cancellable)?;
         transaction.commit()?;
         let new_folders = children
@@ -344,6 +387,9 @@ impl SearchIndex {
         after: &str,
         limit: usize,
     ) -> Result<Vec<String>, SearchError> {
+        if is_local_root(root) {
+            return Ok(self.compact().cached_folders_after(root, after, limit));
+        }
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let connection = self.connect()?;
         let mut statement = connection

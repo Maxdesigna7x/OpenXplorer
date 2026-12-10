@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
+use super::compact::{is_local_root, CompactStore};
 use super::error::SearchError;
 use super::root::{CacheStatus, Caching, HiddenItems, IndexRoot, Monitoring, RootStatus, SearchEngine};
 use super::schema;
@@ -57,6 +58,9 @@ pub struct SearchIndex {
     directory: PathBuf,
     database: PathBuf,
     engine: SearchEngine,
+    /// Compact Everything-style in-memory store + compressed binary snapshot
+    /// for local (`file:///`) roots.
+    compact: Arc<CompactStore>,
     /// The connections this process opened and left open for the next
     /// operation, at most [`POOL_SIZE`] of them.
     ///
@@ -100,15 +104,22 @@ impl SearchIndex {
             allow_unlinked: false,
         };
         drop(private_file(&database, create)?);
+        let compact = Arc::new(CompactStore::open(directory));
         let mut index = Self {
             directory: directory.to_path_buf(),
             database,
             engine: SearchEngine::SubstringFallback,
+            compact,
             idle: Arc::new(Mutex::new(Vec::new())),
         };
         let mut connection = index.connect()?;
         index.engine = schema::prepare(&mut connection)?;
         Ok(index)
+    }
+
+    /// The compact in-memory store for local roots.
+    pub(super) fn compact(&self) -> &CompactStore {
+        &self.compact
     }
 
     /// The private directory that holds the database.
@@ -217,7 +228,13 @@ impl SearchIndex {
             ),
         )?;
         if caching == Caching::Disabled {
-            transaction.execute("DELETE FROM entries WHERE root=?1", [&uri])?;
+            if is_local_root(&uri) {
+                self.compact.remove_root(&uri)?;
+                set_root_count(&transaction, &uri, 0)?;
+                bump_revision(&transaction)?;
+            } else {
+                transaction.execute("DELETE FROM entries WHERE root=?1", [&uri])?;
+            }
             transaction.execute(
                 "UPDATE roots SET status=?1, scanned=0, error='', generation='' WHERE uri=?2",
                 (RootStatus::Disabled.as_str(), &uri),
@@ -237,7 +254,13 @@ impl SearchIndex {
         let uri = normalise(uri)?;
         let mut connection = self.connect()?;
         let transaction = begin_immediate(&mut connection)?;
-        transaction.execute("DELETE FROM entries WHERE root=?1", [&uri])?;
+        if is_local_root(&uri) {
+            self.compact.remove_root(&uri)?;
+            set_root_count(&transaction, &uri, 0)?;
+            bump_revision(&transaction)?;
+        } else {
+            transaction.execute("DELETE FROM entries WHERE root=?1", [&uri])?;
+        }
         transaction.execute(
             "UPDATE roots SET status=?1, updated=0, scanned=0, generation='', error='' WHERE uri=?2",
             (RootStatus::NotIndexed.as_str(), &uri),
@@ -256,7 +279,13 @@ impl SearchIndex {
         let uri = normalise(uri)?;
         let mut connection = self.connect()?;
         let transaction = begin_immediate(&mut connection)?;
-        transaction.execute("DELETE FROM entries WHERE root=?1", [&uri])?;
+        if is_local_root(&uri) {
+            self.compact.remove_root(&uri)?;
+            set_root_count(&transaction, &uri, 0)?;
+            bump_revision(&transaction)?;
+        } else {
+            transaction.execute("DELETE FROM entries WHERE root=?1", [&uri])?;
+        }
         transaction.execute("DELETE FROM roots WHERE uri=?1", [&uri])?;
         transaction.commit()?;
         Ok(())
@@ -417,6 +446,29 @@ fn read_roots(connection: &Connection) -> rusqlite::Result<Vec<IndexRoot>> {
 /// past the busy timeout.
 pub(super) fn begin_immediate(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
     connection.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
+/// Records the exact entry count of a compact local root in `root_counts`.
+pub(super) fn set_root_count(transaction: &Transaction<'_>, root: &str, count: u64) -> rusqlite::Result<()> {
+    if count == 0 {
+        transaction.execute("DELETE FROM root_counts WHERE root=?1", [root])?;
+    } else {
+        let count = i64::try_from(count).unwrap_or(i64::MAX);
+        transaction.execute(
+            "INSERT OR REPLACE INTO root_counts(root, entries) VALUES(?1, ?2)",
+            (root, count),
+        )?;
+    }
+    Ok(())
+}
+
+/// Increments `cache_revision` after a compact local root changes.
+pub(super) fn bump_revision(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+    transaction.execute(
+        "UPDATE cache_revision SET revision=revision+1 WHERE singleton=1",
+        (),
+    )?;
+    Ok(())
 }
 
 /// The canonical URI of a folder that may be indexed.
