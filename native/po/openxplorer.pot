@@ -10722,6 +10722,10 @@ msgid "folders"
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "honour configured startup location on desktop home-folder launches (Super+E)"
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "match filenames by default in This PC like Everything, remove preview swap, and raise page limit to 10,000"
 msgstr ""
 

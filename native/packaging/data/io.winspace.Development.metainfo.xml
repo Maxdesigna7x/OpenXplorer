@@ -57,6 +57,7 @@
     "Publishing on Flathub", lists the remaining steps.
   -->
   <releases>
+    <release version="2.0.33" date="2026-12-10" type="stable"><description><p>honour configured startup location on desktop home-folder launches (Super+E)</p></description></release>
     <release version="2.0.32" date="2026-12-10" type="stable"><description><p>parallelize compact search, enforce name-only local matching, skip live walks of indexing disks, and open This PC on --this-pc</p></description></release>
     <release version="2.0.31" date="2026-12-10" type="stable"><description><p>match filenames by default in This PC like Everything, remove preview swap, and raise page limit to 10,000</p></description></release>
     <release version="2.0.30" date="2026-12-10" type="stable"><description><p>replace SQLite local index with compact Everything-style engine</p></description></release>

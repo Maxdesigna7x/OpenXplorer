@@ -1,3 +1,7 @@
+# 2.0.33 — 2026-12-10
+
+* honour configured startup location on desktop home-folder launches (Super+E)
+
 # 2.0.32 — 2026-12-10
 
 * parallelize compact search, enforce name-only local matching, skip live walks of indexing disks, and open This PC on --this-pc
