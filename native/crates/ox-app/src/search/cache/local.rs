@@ -137,9 +137,14 @@ fn local_page(
         {
             continue;
         }
-        let complete = root.status == RootStatus::Ready
-            || (root.status == RootStatus::Indexing && root.updated.is_some());
-        if complete
+        // Do not live-walk a local disk that already has an enabled root
+        // (even while its initial scan is still running): walking a spinning
+        // HDD live on every keystroke thrashes the disk and stalls search.
+        let covered = matches!(
+            root.status,
+            RootStatus::Ready | RootStatus::Indexing | RootStatus::Incomplete
+        );
+        if covered
             && (search.query.hidden_items == HiddenItems::Skip || root.hidden_items == HiddenItems::Include)
         {
             covered_mounts.push(path);
@@ -170,6 +175,9 @@ fn local_page(
                 indexed,
                 walked: Vec::new(),
             });
+        }
+        if !indexed.hits.is_empty() {
+            progress(LocalProgress::Indexed(indexed.clone()));
         }
         // A deep page may already have consumed matches from both indexes.
         // Collect that native prefix only if a live walk follows, so the

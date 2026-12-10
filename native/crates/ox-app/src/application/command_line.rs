@@ -202,7 +202,7 @@ impl CommandRequest {
                 new_window: has_option(CommandOption::NewWindow),
             }
         } else if has_option(CommandOption::ThisPc) {
-            Self::NewWindow(Vec::new())
+            Self::NewWindow(vec![ox_core::location::PC_URI.to_owned()])
         } else if has_option(CommandOption::NewWindow) {
             Self::NewWindow(locations)
         } else if locations.is_empty() {
@@ -284,7 +284,7 @@ mod tests {
             RequestCase {
                 options: &[CommandOption::ThisPc],
                 locations: &[],
-                request: CommandRequest::NewWindow(Vec::new()),
+                request: CommandRequest::NewWindow(vec![ox_core::location::PC_URI.to_owned()]),
             },
             RequestCase {
                 options: &[CommandOption::NewWindow],
