@@ -1,3 +1,7 @@
+# 2.0.29 — 2026-12-10
+
+* compact Details pane with drive info, Google Drive auto-mount, and bulk file op optimizations
+
 # 2.0.28 — 2026-12-08
 
 * Open trash:/// from desktop/CLI, match tab and address folder icons, simplify drag preview, and hide GTK drop border

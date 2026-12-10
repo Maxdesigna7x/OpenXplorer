@@ -10706,6 +10706,10 @@ msgid "ZIP"
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "compact Details pane with drive info, Google Drive auto-mount, and bulk file op optimizations"
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "files"
 msgstr ""
 
