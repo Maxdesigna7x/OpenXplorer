@@ -431,6 +431,122 @@ fn date_text(seconds: Option<u64>, condensed: bool) -> String {
     }
 }
 
+/// Details of a selected drive, cloud volume, or network location on This PC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::window) struct DriveDetail {
+    pub label: String,
+    pub uri: String,
+    pub kind_label: String,
+    pub art: Art,
+    pub filesystem: Option<String>,
+    pub size: Option<u64>,
+    pub free: Option<u64>,
+    pub read_only: bool,
+}
+
+/// Builds the Details pane content for one or more selected drives / network
+/// locations on This PC (capacity, used space, free space, file system, location).
+pub(in crate::window) fn drive_pane_content(drives: &[DriveDetail]) -> PaneContent {
+    if let [drive] = drives {
+        let mut properties = Vec::new();
+        properties.push(Property::new(keys::TYPE, "Type", drive.kind_label.clone()));
+        if let Some(fs) = drive.filesystem.as_deref().filter(|fs| !fs.is_empty()) {
+            properties.push(Property::new("File system", "File system", fs.to_owned()));
+        }
+        if let (Some(size), Some(free)) = (drive.size.filter(|s| *s > 0), drive.free) {
+            let used = size.saturating_sub(free);
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            let used_pct = ((used as f64 / size as f64) * 100.0).round().clamp(0.0, 100.0) as u64;
+            let free_pct = 100u64.saturating_sub(used_pct);
+            properties.push(Property::new("Capacity", "Capacity", format::pretty_bytes(size)));
+            properties.push(Property::new(
+                "Used space",
+                "Used space",
+                format!("{} ({used_pct}%)", format::pretty_bytes(used)),
+            ));
+            properties.push(Property::new(
+                "Free space",
+                "Free space",
+                format!("{} ({free_pct}%)", format::pretty_bytes(free)),
+            ));
+        }
+        if drive.read_only {
+            properties.push(Property::new(
+                "Access",
+                "Access",
+                ox_core::i18n::gettext("Read-only"),
+            ));
+        }
+        let location = gio::File::for_uri(&drive.uri)
+            .path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| drive.uri.clone());
+        properties.push(Property::new(keys::LOCATION, "File location", location));
+
+        return PaneContent {
+            preview: Preview::Art(drive.art),
+            desktop_icon: None,
+            name: drive.label.clone(),
+            small_icon: true,
+            subject: Subject::Selection,
+            has_properties: true,
+            properties,
+            media: None,
+            metadata: None,
+            page: PreviewPage::Message(NO_PREVIEW),
+        };
+    }
+
+    let arts: Vec<Art> = drives.iter().take(STACKED_ITEMS).map(|d| d.art).collect();
+    let count = drives.len().to_string();
+    let mut properties = Vec::new();
+    let mut total_size = 0u64;
+    let mut total_free = 0u64;
+    let mut any_capacity = false;
+    for drive in drives {
+        if let (Some(size), Some(free)) = (drive.size.filter(|s| *s > 0), drive.free) {
+            total_size = total_size.saturating_add(size);
+            total_free = total_free.saturating_add(free);
+            any_capacity = true;
+        }
+    }
+    if any_capacity {
+        let total_used = total_size.saturating_sub(total_free);
+        properties.push(Property::new(
+            "Capacity",
+            "Capacity",
+            format::pretty_bytes(total_size),
+        ));
+        properties.push(Property::new(
+            "Used space",
+            "Used space",
+            format::pretty_bytes(total_used),
+        ));
+        properties.push(Property::new(
+            "Free space",
+            "Free space",
+            format::pretty_bytes(total_free),
+        ));
+    }
+
+    PaneContent {
+        preview: Preview::Stack(arts),
+        desktop_icon: None,
+        name: ox_core::i18n::format_message("{count} items selected", &[("count", &count)]),
+        small_icon: false,
+        subject: Subject::Selection,
+        has_properties: !drives.is_empty(),
+        properties,
+        media: None,
+        metadata: None,
+        page: PreviewPage::Message(NO_PREVIEW),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

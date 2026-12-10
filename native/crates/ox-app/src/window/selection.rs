@@ -220,6 +220,13 @@ impl BrowserWindow {
         if !pane.is_visible() {
             return;
         }
+        if self.folder_pane().page() == Some(crate::window::folder_pane::PanePage::Landing) {
+            let selected_drives = self.selected_drive_tiles();
+            if !selected_drives.is_empty() {
+                self.update_details_pane_for_drives(&selected_drives);
+                return;
+            }
+        }
         let selection = match pane.hovered() {
             Some(hovered) => vec![hovered],
             None => self.folder_pane().model().selected_items(),
@@ -273,6 +280,111 @@ impl BrowserWindow {
             }
         }
         pane.set_content(&content);
+    }
+
+    /// Shows rich drive/volume details in the Details pane when one or more
+    /// drive or network tiles are selected on This PC.
+    fn update_details_pane_for_drives(&self, uris: &[String]) {
+        use crate::icons::{Art, Icon};
+        use crate::volumes::VolumeKind;
+
+        let places = self.places();
+        let network = self.network_locations();
+        let details: Vec<details_pane::DriveDetail> = uris
+            .iter()
+            .map(|uri| {
+                let row = places
+                    .drives
+                    .iter()
+                    .chain(places.cloud_volumes.iter())
+                    .find(|row| row.uri() == Some(uri.as_str()));
+                let net = network.iter().find(|loc| loc.uri == *uri);
+                let (label, kind_label, art) = if let Some(row) = row {
+                    let (kind_label, art) = match row.kind {
+                        VolumeKind::Cloud => (
+                            ox_core::i18n::gettext("Cloud storage"),
+                            Art::Glyph(Icon::Organization),
+                        ),
+                        VolumeKind::Device => (ox_core::i18n::gettext("Device"), Art::Glyph(Icon::Phone)),
+                        VolumeKind::Drive => {
+                            (ox_core::i18n::gettext("Local Disk"), Art::Glyph(Icon::HardDrive))
+                        }
+                    };
+                    (row.label.clone(), kind_label, art)
+                } else if let Some(net) = net {
+                    (
+                        net.label.clone(),
+                        ox_core::i18n::gettext("Network location"),
+                        Art::Glyph(Icon::Organization),
+                    )
+                } else {
+                    (
+                        uri.clone(),
+                        ox_core::i18n::gettext("Local Disk"),
+                        Art::Glyph(Icon::HardDrive),
+                    )
+                };
+                let cap = super::landing::cached_capacity(uri);
+                details_pane::DriveDetail {
+                    label,
+                    uri: uri.clone(),
+                    kind_label,
+                    art,
+                    filesystem: None,
+                    size: cap.map(|c| c.size),
+                    free: cap.map(|c| c.free),
+                    read_only: false,
+                }
+            })
+            .collect();
+
+        self.details_pane()
+            .set_content(&details_pane::drive_pane_content(&details));
+
+        // For a single selected drive, fetch filesystem type / fresh capacity /
+        // read-only status asynchronously without blocking the GTK main thread.
+        if let [single] = details.as_slice() {
+            let mut enriched = single.clone();
+            let target_uri = single.uri.clone();
+            let window = self.downgrade();
+            glib::spawn_future_local(async move {
+                let file = gio::File::for_uri(&target_uri);
+                let Ok(info) = file
+                    .query_filesystem_info_future(
+                        "filesystem::type,filesystem::size,filesystem::free,filesystem::readonly",
+                        glib::Priority::DEFAULT,
+                    )
+                    .await
+                else {
+                    return;
+                };
+                if let Some(fs_type) = info.attribute_string("filesystem::type") {
+                    enriched.filesystem = Some(fs_type.to_string());
+                }
+                if info.has_attribute("filesystem::size") && info.has_attribute("filesystem::free") {
+                    let size = info.attribute_uint64("filesystem::size");
+                    let free = info.attribute_uint64("filesystem::free");
+                    if size > 0 {
+                        enriched.size = Some(size);
+                        enriched.free = Some(free.min(size));
+                    }
+                }
+                if info.has_attribute("filesystem::readonly") {
+                    enriched.read_only = info.boolean("filesystem::readonly");
+                }
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                if window.details_pane().is_visible()
+                    && window.folder_pane().page() == Some(crate::window::folder_pane::PanePage::Landing)
+                    && window.selected_drive_tiles().as_slice() == [target_uri.as_str()]
+                {
+                    window
+                        .details_pane()
+                        .set_content(&details_pane::drive_pane_content(&[enriched]));
+                }
+            });
+        }
     }
 }
 

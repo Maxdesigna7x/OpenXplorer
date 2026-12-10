@@ -1907,7 +1907,7 @@ msgstr ""
 msgid "CD Drive"
 msgstr ""
 
-#: crates/ox-app/src/properties/drive_facts.rs crates/ox-app/src/window/drive_shortcuts.rs crates/ox-app/src/window/file_ops/failure_dialog.rs crates/ox-app/src/window/landing.rs crates/ox-app/src/window/sidebar/entries.rs
+#: crates/ox-app/src/properties/drive_facts.rs crates/ox-app/src/window/drive_shortcuts.rs crates/ox-app/src/window/file_ops/failure_dialog.rs crates/ox-app/src/window/landing.rs crates/ox-app/src/window/selection.rs crates/ox-app/src/window/sidebar/entries.rs
 msgid "Local Disk"
 msgstr ""
 
@@ -2023,7 +2023,7 @@ msgstr ""
 msgid "Properties of the mounted volume"
 msgstr ""
 
-#: crates/ox-app/src/properties/general_tab.rs crates/ox-app/src/properties/selection_attributes.rs
+#: crates/ox-app/src/properties/general_tab.rs crates/ox-app/src/properties/selection_attributes.rs crates/ox-app/src/window/details_pane/content.rs
 msgid "Read-only"
 msgstr ""
 
@@ -5749,6 +5749,11 @@ msgstr ""
 
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-app/src/window/details_pane/content.rs
+msgid "{count} items selected"
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-app/src/window/details_pane/content.rs
 msgid "{folder} ({count} item)"
 msgid_plural "{folder} ({count} items)"
 msgstr[0] ""
@@ -7200,6 +7205,18 @@ msgstr ""
 msgid "Use * for any characters and ? for one character, such as *.pdf."
 msgstr ""
 
+#: crates/ox-app/src/window/selection.rs
+msgid "Cloud storage"
+msgstr ""
+
+#: crates/ox-app/src/window/selection.rs
+msgid "Device"
+msgstr ""
+
+#: crates/ox-app/src/window/selection.rs crates/ox-core/src/entry/classify.rs
+msgid "Network location"
+msgstr ""
+
 #: crates/ox-app/src/window/send_to.rs
 msgid "Four file operations are already running. Wait for one to finish."
 msgstr ""
@@ -8417,10 +8434,6 @@ msgstr ""
 
 #: crates/ox-core/src/entry/classify.rs
 msgid "File folder"
-msgstr ""
-
-#: crates/ox-core/src/entry/classify.rs
-msgid "Network location"
 msgstr ""
 
 #: crates/ox-core/src/entry/error.rs

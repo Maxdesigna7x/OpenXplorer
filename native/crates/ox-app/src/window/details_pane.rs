@@ -36,7 +36,7 @@ use crate::icons::{self, Art, ArtImage, Icon};
 
 use super::window_action::WindowAction;
 
-pub(super) use content::{pane_content, PaneFacts};
+pub(super) use content::{drive_pane_content, pane_content, DriveDetail, PaneFacts};
 use content::{PaneContent, Preview};
 pub(super) use preview_page::PreviewRules;
 
@@ -657,12 +657,14 @@ fn property_label(text: &str, css_class: &str) -> gtk::Label {
 fn property_icon(key: &str) -> Icon {
     match key {
         content::keys::TYPE => Icon::Document,
-        content::keys::SIZE => Icon::HardDrive,
+        content::keys::SIZE | "Capacity" | "Used space" | "Free space" => Icon::HardDrive,
         content::keys::LOCATION => Icon::Folder,
         content::keys::MODIFIED => Icon::Clock,
         content::keys::CREATED => Icon::History,
         content::keys::DIMENSIONS => Icon::Maximize,
         content::keys::LENGTH => Icon::Play16,
+        "File system" => Icon::Settings,
+        "Access" => Icon::ShieldLock,
         "Date taken" | "Camera maker" | "Camera model" | "Lens" => Icon::Image,
         "F-stop" | "Exposure time" | "ISO speed" | "Focal length" => Icon::WeatherSunny,
         "Rating" => Icon::Star,
