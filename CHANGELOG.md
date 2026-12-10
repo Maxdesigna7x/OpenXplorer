@@ -1,3 +1,7 @@
+# 2.0.31 — 2026-12-10
+
+* match filenames by default in This PC like Everything, remove preview swap, and raise page limit to 10,000
+
 # 2.0.30 — 2026-12-10
 
 * replace SQLite local index with compact Everything-style engine
