@@ -36,7 +36,7 @@ use crate::icons::{self, Art, ArtImage, Icon};
 
 use super::window_action::WindowAction;
 
-pub(super) use content::{pane_content, PaneFacts};
+pub(super) use content::{drive_pane_content, pane_content, DriveDetail, PaneFacts};
 use content::{PaneContent, Preview};
 pub(super) use preview_page::PreviewRules;
 
@@ -55,23 +55,26 @@ pub(super) enum PaneMode {
 pub(super) const PANE_WIDTH: i32 = 262;
 
 /// The large icon of the preview, when there is no picture of the
-/// content: Windows shows its jumbo icon there.
-const PREVIEW_SIZE: i32 = 96;
+/// content: compact enough to keep the Details rows visible below.
+const PREVIEW_SIZE: i32 = 72;
 
 /// The size of each picture stacked for several selected items.
-const STACKED_SIZE: i32 = 80;
+const STACKED_SIZE: i32 = 64;
 
 /// How far each picture of the stack sits from the one in front of it.
-const STACK_STEP: i32 = 10;
+const STACK_STEP: i32 = 8;
 
 /// The small icon beside the name.
-const SMALL_ART: i32 = 20;
+const SMALL_ART: i32 = 18;
 
-/// The glyphs in the pane's buttons.
-const SMALL_GLYPH: i32 = 16;
+/// The glyphs in the pane's compact action buttons.
+const SMALL_GLYPH: i32 = 15;
 
-/// The width of the names column, so every value starts at one line.
-const PROPERTY_NAME_WIDTH: i32 = 88;
+/// The symbolic icon beside each Details row label.
+const PROPERTY_ICON_SIZE: i32 = 13;
+
+/// The width of the icon+name column, so every value starts at one line.
+const PROPERTY_NAME_WIDTH: i32 = 96;
 /// The Details column of the names.
 const NAME_COLUMN: i32 = 0;
 /// The Details column of the values.
@@ -148,6 +151,12 @@ mod imp {
         /// The glyph of [`Self::share_button`].
         #[template_child]
         pub(super) share_glyph: TemplateChild<gtk::Image>,
+        /// Copies the selected item's path (win.copy-path).
+        #[template_child]
+        pub(super) copy_path_button: TemplateChild<gtk::Button>,
+        /// The glyph of [`Self::copy_path_button`].
+        #[template_child]
+        pub(super) copy_path_glyph: TemplateChild<gtk::Image>,
         /// The Details rows.
         #[template_child]
         pub(super) properties: TemplateChild<gtk::Grid>,
@@ -274,6 +283,7 @@ impl DetailsPane {
     fn show_glyphs(&self) {
         let imp = self.imp();
         icons::set_icon(&imp.share_glyph, Icon::Share, SMALL_GLYPH);
+        icons::set_icon(&imp.copy_path_glyph, Icon::Link, SMALL_GLYPH);
         // Windows' pane draws Properties with a wrench, as its "…" menu
         // does.
         icons::set_icon(&imp.properties_glyph, Icon::Wrench, SMALL_GLYPH);
@@ -284,6 +294,7 @@ impl DetailsPane {
     fn bind_actions(&self) {
         let imp = self.imp();
         WindowAction::Share.assign_to(&*imp.share_button);
+        WindowAction::CopyPath.assign_to(&*imp.copy_path_button);
         WindowAction::Properties.assign_to(&*imp.properties_button);
     }
 
@@ -293,6 +304,7 @@ impl DetailsPane {
         imp.preview.set_art(Art::Folder, PREVIEW_SIZE);
         imp.small_art.set_art(Art::Folder, SMALL_ART);
         imp.share_button.set_visible(false);
+        imp.copy_path_button.set_visible(false);
     }
 
     /// Makes the pane `width` pixels wide ([`PANE_WIDTH`], or less in a
@@ -386,6 +398,8 @@ impl DetailsPane {
         self.show_heading();
         imp.properties.set_visible(details && !hint);
         self.show_share();
+        imp.copy_path_button
+            .set_visible(details && imp.has_selection.get());
         imp.properties_button
             .set_visible(details && imp.has_properties.get());
     }
@@ -522,13 +536,13 @@ impl DetailsPane {
         while grid.child_at(NAME_COLUMN, row).is_some() {
             row += 1;
         }
-        let name_label = property_name(name);
+        let name_cell = property_name_cell(key, name);
         let value_label = property_value(value);
         value_label.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::format_message(
             "{name}: {value}",
             &[("name", name), ("value", value)],
         ))]);
-        grid.attach(&name_label, NAME_COLUMN, row, 1, 1);
+        grid.attach(&name_cell, NAME_COLUMN, row, 1, 1);
         grid.attach(&value_label, VALUE_COLUMN, row, 1, 1);
     }
 
@@ -583,9 +597,14 @@ impl DetailsPane {
     /// The text in `column` of Properties row `row`, for tests.
     #[cfg(test)]
     fn property_text(&self, column: i32, row: i32) -> Option<String> {
-        let label = self.imp().properties.child_at(column, row);
-        let label = label.and_downcast::<gtk::Label>()?;
-        Some(label.text().to_string())
+        let child = self.imp().properties.child_at(column, row)?;
+        if let Ok(label) = child.clone().downcast::<gtk::Label>() {
+            return Some(label.text().to_string());
+        }
+        crate::window::widget_tree::descendants::<gtk::Label>(&child)
+            .into_iter()
+            .next()
+            .map(|label| label.text().to_string())
     }
 }
 
@@ -634,12 +653,51 @@ fn property_label(text: &str, css_class: &str) -> gtk::Label {
         .build()
 }
 
-/// A property's name in the left column.
-fn property_name(name: &str) -> gtk::Label {
+/// The symbolic icon that represents a Details property field.
+fn property_icon(key: &str) -> Icon {
+    match key {
+        content::keys::TYPE => Icon::Document,
+        content::keys::SIZE | "Capacity" | "Used space" | "Free space" => Icon::HardDrive,
+        content::keys::LOCATION => Icon::Folder,
+        content::keys::MODIFIED => Icon::Clock,
+        content::keys::CREATED => Icon::History,
+        content::keys::DIMENSIONS => Icon::Maximize,
+        content::keys::LENGTH => Icon::Play16,
+        "File system" => Icon::Settings,
+        "Access" => Icon::ShieldLock,
+        "Date taken" | "Camera maker" | "Camera model" | "Lens" => Icon::Image,
+        "F-stop" | "Exposure time" | "ISO speed" | "Focal length" => Icon::WeatherSunny,
+        "Rating" => Icon::Star,
+        "Items" => Icon::AppsListDetail,
+        other if other.contains("bit") || other.contains("Bit") || other.contains("Audio") => Icon::MusicNote,
+        other if other.contains("Frame") || other.contains("Video") || other.contains("Data rate") => {
+            Icon::Video
+        }
+        other if other.contains("Artist") || other.contains("Album") || other.contains("Genre") => {
+            Icon::MusicNote
+        }
+        _ => Icon::Info,
+    }
+}
+
+/// A property's icon + name cell in the left column.
+fn property_name_cell(key: &str, name: &str) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    row.add_css_class("detail-key-box");
+    row.set_width_request(PROPERTY_NAME_WIDTH);
+    row.set_valign(gtk::Align::Start);
+
+    let icon = icons::image(property_icon(key), PROPERTY_ICON_SIZE);
+    icon.add_css_class("detail-key-icon");
+    icon.set_valign(gtk::Align::Start);
+
     let label = property_label(name, "detail-key");
-    label.set_width_request(PROPERTY_NAME_WIDTH);
     label.set_yalign(0.0);
-    label
+    label.set_hexpand(true);
+
+    row.append(&icon);
+    row.append(&label);
+    row
 }
 
 /// A property's value, which the pointer can select and copy. It is no
@@ -657,5 +715,6 @@ fn property_value(value: &str) -> gtk::Label {
     label.set_focusable(false);
     label.set_can_focus(false);
     label.set_hexpand(true);
+    label.set_yalign(0.0);
     label
 }

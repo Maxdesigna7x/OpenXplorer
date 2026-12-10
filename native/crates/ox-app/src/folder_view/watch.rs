@@ -297,11 +297,28 @@ impl MonitorThread {
             return;
         };
         let main_context = self.main_context.clone();
+        let monitor_context = self.monitor_context.clone();
+        // Coalesce rapid inotify bursts (e.g. bulk delete/move of thousands of
+        // files) on the watcher thread so we send at most ~25 wakeups/sec to
+        // the GTK main loop instead of one invoke per file.
+        let coalesce_pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         monitor.connect_changed(move |_, _, _, event| {
             if unmounts_folder(event) {
                 main_context.invoke(move || folder_gone(id));
-            } else if changes_listing(event) {
-                main_context.invoke(move || folder_changed(id));
+            } else if changes_listing(event) && !coalesce_pending.swap(true, Ordering::AcqRel) {
+                let pending = std::sync::Arc::clone(&coalesce_pending);
+                let main = main_context.clone();
+                let source = glib::timeout_source_new(
+                    Duration::from_millis(40),
+                    None,
+                    glib::Priority::DEFAULT,
+                    move || {
+                        pending.store(false, Ordering::Release);
+                        main.invoke(move || folder_changed(id));
+                        glib::ControlFlow::Break
+                    },
+                );
+                source.attach(Some(&monitor_context));
             }
         });
         while !self.stop.is_cancelled() {

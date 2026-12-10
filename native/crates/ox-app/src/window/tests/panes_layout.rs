@@ -276,28 +276,35 @@ fn the_details_pane_stacks_its_parts_as_windows_does() {
     let frames = descendants::<gtk::CenterBox>(pane);
     let preview = frames.first().expect("the pane has a preview");
     let preview_place = bounds(&test, preview);
-    assert_eq!(
-        (preview_place.x, preview_place.width, preview_place.height),
-        (pane_place.x + 23, 217, 148)
+    assert!(
+        preview_place.y >= pane_place.y && preview_place.y <= pane_place.y + 18,
+        "compact top padding with no close button above: preview={preview_place:?}, pane={pane_place:?}"
     );
-    assert_eq!(
-        preview_place.y,
-        pane_place.y + 22,
-        "the pane's padding, with no close button above"
+    assert!(
+        preview_place.height <= 140,
+        "icon preview stays compact vertically: {}",
+        preview_place.height
     );
     let title = descendants::<gtk::Box>(pane)
         .into_iter()
         .find(|row| row.has_css_class("detail-title"))
-        .expect("the icon and name");
+        .expect("the icon, name, and inline actions");
     let title_place = bounds(&test, &title);
-    assert_eq!(title_place.y, preview_place.bottom() + 14);
-    assert_eq!(title_place.x, preview_place.x);
+    assert!(title_place.y > preview_place.bottom(), "title sits below preview");
     let properties = descendants::<gtk::Button>(pane)
         .into_iter()
         .find(|button| button.action_name().as_deref() == Some("win.properties"))
         .expect("the Properties button");
+    let properties_place = bounds(&test, &properties);
+    assert!(
+        properties_place.y >= title_place.y && properties_place.bottom() <= title_place.bottom() + 2,
+        "Properties button sits inline in the title row"
+    );
     let grid = descendants::<gtk::Grid>(pane).remove(0);
-    assert!(bounds(&test, &properties).y > bounds(&test, &grid).bottom());
+    assert!(
+        bounds(&test, &grid).y > title_place.bottom(),
+        "Details grid sits below the title row"
+    );
 }
 
 /// Several selected items show their pictures stacked, as Windows 11's
@@ -331,7 +338,7 @@ fn several_selected_items_are_pictured_stacked() {
 }
 
 /// Every value of the Details rows starts at one line, right of the
-/// widest name, and the names start at the pane's edge.
+/// widest icon+name cell, and every row has a symbolic field icon.
 ///
 /// parity: PROP-009
 #[gtk::test]
@@ -342,27 +349,36 @@ fn the_details_values_line_up() {
     wait_for_frames(&test.window, 2);
     let pane = test.window.details_pane();
     let grid = descendants::<gtk::Grid>(pane).remove(0);
+    let key_boxes: Vec<_> = descendants::<gtk::Box>(&grid)
+        .into_iter()
+        .filter(|box_widget| box_widget.has_css_class("detail-key-box"))
+        .collect();
+    let key_icons: Vec<_> = descendants::<gtk::Image>(&grid)
+        .into_iter()
+        .filter(|img| img.has_css_class("detail-key-icon"))
+        .collect();
     let labels = descendants::<gtk::Label>(&grid);
     let (names, values): (Vec<_>, Vec<_>) =
         labels.iter().partition(|label| label.has_css_class("detail-key"));
     assert!(names.len() >= 4, "Type, Size, File location, Date modified");
-    let name_x: Vec<i32> = names.iter().map(|label| bounds(&test, *label).x).collect();
+    assert_eq!(key_boxes.len(), names.len(), "each row has an icon+name cell");
+    assert_eq!(key_icons.len(), names.len(), "each row has a field icon");
+    let name_x: Vec<i32> = key_boxes
+        .iter()
+        .map(|box_widget| bounds(&test, box_widget).x)
+        .collect();
     let value_x: Vec<i32> = values.iter().map(|label| bounds(&test, *label).x).collect();
     assert!(name_x.iter().all(|x| *x == name_x[0]), "names at {name_x:?}");
     assert!(value_x.iter().all(|x| *x == value_x[0]), "values at {value_x:?}");
-    let widest_name = names
+    let widest_name = key_boxes
         .iter()
-        .map(|label| bounds(&test, *label).right())
+        .map(|box_widget| bounds(&test, box_widget).right())
         .max()
         .unwrap_or_default();
-    assert!(value_x[0] > widest_name, "values right of the names");
-    let preview = bounds(
-        &test,
-        descendants::<gtk::CenterBox>(pane).first().expect("the preview"),
-    );
-    assert_eq!(name_x[0], preview.x);
+    assert!(value_x[0] > widest_name, "values right of the icon+name column");
+    let grid_bounds = bounds(&test, &grid);
     for value in &values {
-        assert!(bounds(&test, *value).right() <= preview.right() + 1);
+        assert!(bounds(&test, *value).right() <= grid_bounds.right() + 1);
     }
 }
 

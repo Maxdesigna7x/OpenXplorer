@@ -129,6 +129,15 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+/// Returns the recently measured capacity of `uri` without querying GIO.
+pub(super) fn cached_capacity(uri: &str) -> Option<Capacity> {
+    CAPACITY_CACHE.with_borrow(|cache| {
+        cache
+            .get(uri)
+            .and_then(|(cap, at)| (at.elapsed() <= CAPACITY_CACHE_TTL).then_some(*cap))
+    })
+}
+
 fn append_capacity_widgets(texts: &gtk::Box, capacity: Capacity, host_root: bool, with_text: bool) {
     let bar = capacity_bar(capacity);
     texts.append(&bar);
@@ -1092,6 +1101,7 @@ fn select_one_group(page: &gtk::Box) {
             move |flow| {
                 if let Some(window) = page.root().and_downcast::<BrowserWindow>() {
                     window.update_file_commands();
+                    window.update_details_pane();
                 }
                 if ACROSS_GROUPS.get() || flow.selected_children().is_empty() {
                     return;

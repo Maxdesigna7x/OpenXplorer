@@ -8,8 +8,10 @@
 //! phase, `ERR_FILE_TOO_LARGE_FOR_FAT32`, `handleMsdosFsQuirks`). The
 //! questions about names and links are in `unstorable`.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 
 use super::cancellation::Cancellation;
 use super::error::TransferError;
@@ -204,11 +206,13 @@ impl Incoming<'_> {
         };
         let mut needed = 0_u64;
         let mut files = 0_u64;
+        let mut fs_ids_by_dev: HashMap<u64, Option<String>> = HashMap::new();
         for uri in uris {
+            cancel.check()?;
             let Ok(source) = factory(uri) else {
                 continue;
             };
-            if !self.writes(source.as_ref(), cancel) {
+            if !self.writes(source.as_ref(), cancel, &mut fs_ids_by_dev) {
                 continue;
             }
             let tree = tree_size(source.as_ref(), cancel, 0, on_folder)?;
@@ -227,13 +231,18 @@ impl Incoming<'_> {
     /// move counts only when both file systems are known to differ: one
     /// that turns out to need a copy still stops at a full disk, item by
     /// item, without publishing anything partial.
-    fn writes(&self, source: &dyn Node, cancel: &Cancellation) -> bool {
+    fn writes(
+        &self,
+        source: &dyn Node,
+        cancel: &Cancellation,
+        fs_ids_by_dev: &mut HashMap<u64, Option<String>>,
+    ) -> bool {
         if self.mode == TransferMode::Move {
-            let source_id = source.filesystem(Some(cancel)).and_then(|info| info.id);
-            let crosses_filesystems = matches!(
-                (&source_id, &self.filesystem.id),
-                (Some(source_id), Some(destination_id)) if source_id != destination_id
-            );
+            let Some(destination_id) = self.filesystem.id.as_deref() else {
+                return false;
+            };
+            let source_id = cached_filesystem_id(source, cancel, fs_ids_by_dev);
+            let crosses_filesystems = source_id.as_deref().is_some_and(|id| id != destination_id);
             if !crosses_filesystems {
                 return false;
             }
@@ -248,6 +257,27 @@ impl Incoming<'_> {
         }
         true
     }
+}
+
+/// Queries `source.filesystem_id()` once per local `st_dev` (via raw `lstat`)
+/// so moving thousands of files on the same local file system avoids thousands
+/// of GIO `query_info` calls while still handling mount points accurately.
+fn cached_filesystem_id(
+    source: &dyn Node,
+    cancel: &Cancellation,
+    by_dev: &mut HashMap<u64, Option<String>>,
+) -> Option<String> {
+    if source.uri().starts_with("file://") {
+        if let Some(path) = source.path() {
+            if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                return by_dev
+                    .entry(meta.dev())
+                    .or_insert_with(|| source.filesystem_id(Some(cancel)))
+                    .clone();
+            }
+        }
+    }
+    source.filesystem_id(Some(cancel))
 }
 
 /// What the free-space check found.

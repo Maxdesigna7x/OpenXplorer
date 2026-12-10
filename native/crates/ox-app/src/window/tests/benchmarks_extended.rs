@@ -734,3 +734,235 @@ fn bench_ext_memory_tab_churn() {
         "excessive RSS growth during tab churn: {delta_mib:+.1} MiB"
     );
 }
+
+/// Measures GTK main-loop responsiveness while a bulk file operation runs by
+/// firing a 16 ms heartbeat timer on the default main context and recording
+/// every gap between ticks. A responsive UI keeps gaps near 16 ms; any main-
+/// thread stall shows up directly in `max_stall_ms` and `p95_gap_ms`.
+struct UiResponsivenessProbe {
+    source: Option<gtk::glib::SourceId>,
+    gaps: std::rc::Rc<std::cell::RefCell<Vec<std::time::Duration>>>,
+}
+
+impl UiResponsivenessProbe {
+    fn start() -> Self {
+        let gaps: std::rc::Rc<std::cell::RefCell<Vec<std::time::Duration>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let gaps_cb = std::rc::Rc::clone(&gaps);
+        let last = std::cell::Cell::new(Instant::now());
+        let source = gtk::glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            let now = Instant::now();
+            gaps_cb.borrow_mut().push(now.duration_since(last.replace(now)));
+            gtk::glib::ControlFlow::Continue
+        });
+        Self {
+            source: Some(source),
+            gaps,
+        }
+    }
+
+    fn finish(mut self) -> (usize, f64, f64) {
+        if let Some(id) = self.source.take() {
+            id.remove();
+        }
+        let mut ms: Vec<f64> = self
+            .gaps
+            .borrow()
+            .iter()
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        let ticks = ms.len();
+        let max_stall = ms.last().copied().unwrap_or(0.0);
+        let p95_gap = if ms.is_empty() {
+            0.0
+        } else {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let idx = ((ms.len() - 1) as f64 * 0.95).round() as usize;
+            ms[idx.min(ms.len() - 1)]
+        };
+        (ticks, p95_gap, max_stall)
+    }
+}
+
+/// Creates `folders` subdirectories, each containing `files_per_folder` small files.
+fn create_nested_tree(fixture: &Fixture, folders: usize, files_per_folder: usize) {
+    for dir_idx in 0..folders {
+        let dir_path = fixture.path(&format!("Dir_{dir_idx:03}"));
+        std::fs::create_dir(&dir_path).expect("nested dir");
+        for file_idx in 0..files_per_folder {
+            std::fs::write(
+                dir_path.join(format!("item_{file_idx:03}.txt")),
+                b"synthetic payload for bulk op benchmark",
+            )
+            .expect("nested file");
+        }
+    }
+}
+
+/// Confirms the permanent-delete dialog once it appears over `test.window`.
+fn confirm_permanent_delete_dialog(test: &TestWindow) {
+    let dialog = super::super::file_ops_support::open_dialog(test);
+    dialog.press("Yes");
+    super::super::file_ops_support::wait_for_no_dialog(test);
+}
+
+/// 15. Bulk permanent delete, bulk trash, and bulk move (files & nested folders)
+/// across multiple scales, measuring both wall-clock throughput and GTK main-loop
+/// responsiveness (max stall / p95 tick gap).
+#[gtk::test]
+#[ignore = "performance benchmark; run via native/tools/bench.py"]
+fn bench_ext_bulk_delete_and_move_responsiveness() {
+    // --- A. Bulk Permanent Delete (flat files) ---
+    for count in [100usize, 1_000, 3_000] {
+        let fixture = Fixture::with_files(count);
+        let test = TestWindow::open(&fixture.uri());
+        test.wait_for_listing("bulk delete flat");
+        test.activate("select-all", None);
+        settle();
+
+        test.activate("delete-permanently", None);
+        let probe = UiResponsivenessProbe::start();
+        let t0 = Instant::now();
+        confirm_permanent_delete_dialog(&test);
+        wait_until("bulk permanent delete done", || {
+            test.window.folder_pane().model().n_items() == 0
+        });
+        let elapsed = t0.elapsed();
+        let (ticks, p95_gap, max_stall) = probe.finish();
+        #[expect(clippy::cast_precision_loss)]
+        let rate = count as f64 / elapsed.as_secs_f64().max(1e-6);
+        report_single(
+            &format!("bulk_perm_delete_flat_{count}"),
+            elapsed,
+            &format!(
+                "{count} files | {rate:.0} items/s | ui_ticks={ticks} | ui_p95_gap={p95_gap:.1}ms | ui_max_stall={max_stall:.1}ms"
+            ),
+        );
+    }
+
+    // --- B. Bulk Permanent Delete (nested folders: 50 dirs x 20 files = 1,000 files) ---
+    {
+        let fixture = Fixture::empty();
+        create_nested_tree(&fixture, 50, 20);
+        let test = TestWindow::open(&fixture.uri());
+        test.wait_for_listing("bulk delete nested");
+        test.activate("select-all", None);
+        settle();
+
+        test.activate("delete-permanently", None);
+        let probe = UiResponsivenessProbe::start();
+        let t0 = Instant::now();
+        confirm_permanent_delete_dialog(&test);
+        wait_until("bulk nested delete done", || {
+            test.window.folder_pane().model().n_items() == 0
+        });
+        let elapsed = t0.elapsed();
+        let (ticks, p95_gap, max_stall) = probe.finish();
+        let rate = 1000.0 / elapsed.as_secs_f64().max(1e-6);
+        report_single(
+            "bulk_perm_delete_nested_50x20",
+            elapsed,
+            &format!(
+                "50 dirs x 20 files (1000 files) | {rate:.0} files/s | ui_ticks={ticks} | ui_p95_gap={p95_gap:.1}ms | ui_max_stall={max_stall:.1}ms"
+            ),
+        );
+    }
+
+    // --- C. Bulk Trash (flat files) ---
+    for count in [100usize, 1_000] {
+        let fixture = Fixture::with_files(count);
+        let test = TestWindow::open(&fixture.uri());
+        test.wait_for_listing("bulk trash flat");
+        test.activate("select-all", None);
+        settle();
+
+        let probe = UiResponsivenessProbe::start();
+        let t0 = Instant::now();
+        test.activate("trash", None);
+        wait_until("bulk trash done", || {
+            test.window.folder_pane().model().n_items() == 0
+        });
+        let elapsed = t0.elapsed();
+        let (ticks, p95_gap, max_stall) = probe.finish();
+        #[expect(clippy::cast_precision_loss)]
+        let rate = count as f64 / elapsed.as_secs_f64().max(1e-6);
+        report_single(
+            &format!("bulk_trash_flat_{count}"),
+            elapsed,
+            &format!(
+                "{count} files | {rate:.0} items/s | ui_ticks={ticks} | ui_p95_gap={p95_gap:.1}ms | ui_max_stall={max_stall:.1}ms"
+            ),
+        );
+    }
+
+    // --- D. Bulk Move (same filesystem: flat files) ---
+    for count in [100usize, 1_000, 3_000] {
+        let src = Fixture::with_files(count);
+        let dst = Fixture::empty();
+        let test = TestWindow::open(&src.uri());
+        test.wait_for_listing("bulk move src");
+        test.activate("select-all", None);
+        settle();
+        test.activate("cut", None);
+        settle();
+
+        test.window.navigate(&dst.uri()).expect("navigate dst");
+        test.wait_for_listing("bulk move dst");
+
+        let probe = UiResponsivenessProbe::start();
+        let t0 = Instant::now();
+        test.activate("paste", None);
+        wait_until("bulk move done", || {
+            test.window.folder_pane().model().n_items() as usize == count
+        });
+        let elapsed = t0.elapsed();
+        let (ticks, p95_gap, max_stall) = probe.finish();
+        #[expect(clippy::cast_precision_loss)]
+        let rate = count as f64 / elapsed.as_secs_f64().max(1e-6);
+        report_single(
+            &format!("bulk_move_flat_{count}"),
+            elapsed,
+            &format!(
+                "{count} files | {rate:.0} items/s | ui_ticks={ticks} | ui_p95_gap={p95_gap:.1}ms | ui_max_stall={max_stall:.1}ms"
+            ),
+        );
+    }
+
+    // --- E. Bulk Move (same filesystem: nested folders 50 dirs x 20 files = 1,000 files) ---
+    {
+        let src = Fixture::empty();
+        create_nested_tree(&src, 50, 20);
+        let dst = Fixture::empty();
+        let test = TestWindow::open(&src.uri());
+        test.wait_for_listing("bulk move nested src");
+        test.activate("select-all", None);
+        settle();
+        test.activate("cut", None);
+        settle();
+
+        test.window.navigate(&dst.uri()).expect("navigate dst");
+        test.wait_for_listing("bulk move nested dst");
+
+        let probe = UiResponsivenessProbe::start();
+        let t0 = Instant::now();
+        test.activate("paste", None);
+        wait_until("bulk move nested done", || {
+            test.window.folder_pane().model().n_items() == 50
+        });
+        let elapsed = t0.elapsed();
+        let (ticks, p95_gap, max_stall) = probe.finish();
+        let rate = 1000.0 / elapsed.as_secs_f64().max(1e-6);
+        report_single(
+            "bulk_move_nested_50x20",
+            elapsed,
+            &format!(
+                "50 dirs x 20 files (1000 files) | {rate:.0} files/s | ui_ticks={ticks} | ui_p95_gap={p95_gap:.1}ms | ui_max_stall={max_stall:.1}ms"
+            ),
+        );
+    }
+}

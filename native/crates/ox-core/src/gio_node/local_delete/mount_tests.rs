@@ -30,6 +30,7 @@ fn delete_by_walk_only(path: &Path) -> Result<(), TransferError> {
         enter_root: true,
         root_identity: None,
         drive: None,
+        parallel_workers: 1,
     };
     deletion.delete_path(path)
 }

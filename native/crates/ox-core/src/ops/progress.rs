@@ -27,17 +27,32 @@ pub fn starting_label(mode: TransferMode) -> &'static str {
     }
 }
 
-/// Lets through every batch report, and at most one file report per
-/// [`PROGRESS_INTERVAL`] besides the one that says the file is complete.
+/// Lets through at most one batch report and one file report per
+/// [`PROGRESS_INTERVAL`] (tracked independently so a file's reports never
+/// crowd out a batch report), plus any completion report (`fraction >= 1.0`).
 #[derive(Debug, Default)]
 pub(crate) struct ProgressThrottle {
     last_delivery: Option<Instant>,
+    last_batch_delivery: Option<Instant>,
 }
 
 impl ProgressThrottle {
     /// True when `progress`, reported at `now`, should reach the interface.
     pub(crate) fn admits(&mut self, progress: &Progress, now: Instant) -> bool {
         if progress.scope == ProgressScope::Batch {
+            let is_bulk = progress.items.is_some_and(|items| items.total > 32);
+            if !is_bulk {
+                self.last_batch_delivery = Some(now);
+                return true;
+            }
+            let interval_has_passed = self
+                .last_batch_delivery
+                .is_none_or(|last| now.duration_since(last) >= PROGRESS_INTERVAL);
+            let is_complete = progress.fraction >= 1.0;
+            if !(interval_has_passed || is_complete) {
+                return false;
+            }
+            self.last_batch_delivery = Some(now);
             return true;
         }
         let interval_has_passed = self

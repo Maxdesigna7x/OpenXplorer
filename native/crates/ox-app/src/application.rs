@@ -17,6 +17,7 @@
 //! `activate`, `open` and `command_line` methods, and it keeps the
 //! `AppState` it creates at startup, which does the work (`state.rs`).
 
+mod auto_mount;
 mod clock_format;
 mod command_line;
 mod file_dialogs;
@@ -180,6 +181,7 @@ mod imp {
             if let Launch::Interactive = app.launch() {
                 app.report_unfinished_operations();
                 super::sweep_archive_copies_at_start();
+                super::auto_mount::schedule_cloud_mounts();
                 if let Some(state) = self.state.get() {
                     state.check_for_updates_soon(app.upcast_ref());
                 }

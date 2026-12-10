@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Bounded concurrent transfers. Conflicting source/destination trees stay exclusive.
 //! Each job is an action of the application's progress window.
+use std::collections::HashSet;
+
 use crate::window::transfer_panel::{Action, TransferKind, TransferPanel, Verb};
 use crate::window::BrowserWindow;
-use gtk::gio;
-use gtk::prelude::*;
+use gtk::glib;
 use gtk::subclass::prelude::*;
 use ox_core::ops::OperationContext;
 use ox_core::transfer::Cancellation;
@@ -16,12 +17,70 @@ pub(super) struct Job {
     cancel: Cancellation,
     pub(super) panel: TransferPanel,
     locations: Vec<String>,
+    /// Normalized folders directly affected by this job (source parents and
+    /// destination folder), used to hold watcher reloads while the job runs.
+    watched_folders: HashSet<String>,
+    /// Normalized destination folder, if any, so subfolders merged inside it
+    /// also hold watcher reloads while the job runs.
+    destination_folder: Option<String>,
 }
 
-fn overlaps(left: &str, right: &str) -> bool {
-    let left = gio::File::for_uri(left);
-    let right = gio::File::for_uri(right);
-    left == right || left.has_prefix(&right) || right.has_prefix(&left)
+impl Job {
+    /// True when `folder_uri` is a source parent, the destination folder, or
+    /// a subfolder inside the destination folder of this active job.
+    pub(super) fn touches_folder(&self, folder_uri: &str) -> bool {
+        let norm = normalize_uri(folder_uri);
+        if self.watched_folders.contains(norm) {
+            return true;
+        }
+        self.destination_folder
+            .as_deref()
+            .is_some_and(|dest| norm.strip_prefix(dest).is_some_and(|rest| rest.starts_with('/')))
+    }
+}
+
+fn normalize_uri(uri: &str) -> &str {
+    let trimmed = uri.trim_end_matches('/');
+    if trimmed.is_empty() {
+        uri
+    } else {
+        trimmed
+    }
+}
+
+fn has_ancestor_in(uri: &str, set: &HashSet<&str>) -> bool {
+    let mut cur = uri;
+    if set.contains(cur) {
+        return true;
+    }
+    while let Some((parent, _)) = cur.rsplit_once('/') {
+        if parent.is_empty() {
+            break;
+        }
+        if set.contains(parent) {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
+fn locations_overlap(active: &[String], next: &[String]) -> bool {
+    if active.is_empty() || next.is_empty() {
+        return false;
+    }
+    // O((N + M) * path_depth) without allocating gio::File objects on the GTK main thread.
+    let active_set: HashSet<&str> = active.iter().map(|u| normalize_uri(u)).collect();
+    if next
+        .iter()
+        .any(|u| has_ancestor_in(normalize_uri(u), &active_set))
+    {
+        return true;
+    }
+    let next_set: HashSet<&str> = next.iter().map(|u| normalize_uri(u)).collect();
+    active
+        .iter()
+        .any(|u| has_ancestor_in(normalize_uri(u), &next_set))
 }
 
 impl BrowserWindow {
@@ -49,16 +108,36 @@ impl BrowserWindow {
             .cloned()
             .chain(destination.map(str::to_owned))
             .collect();
-        if operations.jobs.iter().any(|job| {
-            job.locations
-                .iter()
-                .any(|active| locations.iter().any(|next| overlaps(active, next)))
-        }) {
+        if operations
+            .jobs
+            .iter()
+            .any(|job| locations_overlap(&job.locations, &locations))
+        {
             drop(operations);
             self.show_message(ox_core::i18n::gettext_static(
                 "Wait for the operation using these files or folders to finish.",
             ));
             return None;
+        }
+        let mut watched_folders = HashSet::new();
+        let mut last_parent = "";
+        for uri in uris {
+            let norm = normalize_uri(uri);
+            if let Some((parent, _)) = norm.rsplit_once('/') {
+                if !parent.is_empty() && parent != last_parent {
+                    last_parent = parent;
+                    let parent_norm = if parent.ends_with("://") {
+                        parent.trim_end_matches('/')
+                    } else {
+                        parent
+                    };
+                    watched_folders.insert(parent_norm.to_owned());
+                }
+            }
+        }
+        let destination_folder = destination.map(|dest| normalize_uri(dest).to_owned());
+        if let Some(ref dest) = destination_folder {
+            watched_folders.insert(dest.clone());
         }
         let mut context = OperationContext::new(self.context().write_protection());
         context.unstorable = Some(self.unstorable_asker());
@@ -75,6 +154,8 @@ impl BrowserWindow {
             cancel: context.cancel.clone(),
             panel,
             locations,
+            watched_folders,
+            destination_folder,
         });
         drop(operations);
         self.update_file_commands();
@@ -101,8 +182,16 @@ impl BrowserWindow {
             let job = operations.jobs.remove(index);
             job.panel.finish();
         }
+        let has_deferred = operations.has_deferred_reloads();
         drop(operations);
         self.update_file_commands();
+        if has_deferred {
+            glib::idle_add_local_once(glib::clone!(
+                #[weak(rename_to = window)]
+                self,
+                move || window.flush_deferred_reloads()
+            ));
+        }
     }
 
     /// Says what the operation that `cancel` stops does, in its action.
@@ -196,5 +285,35 @@ mod tests {
         assert!(test.window.begin_operation("Exclusive archive").is_none());
         test.window.end_transfer(&second.cancel);
         assert!(!test.window.is_writing_files());
+    }
+
+    #[gtk::test]
+    fn active_jobs_hold_watcher_reloads_for_touched_folders_only() {
+        use gtk::subclass::prelude::*;
+        let test = TestWindow::without_tabs();
+        let job = test
+            .window
+            .begin_transfer(
+                "Moving",
+                &["file:///tmp/src/a.txt".into(), "file:///tmp/src/b.txt".into()],
+                Some("file:///tmp/dst"),
+            )
+            .unwrap();
+        {
+            let ops = test.window.imp().file_operations.borrow();
+            assert!(ops.touches_folder("file:///tmp/src"));
+            assert!(ops.touches_folder("file:///tmp/src/"));
+            assert!(ops.touches_folder("file:///tmp/dst"));
+            assert!(ops.touches_folder("file:///tmp/dst/sub"));
+            assert!(!ops.touches_folder("file:///tmp/other"));
+            assert!(!ops.touches_folder("file:///tmp/src_other"));
+        }
+        test.window.end_transfer(&job.cancel);
+        assert!(!test
+            .window
+            .imp()
+            .file_operations
+            .borrow()
+            .touches_folder("file:///tmp/src"));
     }
 }

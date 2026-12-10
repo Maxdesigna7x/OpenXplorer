@@ -122,7 +122,7 @@ impl Unstorable {
         let restricts = self.rules != StorageRules::default();
         self.same_filesystem = restricts
             && self.destination_id.is_some()
-            && source.filesystem(Some(cancel)).and_then(|info| info.id) == self.destination_id;
+            && source.filesystem_id(Some(cancel)) == self.destination_id;
     }
 
     /// The number of items left out since the last call.

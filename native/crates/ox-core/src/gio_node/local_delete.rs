@@ -27,9 +27,12 @@
 //!   the item stops the deletion before anything is removed when the mount
 //!   table shows it, or before the walk enters it otherwise.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
 
 use gio::prelude::*;
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -40,6 +43,51 @@ use crate::transfer::{
     check_cancelled, nesting_error, Cancellation, ItemIdentity, NodeKind, TransferError, WriteGuard,
     MAX_DEPTH, PRIVATE_DIRECTORY_MODE, STAGING_LEVELS,
 };
+
+/// Minimum total entries in a folder before spawning scoped worker threads.
+/// Smaller folders stay on the calling thread with zero thread-spawn overhead.
+const PARALLEL_ENTRY_THRESHOLD: usize = 64;
+
+/// Minimum sibling subdirectories in a folder before distributing their
+/// subtrees across scoped worker threads.
+const PARALLEL_DIR_THRESHOLD: usize = 4;
+
+/// Upper bound on concurrent deletion workers on non-rotational storage.
+const MAX_PARALLEL_WORKERS: usize = 4;
+
+/// Number of leaf entries each worker claims per atomic fetch when a folder
+/// contains no subdirectories, keeping atomic contention negligible.
+const LEAF_BATCH_SIZE: usize = 16;
+
+/// Scheduling niceness applied best-effort to spawned deletion worker threads
+/// so foreground UI and interactive I/O stay responsive.
+const WORKER_NICE: i32 = 10;
+
+/// Returns `true` when Linux sysfs reports that block device `(major, minor)`
+/// is backed by rotational (HDD) media. Falls back to `false` (SSD / virtual
+/// filesystem) when sysfs has no rotational attribute.
+fn is_rotational_device(major: u32, minor: u32) -> bool {
+    let direct = format!("/sys/dev/block/{major}:{minor}/queue/rotational");
+    let parent = format!("/sys/dev/block/{major}:{minor}/../queue/rotational");
+    for candidate in [direct, parent] {
+        if let Ok(contents) = std::fs::read_to_string(candidate) {
+            return contents.trim() == "1";
+        }
+    }
+    false
+}
+
+/// Chooses how many worker threads to use for `drive`: `1` on rotational
+/// drives to avoid seek thrashing, or `min(4, available_parallelism)` on
+/// non-rotational / virtual filesystems.
+fn parallel_worker_count(drive: Option<Mount>) -> usize {
+    if let Some(mount) = drive {
+        if is_rotational_device(mount.device.0, mount.device.1) {
+            return 1;
+        }
+    }
+    thread::available_parallelism().map_or(1, |count| count.get().min(MAX_PARALLEL_WORKERS))
+}
 
 /// Permanently deletes the local item at `path` and everything inside it.
 /// When the caller found it to be something other than a folder (`kind`),
@@ -66,6 +114,7 @@ pub(super) fn delete_tree(
         enter_root: kind.is_none_or(|kind| kind == NodeKind::Directory),
         root_identity: None,
         drive: None,
+        parallel_workers: 1,
     };
     deletion.delete_path(path)
 }
@@ -88,6 +137,7 @@ pub(super) fn delete_staging(path: &Path, created: Option<ItemIdentity>) -> Resu
         enter_root: true,
         root_identity: created,
         drive: None,
+        parallel_workers: 1,
     };
     deletion.delete_path(path)
 }
@@ -125,7 +175,20 @@ enum FolderAccess {
     MadePrivate,
 }
 
+/// A folder that has been opened and pinned against swaps while its children
+/// are removed.
+#[derive(Clone, Copy)]
+struct PinnedFolder<'a> {
+    parent: BorrowedFd<'a>,
+    name: &'a OsStr,
+    opened: &'a Stat,
+    folder: BorrowedFd<'a>,
+    path: &'a Path,
+    depth: usize,
+}
+
 /// One descriptor-pinned deletion and its rules.
+#[derive(Clone, Copy)]
 struct Deletion<'a> {
     /// Stops between items once cancelled; `None` for staging cleanup.
     cancel: Option<&'a Cancellation>,
@@ -142,9 +205,21 @@ struct Deletion<'a> {
     /// The mount of the folder that holds the item, once it is opened;
     /// nothing on another mount is deleted.
     drive: Option<Mount>,
+    /// Maximum scoped worker threads to spawn for large folders on
+    /// non-rotational media; `1` disables parallel spawning.
+    parallel_workers: usize,
 }
 
 impl Deletion<'_> {
+    /// Returns a copy of this deletion forced onto a single thread, used
+    /// inside spawned workers so nested folders never oversubscribe threads.
+    fn sequential(&self) -> Self {
+        Self {
+            parallel_workers: 1,
+            ..*self
+        }
+    }
+
     /// Deletes the item at the absolute `path`.
     fn delete_path(&mut self, path: &Path) -> Result<(), TransferError> {
         let parent = path.parent().ok_or_else(|| {
@@ -155,6 +230,7 @@ impl Deletion<'_> {
         })?;
         let parent_folder = open_parent(parent)?;
         self.drive = Some(mount_of(parent_folder.as_fd(), c"", AtFlags::EMPTY_PATH)?);
+        self.parallel_workers = parallel_worker_count(self.drive);
         self.delete_at(parent_folder.as_fd(), name, path, 0)
     }
 
@@ -224,7 +300,29 @@ impl Deletion<'_> {
             // Through the pinned descriptor, so the mode lands on this folder.
             fs::fchmod(&folder, Mode::from_raw_mode(PRIVATE_DIRECTORY_MODE))?;
         }
-        for entry in Dir::read_from(&folder)? {
+        let pinned = PinnedFolder {
+            parent,
+            name,
+            opened: &opened,
+            folder: folder.as_fd(),
+            path,
+            depth,
+        };
+        if self.parallel_workers <= 1 {
+            self.delete_folder_streaming(pinned)?;
+        } else {
+            self.delete_folder_adaptive(pinned)?;
+        }
+        check_cancelled(self.cancel)?;
+        require_still_named(parent, name, &opened)?;
+        fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+        Ok(())
+    }
+
+    /// Streams and deletes every entry of `pinned` on the calling thread with
+    /// zero entry-list allocation.
+    fn delete_folder_streaming(&self, pinned: PinnedFolder<'_>) -> Result<(), TransferError> {
+        for entry in Dir::read_from(pinned.folder)? {
             check_cancelled(self.cancel)?;
             let entry = entry?;
             let child_name = OsStr::from_bytes(entry.file_name().to_bytes());
@@ -234,12 +332,115 @@ impl Deletion<'_> {
             // Stop if the folder's name was swapped after opening. All I/O
             // still goes through its descriptor, so even a swap after this
             // check cannot redirect the next item's deletion.
-            require_still_named(parent, name, &opened)?;
-            self.delete_at(folder.as_fd(), child_name, &path.join(child_name), depth + 1)?;
+            require_still_named(pinned.parent, pinned.name, pinned.opened)?;
+            self.delete_at(
+                pinned.folder,
+                child_name,
+                &pinned.path.join(child_name),
+                pinned.depth + 1,
+            )?;
         }
-        check_cancelled(self.cancel)?;
-        require_still_named(parent, name, &opened)?;
-        fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+        Ok(())
+    }
+
+    /// Reads `pinned`'s entries and stays single-threaded below the parallel
+    /// thresholds; for large flat folders or folders with multiple sibling
+    /// subdirectories on non-rotational media, fans out across scoped workers.
+    fn delete_folder_adaptive(&self, pinned: PinnedFolder<'_>) -> Result<(), TransferError> {
+        let mut entries = Vec::new();
+        let mut dir_count = 0usize;
+        for entry in Dir::read_from(pinned.folder)? {
+            check_cancelled(self.cancel)?;
+            let entry = entry?;
+            let child_name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if child_name == "." || child_name == ".." {
+                continue;
+            }
+            if entry.file_type() == FileType::Directory {
+                dir_count += 1;
+            }
+            entries.push(child_name.to_os_string());
+        }
+        let use_parallel = entries.len() >= PARALLEL_ENTRY_THRESHOLD || dir_count >= PARALLEL_DIR_THRESHOLD;
+        if use_parallel {
+            self.delete_entries_parallel(pinned, &entries, dir_count > 0)
+        } else {
+            for child_name in &entries {
+                check_cancelled(self.cancel)?;
+                require_still_named(pinned.parent, pinned.name, pinned.opened)?;
+                self.delete_at(
+                    pinned.folder,
+                    child_name,
+                    &pinned.path.join(child_name),
+                    pinned.depth + 1,
+                )?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Deletes `entries` inside `pinned` across up to `self.parallel_workers`
+    /// scoped threads, preserving `dirfd`-pinning, write guards, cancellation
+    /// and first-error reporting.
+    fn delete_entries_parallel(
+        &self,
+        pinned: PinnedFolder<'_>,
+        entries: &[OsString],
+        has_dirs: bool,
+    ) -> Result<(), TransferError> {
+        let worker_count = self.parallel_workers.min(entries.len()).max(1);
+        let batch_size = if has_dirs { 1 } else { LEAF_BATCH_SIZE };
+        let next_index = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let first_error: Mutex<Option<TransferError>> = Mutex::new(None);
+        let worker_deletion = self.sequential();
+
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| {
+                    // Best-effort lower scheduling priority on spawned worker
+                    // threads only; never alters the caller thread's priority.
+                    let _ = rustix::process::setpriority_process(None, WORKER_NICE);
+                    loop {
+                        if failed.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let start = next_index.fetch_add(batch_size, Ordering::Relaxed);
+                        if start >= entries.len() {
+                            break;
+                        }
+                        let end = (start + batch_size).min(entries.len());
+                        for child_name in &entries[start..end] {
+                            if failed.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let step = check_cancelled(worker_deletion.cancel)
+                                .and_then(|()| require_still_named(pinned.parent, pinned.name, pinned.opened))
+                                .and_then(|()| {
+                                    worker_deletion.delete_at(
+                                        pinned.folder,
+                                        child_name,
+                                        &pinned.path.join(child_name),
+                                        pinned.depth + 1,
+                                    )
+                                });
+                            if let Err(err) = step {
+                                failed.store(true, Ordering::Relaxed);
+                                let mut slot = first_error.lock().unwrap_or_else(PoisonError::into_inner);
+                                if slot.is_none() {
+                                    *slot = Some(err);
+                                }
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        if let Some(err) = first_error.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -404,5 +605,100 @@ mod tests {
         assert_eq!(std::fs::read(full.join("kept")).expect("read"), b"kept");
         assert_eq!(empty_deleted, Ok(()));
         assert!(!empty.exists());
+    }
+
+    #[test]
+    fn parallel_delete_removes_large_flat_directory() {
+        let root = temporary_folder();
+        let target = root.path().join("flat_500");
+        std::fs::create_dir(&target).expect("create target dir");
+        for i in 0..500 {
+            std::fs::write(target.join(format!("file_{i:04}.txt")), b"payload").expect("write file");
+        }
+
+        let outcome = delete_tree(&target, Some(NodeKind::Directory), &Cancellation::new(), None);
+
+        assert_eq!(outcome, Ok(()));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn parallel_delete_removes_nested_directory_tree() {
+        let root = temporary_folder();
+        let target = root.path().join("nested_20x30");
+        std::fs::create_dir(&target).expect("create target dir");
+        for dir_idx in 0..20 {
+            let sub = target.join(format!("dir_{dir_idx:02}"));
+            std::fs::create_dir(&sub).expect("create subdir");
+            for file_idx in 0..30 {
+                std::fs::write(sub.join(format!("item_{file_idx:02}.dat")), b"data")
+                    .expect("write nested file");
+            }
+        }
+
+        let outcome = delete_tree(&target, Some(NodeKind::Directory), &Cancellation::new(), None);
+
+        assert_eq!(outcome, Ok(()));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn parallel_delete_honours_cancellation() {
+        let root = temporary_folder();
+        let target = root.path().join("cancel_parallel");
+        std::fs::create_dir(&target).expect("create target dir");
+        for i in 0..200 {
+            std::fs::write(target.join(format!("file_{i:04}.txt")), b"x").expect("write file");
+        }
+        let cancel = Cancellation::new();
+        let seen = AtomicUsize::new(0);
+        let cancel_clone = cancel.clone();
+        let guard = move |_uri: &str| -> Result<(), TransferError> {
+            if seen.fetch_add(1, Ordering::Relaxed) >= 20 {
+                cancel_clone.cancel();
+            }
+            Ok(())
+        };
+
+        let outcome = delete_tree(&target, Some(NodeKind::Directory), &cancel, Some(&guard));
+
+        assert_eq!(outcome, Err(TransferError::Cancelled));
+        assert!(
+            target.exists(),
+            "cancelled deletion leaves the root folder in place"
+        );
+    }
+
+    #[test]
+    fn parallel_delete_honours_write_guard_refusal() {
+        let root = temporary_folder();
+        let target = root.path().join("guard_parallel");
+        std::fs::create_dir(&target).expect("create target dir");
+        let protected = target.join("protected.txt");
+        for i in 0..150 {
+            std::fs::write(target.join(format!("file_{i:04}.txt")), b"x").expect("write file");
+        }
+        std::fs::write(&protected, b"keep me").expect("write protected file");
+        let protected_uri = gio::File::for_path(&protected).uri().to_string();
+        let refusal = TransferError::failed("Protected item.");
+        let refusal_clone = refusal.clone();
+        let guard = move |uri: &str| -> Result<(), TransferError> {
+            if uri == protected_uri {
+                Err(refusal_clone.clone())
+            } else {
+                Ok(())
+            }
+        };
+
+        let outcome = delete_tree(
+            &target,
+            Some(NodeKind::Directory),
+            &Cancellation::new(),
+            Some(&guard),
+        );
+
+        assert_eq!(outcome, Err(refusal));
+        assert!(protected.exists(), "protected file must never be deleted");
+        assert_eq!(std::fs::read(&protected).expect("read protected"), b"keep me");
     }
 }
