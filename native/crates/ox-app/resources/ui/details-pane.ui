@@ -57,22 +57,22 @@
                       </object>
                     </child>
                     <child>
-                      <!-- The small icon and the name, as Windows 11 heads its
-                           pane. -->
+                      <!-- Compact title row: small icon, wrapping filename, and inline quick action buttons. -->
                       <object class="GtkBox" id="title_row">
-                        <property name="spacing">8</property>
+                        <property name="spacing">6</property>
                         <style>
                           <class name="detail-title"/>
                         </style>
                         <child>
                           <object class="OxArtImage" id="small_art">
-                            <property name="valign">start</property>
+                            <property name="valign">center</property>
                             <property name="accessible-role">presentation</property>
                           </object>
                         </child>
                         <child>
                           <object class="GtkLabel" id="name">
                             <property name="hexpand">true</property>
+                            <property name="valign">center</property>
                             <property name="xalign">0</property>
                             <property name="wrap">true</property>
                             <property name="wrap-mode">word-char</property>
@@ -85,6 +85,78 @@
                             <style>
                               <class name="detail-name"/>
                             </style>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkBox" id="actions_row">
+                            <property name="spacing">2</property>
+                            <property name="valign">center</property>
+                            <style>
+                              <class name="detail-actions"/>
+                            </style>
+                            <child>
+                              <!-- Shares the selected files (win.share), where the desktop can. -->
+                              <object class="GtkButton" id="share_button">
+                                <property name="valign">center</property>
+                                <property name="tooltip-text" translatable="yes">Share</property>
+                                <style>
+                                  <class name="detail-action-button"/>
+                                  <class name="flat"/>
+                                </style>
+                                <property name="child">
+                                  <object class="GtkImage" id="share_glyph">
+                                    <property name="halign">center</property>
+                                    <property name="valign">center</property>
+                                    <property name="accessible-role">presentation</property>
+                                    <style>
+                                      <class name="glyph"/>
+                                    </style>
+                                  </object>
+                                </property>
+                              </object>
+                            </child>
+                            <child>
+                              <!-- Copies the selected item's path (win.copy-path). -->
+                              <object class="GtkButton" id="copy_path_button">
+                                <property name="valign">center</property>
+                                <property name="tooltip-text" translatable="yes">Copy as path</property>
+                                <style>
+                                  <class name="detail-action-button"/>
+                                  <class name="flat"/>
+                                </style>
+                                <property name="child">
+                                  <object class="GtkImage" id="copy_path_glyph">
+                                    <property name="halign">center</property>
+                                    <property name="valign">center</property>
+                                    <property name="accessible-role">presentation</property>
+                                    <style>
+                                      <class name="glyph"/>
+                                    </style>
+                                  </object>
+                                </property>
+                              </object>
+                            </child>
+                            <child>
+                              <!-- Opens Properties of the selection, or of the folder (win.properties). -->
+                              <object class="GtkButton" id="properties_button">
+                                <property name="valign">center</property>
+                                <property name="tooltip-text" translatable="yes">Properties</property>
+                                <style>
+                                  <class name="detail-action-button"/>
+                                  <class name="flat"/>
+                                </style>
+                                <property name="child">
+                                  <object class="GtkImage" id="properties_glyph">
+                                    <property name="halign">center</property>
+                                    <property name="valign">center</property>
+                                    <property name="accessible-role">presentation</property>
+                                    <style>
+                                      <class name="glyph"/>
+                                    </style>
+                                  </object>
+                                </property>
+                              </object>
+                            </child>
                           </object>
                         </child>
                       </object>
@@ -120,36 +192,6 @@
                       </object>
                     </child>
                     <child>
-                      <!-- Shares the selected files (win.share), where the desktop can. -->
-                      <object class="GtkButton" id="share_button">
-                        <property name="halign">start</property>
-                        <style>
-                          <class name="detail-button"/>
-                          <class name="bordered"/>
-                        </style>
-                        <property name="child">
-                          <object class="GtkBox">
-                            <property name="spacing">8</property>
-                            <child>
-                              <object class="GtkImage" id="share_glyph">
-                                <property name="halign">center</property>
-                                <property name="valign">center</property>
-                                <property name="accessible-role">presentation</property>
-                                <style>
-                                  <class name="glyph"/>
-                                </style>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkLabel" id="i18n_1">
-                                <property name="label" translatable="yes">Share</property>
-                              </object>
-                            </child>
-                          </object>
-                        </property>
-                      </object>
-                    </child>
-                    <child>
                       <object class="GtkLabel" id="details_heading">
                         <property name="label" translatable="yes">Details</property>
                         <property name="xalign">0</property>
@@ -163,41 +205,10 @@
                       </object>
                     </child>
                     <child>
-                      <!-- The names in a column of their own, the values beside
-                           them, each row 10 pixels below the one before. -->
+                      <!-- Compact Details rows: icon + label on the left, value on the right. -->
                       <object class="GtkGrid" id="properties">
-                        <property name="row-spacing">10</property>
-                        <property name="column-spacing">12</property>
-                      </object>
-                    </child>
-                    <child>
-                      <!-- Opens Properties of the selection, or of the folder (win.properties). -->
-                      <object class="GtkButton" id="properties_button">
-                        <property name="halign">start</property>
-                        <style>
-                          <class name="detail-button"/>
-                          <class name="bordered"/>
-                        </style>
-                        <property name="child">
-                          <object class="GtkBox">
-                            <property name="spacing">8</property>
-                            <child>
-                              <object class="GtkImage" id="properties_glyph">
-                                <property name="halign">center</property>
-                                <property name="valign">center</property>
-                                <property name="accessible-role">presentation</property>
-                                <style>
-                                  <class name="glyph"/>
-                                </style>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkLabel" id="i18n_3">
-                                <property name="label" translatable="yes">Properties</property>
-                              </object>
-                            </child>
-                          </object>
-                        </property>
+                        <property name="row-spacing">5</property>
+                        <property name="column-spacing">8</property>
                       </object>
                     </child>
                   </object>

@@ -347,6 +347,13 @@ pub trait Node: Send + Sync {
     fn filesystem(&self, _cancel: Option<&Cancellation>) -> Option<FilesystemInfo> {
         None
     }
+
+    /// Only the filesystem identifier (`id::filesystem`), avoiding expensive
+    /// `statvfs` / mount-table queries when callers only check whether two
+    /// items share a filesystem.
+    fn filesystem_id(&self, cancel: Option<&Cancellation>) -> Option<String> {
+        self.filesystem(cancel).and_then(|info| info.id)
+    }
 }
 
 /// Rejects writes into protected locations such as snapshot folders.

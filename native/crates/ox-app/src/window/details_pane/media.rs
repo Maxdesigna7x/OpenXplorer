@@ -33,10 +33,23 @@ const AUDIO_ART_SIZE: i32 = 64;
 /// Decoding bounds wide enough to stay sharp when the user widens the Details pane.
 const PREVIEW_WIDTH: i32 = 440;
 const PREVIEW_HEIGHT: i32 = 340;
+/// Horizontal padding inside `.details-inner` (12px each side).
+const PANE_HORIZONTAL_PADDING: i32 = 24;
+/// Minimum visual height of a picture preview in the Details pane.
+const MIN_DISPLAY_HEIGHT: i32 = 72;
+/// Maximum visual height of a picture preview so Details rows remain visible below.
+const MAX_DISPLAY_HEIGHT: i32 = 220;
 /// Default visual height of a video stage inside the Details pane.
-const VIDEO_STAGE_HEIGHT: i32 = 210;
+const VIDEO_STAGE_HEIGHT: i32 = 150;
 
 impl DetailsPane {
+    /// Available inner width of the preview frame inside the pane.
+    fn preview_frame_width(&self) -> i32 {
+        let pane_w = self.width();
+        let effective = if pane_w > 0 { pane_w } else { super::PANE_WIDTH };
+        (effective - PANE_HORIZONTAL_PADDING).clamp(180, PREVIEW_WIDTH)
+    }
+
     /// Shows `media` in the preview area, or the item's art without one.
     /// The same media as before stays as it is, so a player keeps playing
     /// and a picture is not decoded again when the pane is redrawn for
@@ -126,7 +139,10 @@ impl DetailsPane {
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
         picture.set_hexpand(true);
-        picture.set_size_request(-1, preview_height(width, height));
+        picture.set_size_request(
+            -1,
+            preview_height_for_width(self.preview_frame_width(), width, height),
+        );
         picture.add_css_class("detail-picture");
         picture.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::gettext(
             "Preview",
@@ -139,7 +155,7 @@ impl DetailsPane {
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
         picture.set_halign(gtk::Align::Center);
-        picture.set_size_request(120, 120);
+        picture.set_size_request(92, 92);
         picture.add_css_class("detail-folder-preview");
         picture.update_property(&[gtk::accessible::Property::Label(&ox_core::i18n::gettext(
             "Preview",
@@ -486,15 +502,18 @@ fn cached_thumbnail(uri: &str) -> Option<PathBuf> {
     thumbnail_path(&info)
 }
 
-/// The height of a picture `width` by `height` pixels shown as wide as
-/// the preview allows, at most [`PREVIEW_HEIGHT`]: a wide photo takes no
-/// more room than it needs, as in Windows' pane.
-fn preview_height(width: i32, height: i32) -> i32 {
+/// The display height of a picture `width` by `height` pixels shown inside a
+/// preview frame of `frame_width` logical pixels: wide photos hug their exact
+/// aspect ratio vertically (zero wasted vertical letterboxing), while square
+/// and portrait images cap at a compact maximum so Details rows stay visible.
+fn preview_height_for_width(frame_width: i32, width: i32, height: i32) -> i32 {
+    let max_h = (frame_width * 4 / 5).clamp(132, MAX_DISPLAY_HEIGHT);
     if width <= 0 || height <= 0 {
-        return PREVIEW_HEIGHT;
+        return max_h;
     }
-    let scaled = i64::from(PREVIEW_WIDTH) * i64::from(height) / i64::from(width);
-    i32::try_from(scaled.clamp(1, i64::from(PREVIEW_HEIGHT))).unwrap_or(PREVIEW_HEIGHT)
+    let scaled = i64::from(frame_width) * i64::from(height) / i64::from(width);
+    let min_h = MIN_DISPLAY_HEIGHT.min(max_h);
+    i32::try_from(scaled.clamp(i64::from(min_h), i64::from(max_h))).unwrap_or(max_h)
 }
 
 /// A length in microseconds as `1:02:03` or `2:03`.
@@ -514,14 +533,21 @@ mod tests {
 
     #[test]
     fn a_picture_is_as_tall_as_its_shape_needs() {
-        assert_eq!(preview_height(4000, 3000), 162);
-        assert_eq!(preview_height(320, 200), 135);
+        let frame_w = 238;
+        let cap = (frame_w * 4 / 5).clamp(132, MAX_DISPLAY_HEIGHT);
+        assert_eq!(preview_height_for_width(frame_w, 4000, 3000), 178);
+        assert_eq!(preview_height_for_width(frame_w, 1920, 1080), 133);
         assert_eq!(
-            preview_height(1000, 3000),
-            PREVIEW_HEIGHT,
+            preview_height_for_width(frame_w, 1000, 1000),
+            cap,
+            "a square picture is held to the compact cap"
+        );
+        assert_eq!(
+            preview_height_for_width(frame_w, 1000, 3000),
+            cap,
             "a tall picture is held"
         );
-        assert_eq!(preview_height(0, 0), PREVIEW_HEIGHT);
+        assert_eq!(preview_height_for_width(frame_w, 0, 0), cap);
     }
 
     #[test]

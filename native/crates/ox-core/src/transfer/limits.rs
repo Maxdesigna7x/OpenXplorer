@@ -229,7 +229,7 @@ impl Incoming<'_> {
     /// item, without publishing anything partial.
     fn writes(&self, source: &dyn Node, cancel: &Cancellation) -> bool {
         if self.mode == TransferMode::Move {
-            let source_id = source.filesystem(Some(cancel)).and_then(|info| info.id);
+            let source_id = source.filesystem_id(Some(cancel));
             let crosses_filesystems = matches!(
                 (&source_id, &self.filesystem.id),
                 (Some(source_id), Some(destination_id)) if source_id != destination_id

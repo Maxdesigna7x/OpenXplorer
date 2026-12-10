@@ -274,16 +274,7 @@ impl Node for GioNode {
             .file
             .query_filesystem_info("filesystem::type,filesystem::free", gio_cancellable(cancel))
             .ok();
-        let id = self
-            .file
-            .query_info(
-                "id::filesystem",
-                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-                gio_cancellable(cancel),
-            )
-            .ok()
-            .and_then(|info| info.attribute_string("id::filesystem"))
-            .map(String::from);
+        let id = self.filesystem_id(cancel);
         let kind = filesystem
             .as_ref()
             .and_then(|info| info.attribute_string("filesystem::type"))
@@ -294,6 +285,18 @@ impl Node for GioNode {
             .map(|info| info.attribute_uint64("filesystem::free"));
         // Nothing reported when both queries failed.
         (filesystem.is_some() || id.is_some()).then_some(FilesystemInfo { kind, free, id })
+    }
+
+    fn filesystem_id(&self, cancel: Option<&Cancellation>) -> Option<String> {
+        self.file
+            .query_info(
+                "id::filesystem",
+                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                gio_cancellable(cancel),
+            )
+            .ok()
+            .and_then(|info| info.attribute_string("id::filesystem"))
+            .map(String::from)
     }
 }
 
