@@ -335,7 +335,7 @@ impl BrowserWindow {
             query: SearchQuery {
                 text: run.text.clone(),
                 scope: None,
-                limit: RESULT_LIMIT,
+                limit: crate::search::LOCAL_RESULT_LIMIT,
                 hidden_items: self.hidden_items(),
             },
             offset: run.offset,

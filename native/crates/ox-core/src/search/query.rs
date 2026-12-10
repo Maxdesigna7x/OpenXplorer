@@ -30,7 +30,7 @@ pub const MAX_QUERY_CHARS: usize = 512;
 pub const DEFAULT_RESULT_LIMIT: usize = 500;
 
 /// Most results one search can return.
-pub const MAX_RESULT_LIMIT: usize = 2000;
+pub const MAX_RESULT_LIMIT: usize = 50_000;
 
 /// Most distinct words of a query that are matched.
 const MAX_QUERY_WORDS: usize = 20;
@@ -896,7 +896,10 @@ mod tests {
         let share = ScannedShare::new();
 
         let smallest = share.index.search(&limited("report", 0), None).unwrap();
-        let largest = share.index.search(&limited("report", 5000), None).unwrap();
+        let largest = share
+            .index
+            .search(&limited("report", MAX_RESULT_LIMIT + 1000), None)
+            .unwrap();
 
         assert_eq!(smallest.limit, 1);
         assert_eq!(largest.limit, MAX_RESULT_LIMIT);

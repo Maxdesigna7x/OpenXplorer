@@ -1046,6 +1046,7 @@ impl CompactStore {
             let scope_mask = scope.map(|(s, nested)| compact.scope_mask(s, nested));
             let folder_cache = FolderWordCache::new(compact.folders.len(), words.len());
             let root_folded_display = fold(&display_path(&compact.uri));
+            let mut type_cache: HashMap<String, String> = HashMap::new();
 
             let mut root_folder_hits = 0usize;
             let mut root_file_hits = 0usize;
@@ -1104,6 +1105,7 @@ impl CompactStore {
                     row,
                     compact.seen,
                     root_meta,
+                    &mut type_cache,
                 ));
                 root_folder_hits += 1;
                 if (preview && all_hits.len() >= needed) || (single_root && root_folder_hits >= needed) {
@@ -1177,6 +1179,7 @@ impl CompactStore {
                     row,
                     compact.seen,
                     root_meta,
+                    &mut type_cache,
                 ));
                 root_file_hits += 1;
                 if (preview && all_hits.len() >= needed) || root_file_hits >= file_budget {
@@ -1310,7 +1313,12 @@ impl FolderWordCache {
     }
 }
 
-/// Checks whether an item matches all query words, mirroring `query.rs`.
+/// Checks whether an item matches all query words.
+///
+/// In local-disk (`This PC`) mode, plain words match only the item's own name
+/// (matching Voidtools Everything's default behavior, so a parent folder like
+/// `Descargas` does not flood a search for `car`). Typing a path separator
+/// (`/` or `\`) matches against the full folded path instead.
 fn matches_words(
     words: &[String],
     folded_name: &str,
@@ -1326,9 +1334,24 @@ fn matches_words(
                 return false;
             }
         } else if is_page_mode {
-            if !folded_name.contains(word.as_str())
-                && !folder_cache.folder_contains_word(compact, parent, word_idx, word, root_folded_display)
-            {
+            if word.contains('/') || word.contains('\\') {
+                let needle = if word.contains('\\') {
+                    word.replace('\\', "/")
+                } else {
+                    word.clone()
+                };
+                let parent_path = if parent == NO_PARENT {
+                    root_folded_display.to_owned()
+                } else {
+                    compact
+                        .folder_path(parent as usize)
+                        .map_or_else(String::new, |p| fold(&p.to_string_lossy()))
+                };
+                let full = format!("{}/{folded_name}", parent_path.trim_end_matches('/'));
+                if !full.contains(&needle) {
+                    return false;
+                }
+            } else if !folded_name.contains(word.as_str()) {
                 return false;
             }
         } else if !word_in_name(word, folded_name)
@@ -1340,7 +1363,12 @@ fn matches_words(
     true
 }
 
-/// Builds a [`SearchHit`] on demand for a matching compact row.
+/// Builds a [`SearchHit`] on demand for a matching compact row, caching MIME
+/// descriptions by lowercase extension so returning thousands of hits stays fast.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper assembling SearchHit fields with a shared MIME cache"
+)]
 fn build_hit(
     uri: String,
     parent_uri: String,
@@ -1349,9 +1377,20 @@ fn build_hit(
     row: CompactRow,
     seen: u64,
     root_meta: &IndexRoot,
+    type_cache: &mut HashMap<String, String>,
 ) -> SearchHit {
     let type_label = if is_dir {
         "File folder".to_owned()
+    } else if let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) {
+        let key = ext.to_ascii_lowercase();
+        if let Some(cached) = type_cache.get(&key) {
+            cached.clone()
+        } else {
+            let (mime, _) = gio::content_type_guess(Some(name), None);
+            let label = gio::content_type_get_description(&mime).to_string();
+            type_cache.insert(key, label.clone());
+            label
+        }
     } else {
         let (mime, _) = gio::content_type_guess(Some(name), None);
         gio::content_type_get_description(&mime).to_string()
@@ -1792,6 +1831,54 @@ mod tests {
             .unwrap();
         assert!(new_folders.is_empty());
         assert_eq!(count, 2, "only beta and beta/keep.txt should remain");
+    }
+
+    #[test]
+    fn local_disk_search_matches_names_by_default_and_paths_when_slash_typed() {
+        use crate::search::{Caching, SearchIndex, SearchQuery};
+
+        let dir = tempfile::tempdir().unwrap();
+        let index = SearchIndex::open(dir.path()).unwrap();
+        let root = "file:///home/demo";
+        index
+            .configure(root, Caching::Enabled, "Home", HiddenItems::Skip)
+            .unwrap();
+        let gen = index.begin_scan(root).unwrap();
+        index
+            .store_scanned(
+                root,
+                &gen,
+                &[
+                    listed_folder(root, "Descargas"),
+                    listed_folder("file:///home/demo/Descargas", "unrelated_folder"),
+                    listed_file("file:///home/demo/Descargas", "video_notes.mp4"),
+                    listed_file("file:///home/demo/Descargas", "fast_car.mp4"),
+                ],
+            )
+            .unwrap();
+        index
+            .finish_scan(root, &gen, &crate::search::scan::ScanOutcome::Complete)
+            .unwrap();
+
+        let page = LocalSearchPage {
+            roots: vec![root.to_owned()],
+            ..LocalSearchPage::default()
+        };
+        let plain = index
+            .search_local_disks(&SearchQuery::new("car"), &page, None)
+            .unwrap();
+        let names: Vec<_> = plain.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Descargas", "fast_car.mp4"],
+            "plain word 'car' must not pull in unrelated children of Descargas"
+        );
+
+        let with_path = index
+            .search_local_disks(&SearchQuery::new("descargas/video"), &page, None)
+            .unwrap();
+        let path_names: Vec<_> = with_path.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(path_names, ["video_notes.mp4"]);
     }
 
     /// Evaluates real-world search accuracy and cross-disk isolation from a

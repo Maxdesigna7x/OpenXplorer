@@ -42,17 +42,18 @@ pub(crate) struct MergedResults {
 /// matches in `listing`, when the search is of the current folder, then
 /// the cached items it does not list, without repeating a URI.
 pub(crate) fn merge_results(listing: Option<Listing<'_>>, text: &str, found: SearchResults) -> MergedResults {
+    let cap = found.limit.max(RESULT_LIMIT);
     let mut merged = listing
         .map(|listing| listing_matches(listing, text))
         .unwrap_or_default();
     merged.is_truncated |= found.is_truncated;
-    if merged.items.len() == RESULT_LIMIT && merged.is_truncated {
+    if merged.items.len() >= cap && merged.is_truncated {
         return merged;
     }
     let mut shown: HashSet<String> = merged.items.iter().map(|item| item.entry().uri.clone()).collect();
     for hit in found.hits {
         if shown.insert(hit.uri.clone()) {
-            if merged.items.len() == RESULT_LIMIT {
+            if merged.items.len() >= cap {
                 merged.is_truncated = true;
                 break;
             }

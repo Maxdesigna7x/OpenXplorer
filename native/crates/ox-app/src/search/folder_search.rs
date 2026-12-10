@@ -274,18 +274,18 @@ impl FolderSearch {
 
     /// Paging state for This PC, if that search is active.
     pub(crate) fn local_page(&self) -> Option<(usize, bool, bool)> {
-        use super::report::{SearchProgress, RESULT_LIMIT};
+        use super::report::{SearchProgress, LOCAL_RESULT_LIMIT};
         let report = self.report.as_ref()?;
         (report.source == SearchSource::LocalDisks).then(|| {
             let loading = report.progress == SearchProgress::Searching;
             let more = matches!(report.progress, SearchProgress::Shown { is_truncated: true });
-            (self.offset / RESULT_LIMIT, more, loading)
+            (self.offset / LOCAL_RESULT_LIMIT, more, loading)
         })
     }
 
     /// Moves one page while the current page is available.
     pub(crate) fn turn_local_page(&mut self, forward: bool) -> bool {
-        use super::report::RESULT_LIMIT;
+        use super::report::LOCAL_RESULT_LIMIT;
         let Some((page, more, false)) = self.local_page() else {
             return false;
         };
@@ -293,9 +293,9 @@ impl FolderSearch {
             return false;
         }
         self.offset = if forward {
-            self.offset.saturating_add(RESULT_LIMIT)
+            self.offset.saturating_add(LOCAL_RESULT_LIMIT)
         } else {
-            self.offset.saturating_sub(RESULT_LIMIT)
+            self.offset.saturating_sub(LOCAL_RESULT_LIMIT)
         };
         true
     }
