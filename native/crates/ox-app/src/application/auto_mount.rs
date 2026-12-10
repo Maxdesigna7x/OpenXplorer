@@ -86,20 +86,18 @@ fn try_mount_cloud_volume(volume: &gio::Volume, attempted: &Rc<RefCell<HashSet<S
 
 /// A mount operation that aborts any interactive prompt instead of blocking or
 /// displaying a modal authentication dialog during background startup mount.
-#[cfg(not(test))]
 fn silent_mount_operation() -> gio::MountOperation {
     let operation = gio::MountOperation::new();
     operation.connect_ask_password(|op, _, _, _, _| {
         op.stop_signal_emission_by_name("ask-password");
         op.reply(gio::MountOperationResult::Aborted);
     });
-    operation.connect_ask_question(|op, _, _| {
-        op.stop_signal_emission_by_name("ask-question");
-        op.reply(gio::MountOperationResult::Aborted);
-    });
-    operation.connect_show_processes(|op, _, _, _| {
-        op.stop_signal_emission_by_name("show-processes");
-        op.reply(gio::MountOperationResult::Aborted);
+    operation.connect_local("ask-question", false, |values| {
+        if let Ok(op) = values[0].get::<gio::MountOperation>() {
+            op.stop_signal_emission_by_name("ask-question");
+            op.reply(gio::MountOperationResult::Aborted);
+        }
+        None
     });
     operation
 }
