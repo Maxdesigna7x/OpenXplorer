@@ -18,6 +18,16 @@ use ox_core::entry::Entry;
 
 use crate::folder_view::item::FileItem;
 
+/// Maximum number of individual per-item mutations (removals, replacements,
+/// insertions) allowed during an in-place reconcile before falling back to a
+/// single bulk `splice` of the entire [`gio::ListStore`].
+const MAX_INLINE_DELTA_COST: usize = 500;
+
+/// Minimum list length (old or new) at which a > 50% delta switches to a
+/// single bulk `splice` instead of per-item mutations, keeping small folders
+/// on the object-preserving path.
+const MIN_BULK_REPLACE_LEN: usize = 64;
+
 /// The new listing, looked up by URI. The store's items take their entries
 /// out of it; what nothing takes is new.
 struct NewListing {
@@ -36,6 +46,13 @@ impl NewListing {
             .collect();
         let entries = entries.into_iter().map(Some).collect();
         Self { entries, positions }
+    }
+
+    /// Borrows the entry for `uri` without removing it, for delta-cost
+    /// estimation before mutating the store.
+    fn get(&self, uri: &str) -> Option<&Entry> {
+        let position = *self.positions.get(uri)?;
+        self.entries[position].as_ref()
     }
 
     /// Takes the entry for `uri` out of the listing, if it is listed.
@@ -58,15 +75,66 @@ fn remove_run(store: &gio::ListStore, start: u32, count: u32) {
     }
 }
 
+/// Estimates how many individual mutations (removals + replacements +
+/// insertions) an in-place reconcile of `store` against `listing` would incur.
+fn estimate_delta_cost(store: &gio::ListStore, listing: &NewListing) -> usize {
+    let old_len = store.n_items() as usize;
+    let new_len = listing.entries.len();
+    let mut matched = 0usize;
+    let mut changed = 0usize;
+    for position in 0..store.n_items() {
+        let item = store
+            .item(position)
+            .and_downcast::<FileItem>()
+            .expect("tab stores hold FileItems");
+        if let Some(entry) = listing.get(&item.entry().uri) {
+            matched += 1;
+            if entry != item.entry() {
+                changed += 1;
+            }
+        }
+    }
+    let removed = old_len.saturating_sub(matched);
+    let inserted = new_len.saturating_sub(matched);
+    removed + changed + inserted
+}
+
+/// Replaces the entire `store` in a single `splice` so GTK receives one
+/// `items-changed` notification instead of hundreds of individual mutations.
+fn replace_all(store: &gio::ListStore, entries: Vec<Entry>) {
+    let items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
+    store.splice(0, store.n_items(), &items);
+}
+
 /// Makes `store` hold exactly `entries`, keeping the item objects of
-/// entries that did not change.
+/// entries that did not change when the delta is small, and falling back to a
+/// single bulk `splice` when the change exceeds [`MAX_INLINE_DELTA_COST`] or
+/// more than half of a bulk listing changes.
 ///
 /// # Panics
 ///
 /// If `store` holds anything but [`FileItem`]s; tab stores are made with
 /// `gio::ListStore::new::<FileItem>()`.
 pub(crate) fn update_in_place(store: &gio::ListStore, entries: Vec<Entry>) {
+    let old_len = store.n_items() as usize;
+    let new_len = entries.len();
+    if old_len == 0 && new_len == 0 {
+        return;
+    }
+    if old_len == 0 || new_len == 0 {
+        replace_all(store, entries);
+        return;
+    }
+
     let mut listing = NewListing::new(entries);
+    let delta_cost = estimate_delta_cost(store, &listing);
+    let max_len = old_len.max(new_len);
+    if delta_cost > MAX_INLINE_DELTA_COST || (max_len >= MIN_BULK_REPLACE_LEN && delta_cost * 2 > max_len) {
+        let items = listing.into_remaining();
+        store.splice(0, store.n_items(), &items);
+        return;
+    }
+
     // Walk from the end so removals never shift a position still to visit.
     // `gone_run` counts the gone items directly after `position`, so
     // neighbouring removals are merged into one change.
@@ -92,6 +160,9 @@ pub(crate) fn update_in_place(store: &gio::ListStore, entries: Vec<Entry>) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use super::*;
     use crate::folder_view::item::store_of_files;
     use crate::test_support::file_entry;
@@ -148,5 +219,62 @@ mod tests {
         let store = store_of_files(&["a.txt", "b.txt"]);
         update_in_place(&store, Vec::new());
         assert_eq!(store.n_items(), 0);
+    }
+
+    #[test]
+    fn bulk_change_uses_single_splice_fast_path() {
+        let initial_names: Vec<String> = (0..600).map(|i| format!("old_{i:04}.txt")).collect();
+        let initial_refs: Vec<&str> = initial_names.iter().map(String::as_str).collect();
+        let store = store_of_files(&initial_refs);
+
+        let signals = Rc::new(Cell::new(0usize));
+        let signals_clone = Rc::clone(&signals);
+        store.connect_items_changed(move |_, _, _, _| {
+            signals_clone.set(signals_clone.get() + 1);
+        });
+
+        let replacement: Vec<Entry> = (0..600).map(|i| file_entry(&format!("new_{i:04}.txt"))).collect();
+        update_in_place(&store, replacement);
+
+        assert_eq!(
+            signals.get(),
+            1,
+            "bulk replace must emit a single items-changed signal"
+        );
+        assert_eq!(store.n_items(), 600);
+        assert_eq!(names(&store)[0], "new_0000.txt");
+        assert_eq!(names(&store)[599], "new_0599.txt");
+    }
+
+    #[test]
+    fn majority_change_in_medium_list_uses_single_splice() {
+        let initial_names: Vec<String> = (0..100).map(|i| format!("item_{i:03}.txt")).collect();
+        let initial_refs: Vec<&str> = initial_names.iter().map(String::as_str).collect();
+        let store = store_of_files(&initial_refs);
+
+        let signals = Rc::new(Cell::new(0usize));
+        let signals_clone = Rc::clone(&signals);
+        store.connect_items_changed(move |_, _, _, _| {
+            signals_clone.set(signals_clone.get() + 1);
+        });
+
+        // Keep 30 items, change 70 items (> 50% of 100).
+        let updated: Vec<Entry> = (0..100)
+            .map(|i| {
+                let mut entry = file_entry(&format!("item_{i:03}.txt"));
+                if i >= 30 {
+                    entry.size = Some(8192);
+                }
+                entry
+            })
+            .collect();
+        update_in_place(&store, updated);
+
+        assert_eq!(
+            signals.get(),
+            1,
+            "majority bulk delta must emit a single items-changed signal"
+        );
+        assert_eq!(store.n_items(), 100);
     }
 }

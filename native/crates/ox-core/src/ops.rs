@@ -79,6 +79,7 @@ mod conflicts;
 mod context;
 mod create;
 mod delete_plan;
+mod device_queue;
 mod duplicate;
 mod error;
 mod folder_groups;

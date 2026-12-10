@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::context::{on_worker, OperationContext, WriteProtection};
+use super::device_queue::{device_ids_for_uris, global_device_queue};
 use super::error::OpsError;
 use super::progress::throttled;
 use super::undo::{MovedItem, UndoRecord};
@@ -104,6 +105,8 @@ pub(super) fn run_on_engine(
         }
     }
     let operation = Operation::from_request(request.mode, destination.as_deref(), request.policy)?;
+    let devices = device_ids_for_uris(items.iter().map(String::as_str).chain(destination.as_deref()));
+    let _device_guard = global_device_queue().acquire(&devices, &context.cancel)?;
     let tracking = RunTracking::before_run(operation);
     let result = engine.run(operation, &items, &context.cancel)?;
     Ok(tracking.finish(result))
@@ -136,6 +139,8 @@ pub(super) fn run_renamed_on_engine(
     if changes_sources(mode) {
         context.protection.check(&item)?;
     }
+    let devices = device_ids_for_uris([item.as_str(), folder.as_str()]);
+    let _device_guard = global_device_queue().acquire(&devices, &context.cancel)?;
     let result = engine.run_renamed(mode, &folder, &item, OsStr::new(name), &context.cancel)?;
     let landed: Vec<Landed> = result
         .done
