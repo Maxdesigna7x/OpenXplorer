@@ -10730,6 +10730,10 @@ msgid "network"
 msgstr ""
 
 #: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
+msgid "parallelize compact search, enforce name-only local matching, skip live walks of indexing disks, and open This PC on --this-pc"
+msgstr ""
+
+#: packaging/data/io.winspace.Development.Native.metainfo.xml packaging/data/io.winspace.Development.metainfo.xml
 msgid "replace SQLite local index with compact Everything-style engine"
 msgstr ""
 
