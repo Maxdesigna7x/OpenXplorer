@@ -260,6 +260,7 @@ impl BrowserWindow {
     }
 
     fn begin_load(&self, id: TabId, mode: LoadMode) -> Option<LoadStart> {
+        self.imp().file_operations.borrow_mut().clear_deferred_reload(id);
         let mut session = self.imp().session.borrow_mut();
         let tab = session.tab_mut(id)?;
         let was_shown = tab.error.is_none();
@@ -358,6 +359,13 @@ impl BrowserWindow {
         };
         self.imp().directory_cache.borrow_mut().invalidate(&changed_uri);
         self.context().tree_cache().invalidate(&changed_uri);
+        {
+            let mut operations = self.imp().file_operations.borrow_mut();
+            if operations.touches_folder(&changed_uri) {
+                operations.defer_reload(id);
+                return;
+            }
+        }
         let timing = {
             let mut session = self.imp().session.borrow_mut();
             let Some(tab) = session.tab_mut(id) else { return };
@@ -370,6 +378,30 @@ impl BrowserWindow {
             self.save_selection();
         }
         self.load_tab(id, LoadMode::Reload);
+    }
+
+    /// Re-runs folder-monitor reloads that were held back while an active
+    /// transfer job was writing to their folder (e.g. a split-view pane or
+    /// background tab not reloaded by `conclude_operation_in`).
+    pub(super) fn flush_deferred_reloads(&self) {
+        let candidates = self.imp().file_operations.borrow_mut().take_deferred_reloads();
+        for id in candidates {
+            let uri = self
+                .imp()
+                .session
+                .borrow()
+                .tab(id)
+                .map(|tab| tab.uri().to_owned());
+            let Some(uri) = uri else { continue };
+            {
+                let mut operations = self.imp().file_operations.borrow_mut();
+                if operations.touches_folder(&uri) {
+                    operations.defer_reload(id);
+                    continue;
+                }
+            }
+            self.folder_changed(id);
+        }
     }
 
     fn start_listing(
@@ -730,15 +762,17 @@ impl BrowserWindow {
         };
         self.change_model(|| self.folder_pane().model().select_uris(&selected));
         let model = self.folder_pane().model();
-        let positions = model.selected_positions();
-        match (reveals || renames, positions.as_slice()) {
-            // One item, such as the one after a deletion, also becomes the
-            // range anchor.
-            (true, [only]) => self.change_model(|| self.folder_pane().select_and_reveal(*only)),
-            (true, [first, ..]) => self.folder_pane().reveal(*first),
-            _ => {}
+        let selected_count = model.selected_count();
+        if reveals || renames {
+            match (selected_count, model.first_selected()) {
+                // One item, such as the one after a deletion, also becomes the
+                // range anchor.
+                (1, Some(only)) => self.change_model(|| self.folder_pane().select_and_reveal(only)),
+                (count, Some(first)) if count > 1 => self.folder_pane().reveal(first),
+                _ => {}
+            }
         }
-        if renames && !positions.is_empty() {
+        if renames && selected_count > 0 {
             self.continue_renaming();
         }
     }
