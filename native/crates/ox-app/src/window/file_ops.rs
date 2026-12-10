@@ -85,8 +85,12 @@ mod unfinished;
 mod unstorable_dialog;
 mod worker_question;
 
+use std::collections::HashSet;
+
 use ox_core::ops::TemplateList;
 use ox_core::transfer::Cancellation;
+
+use crate::window::session::TabId;
 
 pub(super) use availability::FileCommand;
 pub(super) use clipboard::{ClipboardContent, ClipboardKind};
@@ -102,6 +106,9 @@ pub(crate) struct FileOperations {
     running: Option<Cancellation>,
     /// Independent copy, move and delete jobs, with their own panels.
     jobs: Vec<jobs::Job>,
+    /// Tabs whose folder-monitor notifications were held back while an
+    /// active transfer job was writing to their folder.
+    deferred_reloads: HashSet<TabId>,
     /// What the desktop's clipboard offers Paste, as last read
     /// (`state.clipboard`, CLIP-009): a file list, a picture, or nothing
     /// at all (CLIP-015, CLIP-016). Only the kind is kept, so a large
@@ -143,5 +150,32 @@ impl FileOperations {
     /// True while no operation runs, so a drag or a drop may start.
     pub(crate) fn is_idle(&self) -> bool {
         !self.is_busy() && self.jobs.is_empty()
+    }
+
+    /// True when any active transfer job writes to `folder_uri` (as a source
+    /// parent, destination, or merged destination subfolder).
+    pub(crate) fn touches_folder(&self, folder_uri: &str) -> bool {
+        self.jobs.iter().any(|job| job.touches_folder(folder_uri))
+    }
+
+    /// Records that `tab` saw folder-monitor events while an active transfer
+    /// job was writing to its folder and should reload once the job finishes.
+    pub(crate) fn defer_reload(&mut self, tab: TabId) {
+        self.deferred_reloads.insert(tab);
+    }
+
+    /// Clears any deferred reload for `tab` once a load or reload starts.
+    pub(crate) fn clear_deferred_reload(&mut self, tab: TabId) {
+        self.deferred_reloads.remove(&tab);
+    }
+
+    /// Takes all tabs waiting for a deferred reload.
+    pub(crate) fn take_deferred_reloads(&mut self) -> Vec<TabId> {
+        self.deferred_reloads.drain().collect()
+    }
+
+    /// True when at least one tab has a deferred watcher reload waiting.
+    pub(crate) fn has_deferred_reloads(&self) -> bool {
+        !self.deferred_reloads.is_empty()
     }
 }

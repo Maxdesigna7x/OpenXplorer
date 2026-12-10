@@ -913,7 +913,7 @@ impl TransferEngine {
         check_write_tree_reading(
             self.guard(),
             source,
-            None,
+            Some(selected.kind),
             Some(destination),
             batch.cancel,
             source_change,
@@ -926,7 +926,7 @@ impl TransferEngine {
             check_write_tree_reading(
                 self.guard(),
                 source,
-                None,
+                Some(selected.kind),
                 Some(requested.as_ref()),
                 batch.cancel,
                 SourceChange::Kept,

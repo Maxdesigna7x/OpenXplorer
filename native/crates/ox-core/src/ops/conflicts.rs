@@ -16,7 +16,8 @@
 //! ([`super::resolved_transfer`]). A file meeting a folder's name, or a
 //! folder a file's, is a conflict, never a merge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::context::{on_worker, unless_cancelled};
@@ -24,6 +25,10 @@ use super::error::OpsError;
 use crate::gio_node::GioNode;
 use crate::location::{normalise, parent_location, require_item_uri, same_location};
 use crate::transfer::{Cancellation, Node, NodeKind, TransferMode, MAX_DEPTH, MAX_ITEMS};
+
+/// Minimum number of incoming items in one folder before we list the
+/// destination folder once into a set instead of probing `exists()` per item.
+const LISTING_MIN_ITEMS: usize = 32;
 
 /// What the File Conflict window shows of one side of a conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -186,6 +191,11 @@ fn scan_blocking(
         conflicts: Vec::new(),
         merged_folders: Vec::new(),
     };
+    let top_names = if items.len() >= LISTING_MIN_ITEMS {
+        list_existing_names(&folder, cancel)?
+    } else {
+        None
+    };
     for uri in items {
         let own_folder = parent_location(&uri).is_some_and(|parent| {
             same_location(&parent, &destination)
@@ -209,9 +219,67 @@ fn scan_blocking(
             scan: &mut scan,
             cancel,
         }
-        .place(&source, &folder, 0)?;
+        .place(&source, &folder, 0, top_names.as_ref())?;
     }
     Ok(scan)
+}
+
+/// Child names already present in one destination folder, used to test name
+/// conflicts in O(1) without calling `exists()` per incoming item.
+///
+/// `folded` holds lowercased names as a case-insensitive prefilter so
+/// case-insensitive file systems (FAT/exFAT/NTFS/SMB) never get a false
+/// negative: an exact hit is taken, a folded miss is definitely free, and a
+/// case-only match falls back to `exists()`.
+struct ExistingNames {
+    exact: HashSet<OsString>,
+    folded: HashSet<String>,
+}
+
+/// Lists `folder`'s direct child names into an [`ExistingNames`] set.
+/// Returns `Ok(None)` if the folder cannot be listed so the caller falls back
+/// to per-item `exists()` checks, while still propagating cancellation.
+fn list_existing_names(folder: &GioNode, cancel: &Cancellation) -> Result<Option<ExistingNames>, OpsError> {
+    if cancel.is_cancelled() {
+        return Err(OpsError::Cancelled);
+    }
+    // Only use `std::fs::read_dir` on real local `file://` URIs so remote
+    // GVfs FUSE mounts still go through GIO with cancellable support.
+    if folder.uri().starts_with("file://") {
+        if let Some(path) = folder.path() {
+            let Ok(entries) = std::fs::read_dir(&path) else {
+                return Ok(None);
+            };
+            let mut exact = HashSet::new();
+            let mut folded = HashSet::new();
+            for entry in entries {
+                if cancel.is_cancelled() {
+                    return Err(OpsError::Cancelled);
+                }
+                let Ok(entry) = entry else {
+                    return Ok(None);
+                };
+                let name = entry.file_name();
+                folded.insert(name.to_string_lossy().to_lowercase());
+                exact.insert(name);
+            }
+            return Ok(Some(ExistingNames { exact, folded }));
+        }
+    }
+    match unless_cancelled(cancel, || folder.children(Some(cancel))) {
+        Ok(Ok(children)) => {
+            let mut exact = HashSet::with_capacity(children.len());
+            let mut folded = HashSet::with_capacity(children.len());
+            for child in children {
+                let name = child.name();
+                folded.insert(name.to_string_lossy().to_lowercase());
+                exact.insert(name);
+            }
+            Ok(Some(ExistingNames { exact, folded }))
+        }
+        Ok(Err(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// True when a paste may go into a destination that is a folder (`is_folder`,
@@ -251,16 +319,33 @@ struct Scanner<'a> {
 
 impl Scanner<'_> {
     /// Plans `source` going into `folder`, at merge `depth`.
-    fn place(&mut self, source: &GioNode, folder: &GioNode, depth: usize) -> Result<(), OpsError> {
+    fn place(
+        &mut self,
+        source: &GioNode,
+        folder: &GioNode,
+        depth: usize,
+        existing_names: Option<&ExistingNames>,
+    ) -> Result<(), OpsError> {
         let cancel = self.cancel;
-        let existing = GioNode::new(&folder.child(&source.name()).uri());
         // OPS-027: a query the user cancelled answers "free", and "no
         // conflicts" starts the copy at once, so it must not count.
-        let taken = unless_cancelled(cancel, || existing.exists(Some(cancel)))?;
-        if !taken {
+        if cancel.is_cancelled() {
+            return Err(OpsError::Cancelled);
+        }
+        let name = source.name();
+        let existing_if_taken = match existing_names {
+            Some(names) if names.exact.contains(&name) => Some(GioNode::new(&folder.child(&name).uri())),
+            Some(names) if !names.folded.contains(&name.to_string_lossy().to_lowercase()) => None,
+            _ => {
+                let candidate = GioNode::new(&folder.child(&name).uri());
+                let taken = unless_cancelled(cancel, || candidate.exists(Some(cancel)))?;
+                taken.then_some(candidate)
+            }
+        };
+        let Some(existing) = existing_if_taken else {
             self.free(source, folder);
             return Ok(());
-        }
+        };
         // An incoming item that is gone or cannot be read does not stop
         // the check: its name is still taken, so it stays a conflict,
         // with its own facts unknown and never merged, and is answered
@@ -283,8 +368,18 @@ impl Scanner<'_> {
         if incoming.is_folder && present.is_folder && depth < MAX_DEPTH && !inside_itself {
             let mut children = unless_cancelled(cancel, || source.children(Some(cancel)))??;
             children.sort_by_key(|child| child.display_name().to_lowercase());
+            let child_names = if children.len() >= LISTING_MIN_ITEMS {
+                list_existing_names(&existing, cancel)?
+            } else {
+                None
+            };
             for child in children {
-                self.place(&GioNode::new(&child.uri()), &existing, depth + 1)?;
+                self.place(
+                    &GioNode::new(&child.uri()),
+                    &existing,
+                    depth + 1,
+                    child_names.as_ref(),
+                )?;
             }
             self.scan.merged_folders.push(source.uri());
             return Ok(());
@@ -354,6 +449,8 @@ pub(super) fn facts(node: &GioNode, cancel: &Cancellation) -> Result<ItemFacts, 
 
 #[cfg(test)]
 mod tests {
+    use gio::prelude::FileExt;
+
     use super::*;
 
     fn file(size: u64, modified: u64) -> ItemFacts {
@@ -406,5 +503,50 @@ mod tests {
         assert!(is_inside("file:///a/Photos/Photos", "file:///a/Photos"));
         assert!(!is_inside("file:///a/Photos 2", "file:///a/Photos"));
         assert!(!is_inside("file:///a/Photos", "file:///a/Photos"));
+    }
+
+    #[test]
+    fn bulk_scan_lists_destination_once_and_preserves_order_and_merges() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let src = root.path().join("src");
+        let dst = root.path().join("dst");
+        std::fs::create_dir_all(src.join("Album")).expect("src/Album");
+        std::fs::create_dir_all(dst.join("Album")).expect("dst/Album");
+
+        let mut uris = Vec::new();
+        for i in 0..40 {
+            let name = format!("file_{i:02}.txt");
+            let src_file = src.join(&name);
+            std::fs::write(&src_file, format!("in-{i}")).expect("write src");
+            if i % 10 == 0 {
+                std::fs::write(dst.join(&name), format!("old-{i}")).expect("write dst");
+            }
+            uris.push(gio::File::for_path(&src_file).uri().to_string());
+        }
+        std::fs::write(src.join("Album/nested.txt"), "new").expect("write nested src");
+        std::fs::write(dst.join("Album/nested.txt"), "old").expect("write nested dst");
+        uris.push(gio::File::for_path(src.join("Album")).uri().to_string());
+
+        let dst_uri = gio::File::for_path(&dst).uri().to_string();
+        let cancel = Cancellation::new();
+        let scan = scan_blocking(TransferMode::Copy, &uris, &dst_uri, &cancel).expect("scan");
+
+        // 4 top-level conflicts (0, 10, 20, 30) + 1 merged nested conflict
+        assert_eq!(scan.conflicts.len(), 5);
+        assert_eq!(
+            scan.conflicts.iter().map(NameConflict::name).collect::<Vec<_>>(),
+            vec![
+                "file_00.txt",
+                "file_10.txt",
+                "file_20.txt",
+                "file_30.txt",
+                "nested.txt"
+            ]
+        );
+        assert_eq!(scan.merged_folders.len(), 1);
+        assert_eq!(scan.items.len(), 41);
+        assert_eq!(scan.items[0].kind, PlannedKind::Conflict(0));
+        assert_eq!(scan.items[1].kind, PlannedKind::Free);
+        assert_eq!(scan.items[40].kind, PlannedKind::Conflict(4));
     }
 }
