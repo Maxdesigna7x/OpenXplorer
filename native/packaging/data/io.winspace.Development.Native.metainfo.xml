@@ -55,6 +55,7 @@
     "Publishing on Flathub", lists the remaining steps.
   -->
   <releases>
+    <release version="2.0.30" date="2026-12-10" type="stable"><description><p>replace SQLite local index with compact Everything-style engine</p></description></release>
     <release version="2.0.29" date="2026-12-10" type="stable"><description><p>compact Details pane with drive info, Google Drive auto-mount, and bulk file op optimizations</p></description></release>
     <release version="2.0.28" date="2026-12-08" type="stable"><description><p>Open trash:/// from desktop/CLI, match tab and address folder icons, simplify drag preview, and hide GTK drop border</p></description></release>
     <release version="2.0.27" date="2026-12-08" type="stable"><description><p>Robust keyboard navigation, whole-folder preview prefetch, and taller app icon</p></description></release>
