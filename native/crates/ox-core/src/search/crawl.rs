@@ -29,7 +29,7 @@ const UNREADABLE_PREFIX: &str = "Some folders could not be read. ";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(800);
 
 /// A queued full scan.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct ScanJob {
     pub(super) root: IndexRoot,
     pub(super) cancellable: gio::Cancellable,
@@ -304,15 +304,34 @@ impl Crawl<'_> {
         let limit = self.limit.entries;
         let room = limit.saturating_sub(self.stored);
         let fitting = &admitted[..admitted.len().min(room)];
-        self.stored += self
-            .shared
-            .index
-            .store_scanned(&self.job.root.uri, self.generation, fitting)?;
+        let is_local = super::compact::is_local_root(&self.job.root.uri);
+        let staged_total = if is_local {
+            let (stored, total) =
+                self.shared
+                    .index
+                    .store_scanned_local_fast(&self.job.root.uri, self.generation, fitting)?;
+            self.stored += stored;
+            Some(total)
+        } else {
+            self.stored += self
+                .shared
+                .index
+                .store_scanned(&self.job.root.uri, self.generation, fitting)?;
+            None
+        };
         self.queue_folders(&admitted, child_depth);
         if admitted.len() > room {
+            if let Some(total) = staged_total {
+                let _ = self.shared.index.flush_scan_progress(
+                    &self.job.root.uri,
+                    self.generation,
+                    self.stored,
+                    total,
+                );
+            }
             return Err(self.limit.error());
         }
-        self.report_progress();
+        self.report_progress(staged_total)?;
         Ok(())
     }
 
@@ -329,11 +348,20 @@ impl Crawl<'_> {
     }
 
     /// Records the watch status and notifies the app, at most every 0.8 s.
-    fn report_progress(&mut self) {
+    fn report_progress(&mut self, staged_total: Option<u64>) -> Result<(), SearchError> {
         if self.progress.is_due(Instant::now()) {
+            if let Some(total) = staged_total {
+                self.shared.index.flush_scan_progress(
+                    &self.job.root.uri,
+                    self.generation,
+                    self.stored,
+                    total,
+                )?;
+            }
             self.shared.report_monitoring(&self.job.root.uri, self.storage);
             self.shared.notify();
         }
+        Ok(())
     }
 }
 

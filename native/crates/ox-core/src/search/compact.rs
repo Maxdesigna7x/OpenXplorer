@@ -1793,4 +1793,150 @@ mod tests {
         assert!(new_folders.is_empty());
         assert_eq!(count, 2, "only beta and beta/keep.txt should remain");
     }
+
+    /// Evaluates real-world search accuracy and cross-disk isolation from a
+    /// temporary manifest file (`OX_EVAL_MANIFEST`, TSV: `disk\tparent\tfile`).
+    #[test]
+    #[ignore = "opt-in real-disk evaluation using OX_EVAL_MANIFEST"]
+    fn evaluate_manifest_from_this_pc_and_per_disk() {
+        use std::collections::BTreeSet;
+        use std::time::Instant;
+
+        use crate::search::{Caching, FolderReader, GioFolderReader, SearchIndex, SearchQuery};
+
+        let manifest_path = std::env::var("OX_EVAL_MANIFEST").expect("set OX_EVAL_MANIFEST");
+        let content = fs::read_to_string(&manifest_path).unwrap();
+        let mut samples: Vec<(String, String, String)> = Vec::new();
+        let mut folders_by_disk: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for line in content.lines().filter(|l| !l.trim().is_empty()) {
+            let mut parts = line.splitn(3, '\t');
+            let disk = parts.next().unwrap().to_owned();
+            let parent = parts.next().unwrap().to_owned();
+            let file = parts.next().unwrap().to_owned();
+            folders_by_disk
+                .entry(disk.clone())
+                .or_default()
+                .insert(parent.clone());
+            samples.push((disk, parent, file));
+        }
+
+        let cache_dir = tempfile::tempdir().unwrap();
+        let index = SearchIndex::open(cache_dir.path()).unwrap();
+        let reader = GioFolderReader;
+        let cancellable = gio::Cancellable::new();
+
+        let scan_started = Instant::now();
+        let mut disk_uris: Vec<String> = Vec::new();
+        let mut total_indexed = 0usize;
+        for (disk, folders) in &folders_by_disk {
+            let root_uri = file_uri(Path::new(disk));
+            disk_uris.push(root_uri.clone());
+            index
+                .configure(&root_uri, Caching::Enabled, disk, HiddenItems::Skip)
+                .unwrap();
+            let gen = index.begin_scan(&root_uri).unwrap();
+            for folder in folders {
+                let folder_uri = file_uri(Path::new(folder));
+                let _ = reader.read_folder(&folder_uri, HiddenItems::Skip, &cancellable, &mut |batch| {
+                    let (n, _) = index.store_scanned_local_fast(&root_uri, &gen, &batch)?;
+                    total_indexed += n;
+                    Ok(())
+                });
+            }
+            index
+                .finish_scan(&root_uri, &gen, &crate::search::scan::ScanOutcome::Complete)
+                .unwrap();
+        }
+        let scan_elapsed = scan_started.elapsed();
+
+        // Reload in a fresh SearchIndex handle to prove disk persistence!
+        let reloaded = SearchIndex::open(cache_dir.path()).unwrap();
+        let status = reloaded.status().unwrap();
+        let oxdb_bytes = fs::metadata(cache_dir.path().join(SNAPSHOT_FILE)).map_or(0, |m| m.len());
+        println!(
+            "Indexed {total_indexed} entries across {} disks in {:?} | oxdb={} B ({:.1} B/entry) | total_status_bytes={} B",
+            disk_uris.len(),
+            scan_elapsed,
+            oxdb_bytes,
+            oxdb_bytes as f64 / total_indexed.max(1) as f64,
+            status.index_size_bytes,
+        );
+
+        let mut this_pc_found = 0usize;
+        let mut own_disk_found = 0usize;
+        let mut cross_disk_leaks = 0usize;
+        let mut latencies_us: Vec<u128> = Vec::new();
+
+        for (disk, _parent, file_path) in &samples {
+            let target_uri = file_uri(Path::new(file_path));
+            let disk_uri = file_uri(Path::new(disk));
+            let file_name = Path::new(file_path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+
+            // 1. Search from This PC (all local disks)
+            let mut query = SearchQuery::new(&file_name);
+            query.limit = 200;
+            let page_all = LocalSearchPage {
+                roots: disk_uris.clone(),
+                ..LocalSearchPage::default()
+            };
+            let t0 = Instant::now();
+            let res_all = reloaded.search_local_disks(&query, &page_all, None).unwrap();
+            latencies_us.push(t0.elapsed().as_micros());
+            if res_all.hits.iter().any(|h| h.uri == target_uri) {
+                this_pc_found += 1;
+            } else {
+                println!("MISS (This PC): {file_path}");
+            }
+
+            // 2. Search scoped to its own disk
+            let page_own = LocalSearchPage {
+                roots: vec![disk_uri.clone()],
+                ..LocalSearchPage::default()
+            };
+            let res_own = reloaded.search_local_disks(&query, &page_own, None).unwrap();
+            if res_own.hits.iter().any(|h| h.uri == target_uri) {
+                own_disk_found += 1;
+            } else {
+                println!("MISS (own disk {disk}): {file_path}");
+            }
+
+            // 3. Search scoped to every OTHER disk -> must NOT contain target_uri
+            for other_uri in &disk_uris {
+                if other_uri == &disk_uri {
+                    continue;
+                }
+                let page_other = LocalSearchPage {
+                    roots: vec![other_uri.clone()],
+                    ..LocalSearchPage::default()
+                };
+                let res_other = reloaded.search_local_disks(&query, &page_other, None).unwrap();
+                if res_other.hits.iter().any(|h| h.uri == target_uri) {
+                    cross_disk_leaks += 1;
+                    println!("LEAK ({other_uri} returned {target_uri})");
+                }
+            }
+        }
+
+        latencies_us.sort_unstable();
+        let median_us = latencies_us[latencies_us.len() / 2];
+        let max_us = *latencies_us.last().unwrap();
+        println!(
+            "EVAL RESULT: samples={} | This PC={}/{} | Own disk={}/{} | Cross-disk leaks={} | median_query={}µs | max_query={}µs",
+            samples.len(),
+            this_pc_found,
+            samples.len(),
+            own_disk_found,
+            samples.len(),
+            cross_disk_leaks,
+            median_us,
+            max_us,
+        );
+        assert_eq!(this_pc_found, samples.len(), "This PC missed some files");
+        assert_eq!(own_disk_found, samples.len(), "Own-disk search missed some files");
+        assert_eq!(cross_disk_leaks, 0, "Cross-disk isolation leaked files");
+    }
 }

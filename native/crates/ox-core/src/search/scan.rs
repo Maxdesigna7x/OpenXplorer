@@ -239,6 +239,51 @@ impl SearchIndex {
         Ok(entries.len())
     }
 
+    /// Appends a local scan batch directly into `CompactStore` in RAM without
+    /// opening a SQLite transaction per directory. Call [`flush_scan_progress`]
+    /// periodically to check disk space, generation validity and persist
+    /// `roots.scanned`.
+    pub(crate) fn store_scanned_local_fast(
+        &self,
+        root: &str,
+        generation: &ScanGeneration,
+        items: &[ListedItem],
+    ) -> Result<(usize, u64), SearchError> {
+        self.compact().store_scanned(root, generation.as_str(), items)
+    }
+
+    /// Checks free disk space, verifies `generation` is still active and
+    /// updates `roots.scanned` (and `root_counts` on initial scans) in one
+    /// lightweight SQLite transaction.
+    pub(crate) fn flush_scan_progress(
+        &self,
+        root: &str,
+        generation: &ScanGeneration,
+        scanned_total: usize,
+        staged_total: u64,
+    ) -> Result<bool, SearchError> {
+        const FREE_SPACE_RESERVE: u64 = 768 * 1024 * 1024;
+        let space = rustix::fs::statvfs(self.directory()).map_err(|error| SearchError::Io {
+            path: self.directory().to_owned(),
+            error: error.into(),
+        })?;
+        if space.f_bavail.saturating_mul(space.f_frsize) < FREE_SPACE_RESERVE {
+            return Err(SearchError::IndexSpaceLow);
+        }
+        let mut connection = self.connect()?;
+        let transaction = begin_immediate(&mut connection)?;
+        if current_generation(&transaction, root)?.as_deref() != Some(generation.as_str()) {
+            return Ok(false);
+        }
+        let scanned = i64::try_from(scanned_total).unwrap_or(i64::MAX);
+        transaction.execute("UPDATE roots SET scanned=?1 WHERE uri=?2", (scanned, root))?;
+        if !self.compact().has_root(root) {
+            set_root_count(&transaction, root, staged_total)?;
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
     /// Ends the scan with `generation`. A superseded scan changes nothing.
     ///
     /// # Errors
@@ -264,31 +309,47 @@ impl SearchIndex {
                     let count = self.compact().finish_scan(root, generation.as_str(), true)?;
                     set_root_count(&transaction, root, count)?;
                     bump_revision(&transaction)?;
+                    let scanned = i64::try_from(count).unwrap_or(i64::MAX);
+                    transaction.execute(
+                        "UPDATE roots SET updated=?1, status=?2, scanned=?3, error='' WHERE uri=?4",
+                        (unix_now(), RootStatus::Ready.as_str(), scanned, root),
+                    )?;
                 } else {
                     transaction.execute(
                         "DELETE FROM entries WHERE root=?1 AND generation<>?2",
                         (root, generation.as_str()),
                     )?;
+                    transaction.execute(
+                        "UPDATE roots SET updated=?1, status=?2, error='' WHERE uri=?3",
+                        (unix_now(), RootStatus::Ready.as_str(), root),
+                    )?;
                 }
-                transaction.execute(
-                    "UPDATE roots SET updated=?1, status=?2, error='' WHERE uri=?3",
-                    (unix_now(), RootStatus::Ready.as_str(), root),
-                )?;
             }
             ScanOutcome::Incomplete { error } => {
                 if local {
                     let count = self.compact().finish_scan(root, generation.as_str(), false)?;
                     set_root_count(&transaction, root, count)?;
                     bump_revision(&transaction)?;
+                    let scanned = i64::try_from(count).unwrap_or(i64::MAX);
+                    transaction.execute(
+                        "UPDATE roots SET status=?1, scanned=?2, error=?3 WHERE uri=?4",
+                        (
+                            RootStatus::Incomplete.as_str(),
+                            scanned,
+                            truncate_chars(error, MAX_ERROR_CHARS),
+                            root,
+                        ),
+                    )?;
+                } else {
+                    transaction.execute(
+                        "UPDATE roots SET status=?1, error=?2 WHERE uri=?3",
+                        (
+                            RootStatus::Incomplete.as_str(),
+                            truncate_chars(error, MAX_ERROR_CHARS),
+                            root,
+                        ),
+                    )?;
                 }
-                transaction.execute(
-                    "UPDATE roots SET status=?1, error=?2 WHERE uri=?3",
-                    (
-                        RootStatus::Incomplete.as_str(),
-                        truncate_chars(error, MAX_ERROR_CHARS),
-                        root,
-                    ),
-                )?;
             }
         }
         transaction.commit()?;

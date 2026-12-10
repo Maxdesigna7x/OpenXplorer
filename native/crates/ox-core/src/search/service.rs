@@ -366,14 +366,46 @@ impl Drop for IndexService {
     }
 }
 
+/// Maximum local disk scans allowed to run concurrently (one thread per
+/// physical volume avoids HDD head thrashing while scanning multiple disks in
+/// parallel).
+const MAX_CONCURRENT_LOCAL_SCANS: usize = 4;
+
 /// The worker thread: runs queued jobs until the service is dropped.
-fn run_jobs(shared: &Shared, queue: &Receiver<Job>) {
+fn run_jobs(shared: &Arc<Shared>, queue: &Receiver<Job>) {
+    let mut active_scans: Vec<JoinHandle<()>> = Vec::new();
     for job in queue {
+        active_scans.retain(|handle| !handle.is_finished());
         match job {
+            Job::Scan(scan) if super::compact::is_local_root(&scan.root.uri) => {
+                while active_scans.len() >= MAX_CONCURRENT_LOCAL_SCANS {
+                    if let Some(handle) = active_scans.first() {
+                        if handle.is_finished() {
+                            let _ = active_scans.remove(0).join();
+                            continue;
+                        }
+                    }
+                    if let Some(handle) = active_scans.pop() {
+                        let _ = handle.join();
+                    }
+                }
+                let scan_shared = Arc::clone(shared);
+                let scan_for_thread = scan.clone();
+                match thread::Builder::new()
+                    .name("openxplorer-scan".to_owned())
+                    .spawn(move || run_scan(&scan_shared, &scan_for_thread))
+                {
+                    Ok(handle) => active_scans.push(handle),
+                    Err(_) => run_scan(shared, &scan),
+                }
+            }
             Job::Scan(scan) => run_scan(shared, &scan),
             Job::Update(update) => run_update(shared, &update),
             Job::StopWatch(watch) => drop(watch),
         }
+    }
+    for handle in active_scans {
+        let _ = handle.join();
     }
 }
 

@@ -92,13 +92,16 @@ fn read_local_folder(
     let entries = fs::read_dir(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => SearchError::Read(EntryError::NotFound(error.to_string())),
         std::io::ErrorKind::NotADirectory => SearchError::Read(EntryError::NotDirectory(error.to_string())),
+        std::io::ErrorKind::PermissionDenied => {
+            SearchError::Read(EntryError::PermissionDenied(error.to_string()))
+        }
         _ => SearchError::Io {
             path: path.to_path_buf(),
             error,
         },
     })?;
-    let hidden_names = read_dot_hidden(path);
     let mut batch = Vec::with_capacity(BATCH_SIZE);
+    let mut saw_dot_hidden = false;
     for entry in entries {
         check_cancelled(cancellable)?;
         let Ok(entry) = entry else {
@@ -112,10 +115,10 @@ fn read_local_folder(
         }
         let os_name = entry.file_name();
         let name = os_name.to_string_lossy();
-        let is_hidden = name.starts_with('.')
-            || hidden_names
-                .as_ref()
-                .is_some_and(|set| set.contains(name.as_ref()));
+        if name == ".hidden" {
+            saw_dot_hidden = true;
+        }
+        let is_hidden = name.starts_with('.');
         if hidden_items == HiddenItems::Skip && is_hidden {
             continue;
         }
@@ -128,13 +131,18 @@ fn read_local_folder(
         } else {
             EntryKind::Special
         };
-        let (size, modified) = match entry.metadata() {
-            Ok(meta) => {
-                let sz = if is_dir { None } else { Some(meta.len()) };
-                let mtime = u64::try_from(meta.mtime()).ok().filter(|&t| t > 0);
-                (sz, mtime)
+        // Directories never need a size and skipping stat() on them avoids
+        // millions of unnecessary inode reads on large trees.
+        let (size, modified) = if is_dir {
+            (None, None)
+        } else {
+            match entry.metadata() {
+                Ok(meta) => {
+                    let mtime = u64::try_from(meta.mtime()).ok().filter(|&t| t > 0);
+                    (Some(meta.len()), mtime)
+                }
+                Err(_) => (None, None),
             }
-            Err(_) => (None, None),
         };
         let child_path = entry.path();
         batch.push(ListedItem {
@@ -149,8 +157,23 @@ fn read_local_folder(
             modified,
             type_label: String::new(),
         });
-        if batch.len() >= BATCH_SIZE {
+        // If we haven't seen `.hidden`, we can flush large folders in chunks;
+        // if `.hidden` exists in this directory, filter before delivering.
+        if !saw_dot_hidden && batch.len() >= BATCH_SIZE {
             receive(mem::take(&mut batch))?;
+        }
+    }
+    if saw_dot_hidden {
+        if let Some(hidden_names) = read_dot_hidden(path) {
+            if hidden_items == HiddenItems::Skip {
+                batch.retain(|item| !hidden_names.contains(&item.name));
+            } else {
+                for item in &mut batch {
+                    if hidden_names.contains(&item.name) {
+                        item.is_hidden = true;
+                    }
+                }
+            }
         }
     }
     if !batch.is_empty() {
