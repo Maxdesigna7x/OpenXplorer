@@ -28,7 +28,7 @@ const TABLES: &str = "
         modified REAL NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL,
         generation TEXT NOT NULL, seen REAL NOT NULL,
         UNIQUE(root,uri));
-    CREATE INDEX IF NOT EXISTS entries_root_uri ON entries(root,uri);
+    DROP INDEX IF EXISTS entries_root_uri;
     CREATE INDEX IF NOT EXISTS entries_parent ON entries(parent);
     CREATE TABLE IF NOT EXISTS index_requests (key TEXT PRIMARY KEY, kind TEXT, uri TEXT, created REAL);
     CREATE TABLE IF NOT EXISTS index_migrations(name TEXT PRIMARY KEY, applied REAL NOT NULL);
@@ -96,6 +96,10 @@ const ROOT_COUNTS: &str = "
 /// counted into it.
 const ROOT_COUNTS_MIGRATION: &str = "root-counts";
 
+/// Migration that moves local roots (`file:///`) out of SQLite `entries` into
+/// the compact binary snapshot (`search-index.oxdb`) and reclaims disk space.
+const COMPACT_LOCAL_MIGRATION: &str = "compact-local-index-v1";
+
 /// Counts the entries a database an older release wrote already holds.
 const COUNT_EXISTING_ENTRIES: &str = "
     INSERT OR REPLACE INTO root_counts(root, entries)
@@ -158,9 +162,55 @@ pub(super) fn prepare(connection: &mut Connection) -> rusqlite::Result<SearchEng
     transaction.execute_batch(CONTENT_REVISION)?;
     transaction.execute_batch(ROOT_COUNTS)?;
     count_existing_entries(&transaction)?;
+    let needs_vacuum = migrate_legacy_local_entries(&transaction)?;
     let engine = create_full_text_index(&transaction)?;
     transaction.commit()?;
+    if needs_vacuum {
+        let _ = connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+    }
     Ok(engine)
+}
+
+/// Removes legacy local (`file:///`) rows from SQLite `entries` once so the
+/// compact binary store owns them and disk space is reclaimed.
+fn migrate_legacy_local_entries(transaction: &Transaction<'_>) -> rusqlite::Result<bool> {
+    let migrated: bool = transaction.query_row(
+        "SELECT count(*) > 0 FROM index_migrations WHERE name=?1",
+        [COMPACT_LOCAL_MIGRATION],
+        |row| row.get(0),
+    )?;
+    if migrated {
+        return Ok(false);
+    }
+    let has_legacy_local: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE root LIKE 'file:///%')",
+        (),
+        |row| row.get(0),
+    )?;
+    if has_legacy_local {
+        // Drop FTS5 triggers and virtual table first so deleting millions of
+        // legacy local rows does not run millions of FTS5 delete triggers.
+        // `create_full_text_index` recreates and rebuilds it for any remaining
+        // non-local (e.g. SMB) entries.
+        transaction.execute_batch(
+            "DROP TRIGGER IF EXISTS names_insert;
+             DROP TRIGGER IF EXISTS names_delete;
+             DROP TRIGGER IF EXISTS names_update;
+             DROP TABLE IF EXISTS names_fts;",
+        )?;
+        transaction.execute("DELETE FROM entries WHERE root LIKE 'file:///%'", ())?;
+        transaction.execute("DELETE FROM root_counts WHERE root LIKE 'file:///%'", ())?;
+        transaction.execute(
+            "UPDATE roots SET status=?1, updated=0, scanned=0, generation='', error=''
+             WHERE uri LIKE 'file:///%' AND enabled=1",
+            [RootStatus::NotIndexed.as_str()],
+        )?;
+    }
+    transaction.execute(
+        "INSERT OR IGNORE INTO index_migrations(name, applied) VALUES(?1, ?2)",
+        (COMPACT_LOCAL_MIGRATION, unix_now()),
+    )?;
+    Ok(has_legacy_local)
 }
 
 /// Marks roots left "Indexing" or "Queued" by a stopped application as

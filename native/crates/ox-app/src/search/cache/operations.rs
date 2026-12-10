@@ -98,6 +98,15 @@ impl SearchCache {
         self.change(move |service| service.clear(&root)).await
     }
 
+    /// Deletes all cached index data on disk while keeping configured roots.
+    ///
+    /// # Errors
+    ///
+    /// The cache's errors.
+    pub(crate) async fn clear_all(&self) -> Result<(), CacheError> {
+        self.change(IndexService::clear_all).await
+    }
+
     /// The "Index pinned folders automatically" switch as last set.
     ///
     /// # Errors

@@ -539,7 +539,13 @@ impl SearchIndex {
         if removed != 1 {
             return Ok(false);
         }
-        transaction.execute("DELETE FROM entries WHERE root=?1", [uri])?;
+        if super::compact::is_local_root(uri) {
+            self.compact().remove_root(uri)?;
+            super::index::set_root_count(&transaction, uri, 0)?;
+            super::index::bump_revision(&transaction)?;
+        } else {
+            transaction.execute("DELETE FROM entries WHERE root=?1", [uri])?;
+        }
         transaction.execute(
             "DELETE FROM frequent_skipped WHERE skipped<=?1",
             [now - SKIP_SECONDS],
@@ -577,7 +583,13 @@ impl SearchIndex {
             [uri],
         )?;
         if removed == 1 {
-            transaction.execute("DELETE FROM entries WHERE root=?1", [uri])?;
+            if super::compact::is_local_root(uri) {
+                self.compact().remove_root(uri)?;
+                super::index::set_root_count(&transaction, uri, 0)?;
+                super::index::bump_revision(&transaction)?;
+            } else {
+                transaction.execute("DELETE FROM entries WHERE root=?1", [uri])?;
+            }
         }
         transaction.commit()?;
         Ok(())

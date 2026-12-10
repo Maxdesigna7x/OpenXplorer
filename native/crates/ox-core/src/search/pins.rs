@@ -310,7 +310,13 @@ impl SearchIndex {
         let transaction = begin_immediate(&mut connection)?;
         let removed = transaction.execute("DELETE FROM roots WHERE uri=?1 AND pin_added=1", [uri])?;
         if removed == 1 {
-            transaction.execute("DELETE FROM entries WHERE root=?1", [uri])?;
+            if super::compact::is_local_root(uri) {
+                self.compact().remove_root(uri)?;
+                super::index::set_root_count(&transaction, uri, 0)?;
+                super::index::bump_revision(&transaction)?;
+            } else {
+                transaction.execute("DELETE FROM entries WHERE root=?1", [uri])?;
+            }
         }
         transaction.commit()?;
         Ok(())

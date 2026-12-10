@@ -1,3 +1,7 @@
+# 2.0.30 — 2026-12-10
+
+* replace SQLite local index with compact Everything-style engine
+
 # 2.0.29 — 2026-12-10
 
 * compact Details pane with drive info, Google Drive auto-mount, and bulk file op optimizations

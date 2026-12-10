@@ -163,7 +163,7 @@ fn search_results_group(page: &SettingsPage) -> SettingsGroup {
     group
 }
 
-/// Where instant search stands, with "Refresh all" (SRCH-023).
+/// Where instant search stands, with "Refresh all" and "Clear cache" (SRCH-023).
 fn status_card(page: &SettingsPage) -> StatusCard {
     let refresh = parts::button_with_glyph(&ox_core::i18n::gettext("Refresh all"), Icon::ArrowClockwise);
     refresh.connect_clicked(glib::clone!(
@@ -171,13 +171,19 @@ fn status_card(page: &SettingsPage) -> StatusCard {
         page,
         move |_| page.run_index_command(IndexCommand::RefreshAll)
     ));
+    let clear = parts::button_with_glyph(&ox_core::i18n::gettext("Clear cache"), Icon::Delete);
+    clear.connect_clicked(glib::clone!(
+        #[weak]
+        page,
+        move |_| page.run_index_command(IndexCommand::ClearAll)
+    ));
     let status = StatusText {
         glyph: Icon::Search,
         title: "Instant search",
         text: ox_core::i18n::gettext_static(NOTHING_INDEXED),
         notice: None,
     };
-    StatusCard::new(status, &[refresh.upcast()])
+    StatusCard::new(status, &[refresh.upcast(), clear.upcast()])
 }
 
 /// Keeps `card` showing the cache status as the search cache reads it.
@@ -198,7 +204,7 @@ fn follow_cache_status(page: &SettingsPage, card: &StatusCard) {
 }
 
 /// Shows `status` on `card`: how many folders and names instant search
-/// covers, and when it last finished a scan.
+/// covers, how much disk space the index uses, and when it last finished a scan.
 fn show_cache_status(card: &StatusCard, status: Option<&CacheStatus>) {
     let summary = status.map(CacheSummary::of).unwrap_or_default();
     card.set_title(&summary.title());
@@ -212,6 +218,8 @@ struct CacheSummary {
     folders: usize,
     /// Names they hold.
     names: u64,
+    /// Total on-disk size of the search index files, in bytes.
+    size_bytes: u64,
     /// When the latest full scan finished.
     last_updated: Option<u64>,
 }
@@ -224,6 +232,7 @@ impl CacheSummary {
         Self {
             folders,
             names: status.entry_count,
+            size_bytes: status.index_size_bytes,
             last_updated,
         }
     }
@@ -240,7 +249,7 @@ impl CacheSummary {
         }
     }
 
-    /// "14,263 names indexed · last updated …".
+    /// "14,263 names indexed · 12.4 MB · last updated …".
     fn text(self) -> String {
         if self.folders == 0 {
             return ox_core::i18n::gettext_static(NOTHING_INDEXED).to_owned();
@@ -249,13 +258,18 @@ impl CacheSummary {
             "{grouped_number} names indexed",
             &[("grouped_number", &ox_core::format::group_digits(self.names))],
         );
+        let summary = if self.size_bytes > 0 {
+            format!("{names} · {}", format::pretty_bytes(self.size_bytes))
+        } else {
+            names
+        };
         let Some(updated) = self.last_updated else {
-            return names;
+            return summary;
         };
         let when = format::date_time_text(Some(updated));
         ox_core::i18n::format_message(
             "{names} · last updated {when}",
-            &[("names", &names), ("when", &when)],
+            &[("names", &summary), ("when", &when)],
         )
     }
 }
@@ -580,11 +594,13 @@ mod tests {
         let one = CacheSummary {
             folders: 1,
             names: 17,
+            size_bytes: 0,
             last_updated: None,
         };
         let many = CacheSummary {
             folders: 5,
             names: 14_263,
+            size_bytes: 2 * 1024 * 1024,
             last_updated: None,
         };
 
@@ -595,7 +611,11 @@ mod tests {
         assert_eq!(many.title(), "Instant search is on for 5 folders");
         assert_eq!(
             many.text(),
-            format!("{} names indexed", ox_core::format::group_digits(14_263))
+            format!(
+                "{} names indexed · {}",
+                ox_core::format::group_digits(14_263),
+                format::pretty_bytes(2 * 1024 * 1024)
+            )
         );
     }
 }

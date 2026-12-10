@@ -35,8 +35,8 @@ impl Default for ServiceLimits {
     fn default() -> Self {
         Self {
             watched_folders: WATCH_LIMIT,
-            entries_per_root: 1_000_000,
-            entries_per_folder: 1_000_000,
+            entries_per_root: 10_000_000,
+            entries_per_folder: 10_000_000,
             folders_per_update: 10_000,
             entries_per_frequent_root: 25_000,
             frequent_entries: 100_000,

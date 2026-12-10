@@ -309,6 +309,8 @@ pub struct CacheStatus {
     pub roots: Vec<IndexRoot>,
     /// Entries cached for the enabled roots.
     pub entry_count: u64,
+    /// Total on-disk size of the search index files, in bytes.
+    pub index_size_bytes: u64,
     /// Which SQLite matching is used.
     pub engine: SearchEngine,
     /// Where the database is.

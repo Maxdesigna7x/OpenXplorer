@@ -108,6 +108,20 @@ impl IndexService {
         self.index().clear(root)
     }
 
+    /// Stops all running scans and deletes every cached entry on disk,
+    /// keeping configured roots as "Not indexed".
+    ///
+    /// # Errors
+    ///
+    /// Database or storage errors.
+    pub fn clear_all(&self) -> Result<(), SearchError> {
+        let roots = self.index().roots()?;
+        for root in &roots {
+            self.stop(&root.uri)?;
+        }
+        self.index().clear_all()
+    }
+
     /// Stops indexing `root` and deletes it with its cached entries
     /// (`cacheRemove`, SRCH-023).
     ///

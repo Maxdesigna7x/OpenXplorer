@@ -178,6 +178,10 @@ impl SearchIndex {
         self.search_page(query, page, Some(rules), cancellable)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "dispatches local compact search, remote SQLite search, and hybrid merges in one place"
+    )]
     fn search_page(
         &self,
         query: &SearchQuery,
@@ -215,9 +219,53 @@ impl SearchIndex {
         } else {
             Vec::new()
         };
+        let scope_arg = scope.as_deref().map(|uri| (uri, nested_mounts.as_slice()));
+        let enabled_roots = self.roots()?;
+        let has_local = enabled_roots
+            .iter()
+            .any(|root| root.is_enabled() && super::compact::is_local_root(&root.uri));
+        let has_remote = page.is_none()
+            && enabled_roots
+                .iter()
+                .any(|root| root.is_enabled() && !super::compact::is_local_root(&root.uri));
+
+        if page.is_some() || (has_local && !has_remote) {
+            let (hits, is_truncated) = self.compact().search(
+                &enabled_roots,
+                &words,
+                scope_arg,
+                query.hidden_items,
+                page,
+                rules.as_deref(),
+                limit,
+                cancellable,
+            )?;
+            return Ok(SearchResults {
+                hits,
+                is_truncated,
+                limit,
+                elapsed: started.elapsed(),
+            });
+        }
+
+        let (local_hits, local_truncated) = if has_local {
+            self.compact().search(
+                &enabled_roots,
+                &words,
+                scope_arg,
+                query.hidden_items,
+                None,
+                rules.as_deref(),
+                limit,
+                cancellable,
+            )?
+        } else {
+            (Vec::new(), false)
+        };
+
         let plan = QueryPlan::new(
             &words,
-            scope.as_deref().map(|uri| (uri, nested_mounts.as_slice())),
+            scope_arg,
             query.hidden_items,
             self.engine(),
             limit,
@@ -234,7 +282,30 @@ impl SearchIndex {
             add_user_rule_function(&connection, rules)?;
         }
         let mut hits = run_cancellable(&mut connection, &plan, cancellable)?;
-        let is_truncated = hits.len() > limit;
+        let remote_truncated = hits.len() > limit;
+        if local_hits.is_empty() {
+            hits.truncate(limit);
+            return Ok(SearchResults {
+                hits,
+                is_truncated: remote_truncated,
+                limit,
+                elapsed: started.elapsed(),
+            });
+        }
+        hits.truncate(limit);
+        hits.extend(local_hits);
+        hits.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| {
+                    a.name
+                        .bytes()
+                        .map(|byte| byte.to_ascii_lowercase())
+                        .cmp(b.name.bytes().map(|byte| byte.to_ascii_lowercase()))
+                })
+                .then_with(|| a.uri.cmp(&b.uri))
+        });
+        let is_truncated = local_truncated || remote_truncated || hits.len() > limit;
         hits.truncate(limit);
         Ok(SearchResults {
             hits,
