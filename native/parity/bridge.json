@@ -53,7 +53,7 @@
         "native/crates/ox-core/tests/archive_browse.rs::listing_extracts_nothing",
         "native/crates/ox-core/tests/archive_browse.rs::rows_list_folders_first_by_name_ignoring_case",
         "native/crates/ox-core/tests/archive_browse.rs::dangerous_members_are_hidden_and_counted",
-        "native/crates/ox-core/tests/archive_browse.rs::more_than_100000_members_are_left_to_an_archive_manager",
+        "native/crates/ox-core/tests/archive_browse.rs::large_zip_is_extractable_but_not_browsable",
         "native/crates/ox-core/tests/archive_gio.rs::a_real_zip_is_read_through_short_reads"
       ]
     },

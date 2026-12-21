@@ -371,6 +371,7 @@ impl Sidebar {
             vec![
                 target("ZIP File", Icon::FolderZip, WindowAction::CompressToZipOf).into(),
                 target("TAR File", Icon::FolderZip, WindowAction::CompressToTarOf).into(),
+                target("7-Zip", Icon::FolderZip, WindowAction::CompressToSevenZipOf).into(),
                 target("Additional options", Icon::FolderZip, WindowAction::CompressToOf).into(),
             ],
         );

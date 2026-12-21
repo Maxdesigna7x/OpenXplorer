@@ -1215,7 +1215,7 @@ fn a_pinned_folder_menu_is_windows_11_and_keeps_its_strip_nearest_the_pointer() 
             MenuEntry::Divider => None,
         })
         .collect();
-    assert_eq!(labels, ["ZIP File", "TAR File", "Additional options"]);
+    assert_eq!(labels, ["ZIP File", "TAR File", "7-Zip", "Additional options"]);
     menu.popdown();
     wait_until("the menu to close", || !menu.is_mapped());
 

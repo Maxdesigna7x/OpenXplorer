@@ -18,6 +18,20 @@ use super::zip::ZipFormatError;
 /// nothing behind.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArchiveError {
+    /// The external codec is not installed.
+    #[error(
+        "{}",
+        crate::i18n::gettext("Install 7-Zip (7zz or 7z) and util-linux to handle this archive.")
+    )]
+    MissingSevenZip,
+    /// The codec could not finish safely.
+    #[error(
+        "{}",
+        crate::i18n::gettext(
+            "7-Zip could not process this archive. Check the format, password and available space."
+        )
+    )]
+    SevenZipFailed,
     /// The user cancelled.
     #[error("{}", crate::i18n::gettext("Operation cancelled."))]
     Cancelled,
@@ -61,7 +75,9 @@ pub enum ArchiveError {
     /// ARC-005: the archive has more than 100,000 members.
     #[error(
         "{}",
-        crate::i18n::gettext("The archive has more than 100,000 members. Use an archive manager.")
+        crate::i18n::gettext(
+            "This archive exceeds the viewer limit of 100,000 entries. Choose Extract all or Extract here."
+        )
     )]
     TooManyMembers,
     /// ARC-005: a TAR's member names add up to more than 32 MiB, the size

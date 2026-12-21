@@ -718,8 +718,11 @@ fn additional_options_lay_out_the_create_archive_dialog() {
     assert_eq!(frame.button_labels(), ["Create", "Cancel"]);
     let notes = fixture.root().join("Notes 2");
     assert_eq!(field.text(), format!("{}.zip", notes.display()));
-    assert_eq!(dropdown_labels(&format), ["zip", "tar"]);
+    assert_eq!(dropdown_labels(&format), ["zip", "tar", "7z"]);
     assert_eq!(dropdown_labels(&method), ["Deflate"]);
+    format.set_selected(2);
+    assert_eq!(dropdown_labels(&method), ["LZMA2"]);
+    assert_eq!(field.text(), format!("{}.7z", notes.display()));
     assert_eq!(descendants::<gtk::Scale>(&frame).len(), 1);
 
     format.set_selected(1);

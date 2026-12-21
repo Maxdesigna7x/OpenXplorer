@@ -31,6 +31,7 @@
 //! | `zip_writer` | The ZIP format: headers, deflated data, the central directory |
 //! | `tar_writer` | The `.tar.xz` format: ustar headers in an XZ stream |
 
+mod seven;
 mod tar_writer;
 mod zip_writer;
 
@@ -353,6 +354,12 @@ impl ZipCompressor {
     ) -> Result<(), ArchiveError> {
         let stream = output.clone().upcast::<gio::OutputStream>().into_write();
         let mut writer = match format {
+            ArchiveFormat::Seven => return self.write_seven(plan, output, "-t7z", cancel),
+            ArchiveFormat::Zip
+                if plan.entries.len() > MAX_ENTRIES || plan.total_bytes >= u64::from(u32::MAX) =>
+            {
+                return self.write_seven(plan, output, "-tzip", cancel)
+            }
             ArchiveFormat::TarXz => EntryWriter::Tar(Box::new(TarWriter::xz(stream, self.level)?)),
             ArchiveFormat::TarGz => EntryWriter::Tar(Box::new(TarWriter::gzip(stream, self.level))),
             ArchiveFormat::TarBz2 => EntryWriter::Tar(Box::new(TarWriter::bzip2(stream, self.level))),
@@ -550,7 +557,7 @@ fn add_folder_contents(
     Ok(())
 }
 
-/// Adds one entry, within the entry limit of a ZIP without ZIP64.
+/// Adds one entry, within the extraction entry budget.
 fn push_entry(
     plan: &mut CompressionPlan,
     source: Option<gio::File>,
@@ -558,7 +565,7 @@ fn push_entry(
     (modified, mode): (Option<u64>, Option<u32>),
     size: u64,
 ) -> Result<(), ArchiveError> {
-    if plan.entries.len() >= MAX_ENTRIES {
+    if plan.entries.len() >= super::ExtractionLimits::default().max_entries {
         return Err(ArchiveError::TooLargeToCompress);
     }
     plan.entries.push(PlannedEntry {
@@ -624,6 +631,7 @@ impl<W: std::io::Write> EntryWriter<W> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveFormat {
     Zip,
+    Seven,
     Tar,
     TarGz,
     TarBz2,
@@ -640,7 +648,9 @@ impl ArchiveFormat {
                     .get(name.len() - ending.len()..)
                     .is_some_and(|tail| tail.eq_ignore_ascii_case(ending))
         };
-        if ends_with(TAR_XZ_ENDING) {
+        if ends_with(".7z") {
+            Self::Seven
+        } else if ends_with(TAR_XZ_ENDING) {
             Self::TarXz
         } else if TAR_GZ_ENDINGS.iter().any(|ending| ends_with(ending)) {
             Self::TarGz

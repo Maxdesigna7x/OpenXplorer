@@ -77,6 +77,11 @@ impl BrowserWindow {
                     );
                 }
             }),
+            text_action(WindowAction::CompressToSevenZipOf, |window, uri| {
+                if let Some((folder, name)) = parent_and_name(uri) {
+                    window.compress_items(vec![uri.to_owned()], folder, name, ".7z");
+                }
+            }),
             text_action(WindowAction::CompressToTarOf, |window, uri| {
                 if let Some((folder, name)) = parent_and_name(uri) {
                     window.compress_items(

@@ -78,14 +78,17 @@ pub fn suggested_folder_name(archive_name: &str) -> Result<String, LocationError
 }
 
 /// The endings of the archives the app browses and extracts itself:
-/// ZIP, and TAR plain or compressed (ARC-022, ARC-024). Longer endings
+/// ZIP, 7z, RAR and TAR plain or compressed (ARC-022, ARC-024). Longer endings
 /// come first, so `.tar.gz` is removed whole.
-const ARCHIVE_EXTENSIONS: [&str; 11] = [
+const ARCHIVE_EXTENSIONS: [&str; 13] = [
     ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".tbz", ".txz", ".tzst", ".tar", ".zip",
+    ".7z", ".rar",
 ];
 
 /// The content types of those archives.
-const ARCHIVE_TYPES: [&str; 10] = [
+const ARCHIVE_TYPES: [&str; 12] = [
+    "application/x-7z-compressed",
+    "application/vnd.rar",
     "application/zip",
     "application/x-zip",
     "application/x-zip-compressed",
@@ -99,7 +102,7 @@ const ARCHIVE_TYPES: [&str; 10] = [
 ];
 
 /// Whether the app browses and extracts the file named `name` of
-/// `content_type` itself: a ZIP, or a TAR plain or compressed with gzip,
+/// `content_type` itself: ZIP, 7z, RAR or a TAR plain or compressed with gzip,
 /// bzip2, XZ or Zstandard.
 pub fn is_supported_archive(name: &str, content_type: Option<&str>) -> bool {
     let by_type = content_type.is_some_and(|content_type| ARCHIVE_TYPES.contains(&content_type));
@@ -108,7 +111,11 @@ pub fn is_supported_archive(name: &str, content_type: Option<&str>) -> bool {
 
 /// Whether `name` ends as a TAR does, plain or compressed.
 pub(crate) fn has_tar_name(name: &str) -> bool {
-    archive_extension(name).is_some_and(|start| !name[start..].eq_ignore_ascii_case(".zip"))
+    archive_extension(name).is_some_and(|start| {
+        ![".zip", ".rar", ".7z"]
+            .iter()
+            .any(|suffix| name[start..].eq_ignore_ascii_case(suffix))
+    })
 }
 
 /// The archive ending of `name`, in any case.

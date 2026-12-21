@@ -31,6 +31,27 @@ The Python modules of the 1.x app are the behavioural specification. Each Rust
 module names the Python file it ports, as `v2.0.0:desktop/<file>` (read it with
 `git show v2.0.0:desktop/<file>`).
 
+## Archive support
+
+The file menu and sidebar offer **Compress to → 7-Zip**. The additional
+options dialog also offers 7z with LZMA2 and a compression level. Install
+`7zip` and `util-linux` for the external codec (`7zz` or `7z` and
+`prlimit`). The Arch package requires both. A sandbox needs the tools
+inside it. RAR decoding depends on the codecs shipped by the distribution.
+
+- Extract all and Extract here accept up to 500,000 entries and 600,000
+  paths, including implicit directories. The viewer still stops at 100,000.
+  The 32 MiB ZIP directory limit, 20 GiB expanded size, 8 GiB individual
+  file limit, depth and compression ratio checks still apply.
+- ZIP extraction uses the native reader. ZIP creation uses 7-Zip when
+  the selection exceeds 65,535 entries or reaches the 32-bit size limit.
+- For 7z and RAR, the codec reads a private temporary copy. The first
+  member read decodes the full stream to temporary storage. OpenXplorer
+  validates paths and checks each non-empty file against its CRC.
+  Encrypted archives, links and files without a usable CRC are unsupported.
+- When writing with 7-Zip, allow temporary space for both the input
+  tree and the resulting archive. Cancellation discards staged data.
+
 ## Install
 
 The preview installs beside a release, under its own application ID

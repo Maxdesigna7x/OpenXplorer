@@ -72,6 +72,8 @@ Recommends:     gnome-keyring
 Recommends:     xdg-utils
 # Open in archive manager.
 Recommends:     file-roller
+Recommends:     7zip
+Recommends:     util-linux
 # The Email portal backend that Share uses on GNOME; KDE Plasma's own
 # portal backend has Email too.
 Recommends:     xdg-desktop-portal-gtk

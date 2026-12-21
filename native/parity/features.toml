@@ -12857,7 +12857,7 @@ python_tests = [
 ]
 bridge = ["archiveList"]
 native = "done"
-native_note = "native/crates/ox-core/tests/archive_browse.rs (a_central_directory_over_32_mib_is_not_read, more_than_100000_members_are_left_to_an_archive_manager, a_file_that_is_not_a_zip_reports_a_bad_zip); native/crates/ox-app/src/window/tests/archives.rs (a_corrupt_zip_says_why_it_cannot_be_browsed). A central directory over 32 MiB, more than 100,000 members and a corrupt file are refused with the Python messages, which the archive browser shows in its status line with no rows."
+native_note = "native/crates/ox-core/tests/archive_browse.rs (a_central_directory_over_32_mib_is_not_read, large_zip_is_extractable_but_not_browsable, a_file_that_is_not_a_zip_reports_a_bad_zip); native/crates/ox-app/src/window/tests/archives.rs (a_corrupt_zip_says_why_it_cannot_be_browsed). The viewer keeps the 32 MiB directory and 100,000 member limits. Its member limit message directs the user to Extract all or Extract here."
 
 [[feature]]
 id = "ARC-006"
@@ -13205,7 +13205,7 @@ python_tests = [
 ]
 bridge = ["archiveExtract", "archiveInspect"]
 native = "done"
-native_note = "Core: native/crates/ox-core/tests/archive_extract_checks.rs; the native Extract dialog and Extract here use the same extractor with the default limits (native/crates/ox-app/src/window/tests/archives.rs). Earlier evidence: native/crates/ox-core/tests/archive_extract_checks.rs (more_entries_than_the_limit_are_refused, implied_folders_count_toward_the_paths_limit, nesting_deeper_than_128_levels_is_refused, members_over_the_total_limit_are_refused, a_member_over_the_size_limit_is_refused, a_member_compressed_beyond_the_ratio_limit_is_refused, a_member_shorter_than_it_declares_stops_the_extraction); native/crates/ox-core/src/archive/extract/limits.rs (written_bytes_stop_at_the_declared_size_and_the_limits); native/crates/ox-core/tests/archive_plan_memory.rs (checking_deep_long_names_takes_memory_in_proportion_to_the_names)."
+native_note = "Core: native/crates/ox-core/tests/archive_extract_checks.rs; the native Extract dialog and Extract here now allow 500,000 entries and 600,000 paths with the original byte, depth and ratio checks (native/crates/ox-app/src/window/tests/archives.rs). Earlier evidence: native/crates/ox-core/tests/archive_extract_checks.rs (more_entries_than_the_limit_are_refused, implied_folders_count_toward_the_paths_limit, nesting_deeper_than_128_levels_is_refused, members_over_the_total_limit_are_refused, a_member_over_the_size_limit_is_refused, a_member_compressed_beyond_the_ratio_limit_is_refused, a_member_shorter_than_it_declares_stops_the_extraction); native/crates/ox-core/src/archive/extract/limits.rs (written_bytes_stop_at_the_declared_size_and_the_limits); native/crates/ox-core/tests/archive_plan_memory.rs (checking_deep_long_names_takes_memory_in_proportion_to_the_names)."
 
 [[feature]]
 id = "ARC-018"

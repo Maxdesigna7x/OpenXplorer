@@ -5754,8 +5754,8 @@ msgid "The archive has conflicting or case-ambiguous paths. Nothing was extracte
 msgstr "压缩包中的路径存在冲突或大小写歧义。未解压任何内容。"
 
 #: crates/ox-core/src/archive/error.rs
-msgid "The archive has more than 100,000 members. Use an archive manager."
-msgstr "压缩包中的成员超过 100,000 个。请使用压缩包管理器。"
+msgid "This archive exceeds the viewer limit of 100,000 entries. Choose Extract all or Extract here."
+msgstr "此压缩包超出了查看器的 100,000 个条目限制。请选择全部解压或解压到此处。"
 
 #: crates/ox-core/src/archive/error.rs
 msgid "The archive has too many entries for the built-in extractor."

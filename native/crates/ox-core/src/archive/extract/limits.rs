@@ -6,7 +6,7 @@
 use crate::archive::ArchiveError;
 
 /// ARC-017: how much an extraction accepts before it refuses the archive.
-/// [`Default`] gives the limits of the Python app; tests lower them.
+/// [`Default`] allows large data sets while keeping byte and depth limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtractionLimits {
     /// The most members an archive may have.
@@ -26,8 +26,8 @@ pub struct ExtractionLimits {
 impl Default for ExtractionLimits {
     fn default() -> Self {
         Self {
-            max_entries: 100_000,
-            max_paths: 200_000,
+            max_entries: 500_000,
+            max_paths: 600_000,
             max_depth: 128,
             max_total_bytes: 20 * 1024 * 1024 * 1024,
             max_member_bytes: 8 * 1024 * 1024 * 1024,

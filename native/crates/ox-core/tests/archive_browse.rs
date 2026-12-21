@@ -240,11 +240,18 @@ fn a_central_directory_over_32_mib_is_not_read() {
 ///
 /// parity: ARC-005
 #[test]
-fn more_than_100000_members_are_left_to_an_archive_manager() {
+fn large_zip_is_extractable_but_not_browsable() {
     let temporary = tempfile::tempdir().expect("create a temporary folder");
     let members: Vec<TestMember> = (0..=100_000)
         .map(|index| TestMember::file(&format!("f{index}"), b"").compressed_with(Compression::Stored))
         .collect();
+    let fixture = archive_support::ExtractionFixture::new();
+    fixture.write_zip(&members);
+    let summary = fixture
+        .extractor()
+        .inspect(&fixture.archive_uri(), &fixture.cancel)
+        .unwrap();
+    assert_eq!(summary.entry_count, 100_001);
     let browser = in_memory_browser(zip_bytes(&members), temporary.path());
 
     let error = browser
@@ -254,7 +261,7 @@ fn more_than_100000_members_are_left_to_an_archive_manager() {
     assert_eq!(error, ArchiveError::TooManyMembers);
     assert_eq!(
         error.to_string(),
-        "The archive has more than 100,000 members. Use an archive manager."
+        "This archive exceeds the viewer limit of 100,000 entries. Choose Extract all or Extract here."
     );
 }
 

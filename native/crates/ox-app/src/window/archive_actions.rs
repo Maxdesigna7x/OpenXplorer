@@ -63,6 +63,9 @@ impl BrowserWindow {
             plain_action(WindowAction::CompressToZip, |window| {
                 window.compress_selection(ZIP_ENDING);
             }),
+            plain_action(WindowAction::CompressToSevenZip, |window| {
+                window.compress_selection(".7z")
+            }),
             plain_action(WindowAction::CompressToTar, |window| {
                 window.compress_selection(TAR_ENDING);
             }),
@@ -96,7 +99,7 @@ impl BrowserWindow {
     /// Each archive command with why it is disabled, `None` when it is
     /// enabled: the one rule both the enabled state and the explanation
     /// come from.
-    fn archive_command_refusals(&self) -> [(WindowAction, Option<&'static str>); 5] {
+    fn archive_command_refusals(&self) -> [(WindowAction, Option<&'static str>); 6] {
         let busy = self
             .is_writing_files()
             .then_some("Wait for the running file operation to finish.");
@@ -115,6 +118,10 @@ impl BrowserWindow {
             (WindowAction::ExtractHere, busy.or(no_archive).or(read_only)),
             (
                 WindowAction::CompressToZip,
+                busy.or(nothing_selected).or(read_only),
+            ),
+            (
+                WindowAction::CompressToSevenZip,
                 busy.or(nothing_selected).or(read_only),
             ),
             (

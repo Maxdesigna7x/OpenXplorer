@@ -8125,6 +8125,10 @@ msgid "The new archive was moved or replaced while it was written. Nothing was r
 msgstr ""
 
 #: crates/ox-core/src/archive/error.rs
+msgid "7-Zip could not process this archive. Check the format, password and available space."
+msgstr ""
+
+#: crates/ox-core/src/archive/error.rs
 msgid "An item changed while it was compressed. Nothing was created."
 msgstr ""
 
@@ -8146,6 +8150,10 @@ msgstr ""
 
 #: crates/ox-core/src/archive/error.rs
 msgid "Encrypted ZIP members require an archive manager."
+msgstr ""
+
+#: crates/ox-core/src/archive/error.rs
+msgid "Install 7-Zip (7zz or 7z) and util-linux to handle this archive."
 msgstr ""
 
 #: crates/ox-core/src/archive/error.rs
@@ -8209,10 +8217,6 @@ msgid "The archive has conflicting or case-ambiguous paths. Nothing was extracte
 msgstr ""
 
 #: crates/ox-core/src/archive/error.rs
-msgid "The archive has more than 100,000 members. Use an archive manager."
-msgstr ""
-
-#: crates/ox-core/src/archive/error.rs
 msgid "The archive has too many entries for the built-in extractor."
 msgstr ""
 
@@ -8238,6 +8242,10 @@ msgstr ""
 
 #: crates/ox-core/src/archive/error.rs
 msgid "This ZIP compression method needs an external archive manager."
+msgstr ""
+
+#: crates/ox-core/src/archive/error.rs
+msgid "This archive exceeds the viewer limit of 100,000 entries. Choose Extract all or Extract here."
 msgstr ""
 
 #: crates/ox-core/src/archive/error.rs

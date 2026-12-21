@@ -16,7 +16,7 @@ else
   pkgdesc='Preview of the native OpenXplorer file manager'
 fi
 pkgver=2.0.33
-pkgrel=1
+pkgrel=2
 arch=('x86_64' 'aarch64')
 url='https://openxplorer.app'
 # The program is AGPL-3.0-only; the Rust crates compiled into it are MIT,
@@ -26,7 +26,7 @@ license=('AGPL-3.0-only AND MIT AND Apache-2.0 AND BSD-2-Clause')
 # Arch lists the libraries a program links by hand. SQLite and libsoup are
 # the search cache's and the updater's, GStreamer's the Details tab's; the
 # program links them as soon as the interface uses those services.
-depends=('glibc' 'gcc-libs' 'glib2' 'gtk4' 'pango' 'graphene' 'sqlite' 'libsoup3'
+depends=('7zip' 'util-linux' 'glibc' 'gcc-libs' 'glib2' 'gtk4' 'pango' 'graphene' 'sqlite' 'libsoup3'
          'gstreamer' 'gst-plugins-base-libs' 'hicolor-icon-theme')
 # glib-compile-resources, which build.rs runs, comes with glib2.
 makedepends=('cargo' 'python')

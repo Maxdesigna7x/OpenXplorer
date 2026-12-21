@@ -7,12 +7,13 @@
 //! goes through.
 
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 use rustix::fs::OFlags;
 
 use super::gio_reader::GioArchiveReader;
 use super::member_names::has_tar_name;
+use super::seven_zip::{SevenReader, SevenZip};
 use super::tar::{TarArchive, TarCompression, TarMemberReader};
 use super::zip::{MemberReader, ZipArchive, ZipMember};
 use super::ArchiveError;
@@ -21,7 +22,7 @@ use crate::network::local_path;
 use crate::private_storage::KernelOpenFlags;
 use crate::transfer::Cancellation;
 
-/// ARC-005: the most members the built-in reader accepts.
+/// ARC-005: the most members the viewer accepts.
 const MAX_MEMBERS: usize = 100_000;
 /// A plain TAR says `ustar` just before this offset.
 const TAR_SIGNATURE_END: usize = 262;
@@ -88,12 +89,14 @@ impl ArchiveOpener for GioArchiveOpener {
 pub(super) enum OpenedArchive {
     Zip(ZipArchive<Box<dyn ArchiveStream>>),
     Tar(TarArchive),
+    Seven(Box<SevenZip>),
 }
 
 impl OpenedArchive {
     /// Every member, in archive order.
     pub(super) fn members(&self) -> &[ZipMember] {
         match self {
+            Self::Seven(archive) => &archive.members,
             Self::Zip(archive) => archive.members(),
             Self::Tar(archive) => archive.members(),
         }
@@ -104,7 +107,7 @@ impl OpenedArchive {
     /// links are all refused.
     pub(super) fn link_targets(&self) -> Option<&std::collections::HashMap<usize, String>> {
         match self {
-            Self::Zip(_) => None,
+            Self::Zip(_) | Self::Seven(_) => None,
             Self::Tar(archive) => Some(archive.link_targets()),
         }
     }
@@ -116,6 +119,7 @@ impl OpenedArchive {
     /// Damaged data or the source's read error.
     pub(super) fn open_member(&mut self, index: usize) -> Result<MemberData<'_>, ArchiveError> {
         Ok(match self {
+            Self::Seven(archive) => MemberData::Seven(archive.reader(index)?),
             Self::Zip(archive) => MemberData::Zip(archive.open_member(index)?),
             Self::Tar(archive) => MemberData::Tar(archive.open_member(index)?),
         })
@@ -126,6 +130,7 @@ impl OpenedArchive {
 pub(super) enum MemberData<'a> {
     Zip(MemberReader<'a>),
     Tar(TarMemberReader<'a>),
+    Seven(SevenReader<'a>),
 }
 
 impl MemberData<'_> {
@@ -136,6 +141,7 @@ impl MemberData<'_> {
     /// Damaged data or the source's read error.
     pub(super) fn read_chunk(&mut self, buffer: &mut [u8]) -> Result<usize, ArchiveError> {
         match self {
+            Self::Seven(reader) => reader.read_chunk(buffer),
             Self::Zip(reader) => reader.read_chunk(buffer),
             Self::Tar(reader) => reader.read_chunk(buffer),
         }
@@ -155,9 +161,29 @@ pub(super) fn open_archive(
     uri: &str,
     cancel: &Cancellation,
 ) -> Result<OpenedArchive, ArchiveError> {
+    open_for_extraction(opener, uri, cancel, MAX_MEMBERS)
+}
+
+pub(super) fn open_for_extraction(
+    opener: &dyn ArchiveOpener,
+    uri: &str,
+    cancel: &Cancellation,
+    limit: usize,
+) -> Result<OpenedArchive, ArchiveError> {
     let mut stream = opener.open(uri, cancel)?;
-    if let Some(compression) = tar_compression(&mut stream)? {
-        let archive = TarArchive::open(stream, compression, MAX_MEMBERS, cancel)
+    let mut start = Vec::with_capacity(TAR_SIGNATURE_END);
+    stream
+        .as_mut()
+        .take(TAR_SIGNATURE_END as u64)
+        .read_to_end(&mut start)?;
+    stream.rewind()?;
+    if start.starts_with(b"7z\xbc\xaf\x27\x1c") || start.starts_with(b"Rar!\x1a\x07") {
+        return SevenZip::open(stream, cancel, limit)
+            .map(Box::new)
+            .map(OpenedArchive::Seven);
+    }
+    if let Some(compression) = TarCompression::detect(&start) {
+        let archive = TarArchive::open(stream, compression, limit, cancel)
             .map_err(|error| error.unless_cancelled(cancel))?;
         return Ok(OpenedArchive::Tar(archive));
     }
@@ -168,20 +194,12 @@ pub(super) fn open_archive(
     }
     let archive = ZipArchive::open(stream, cancel)?;
     // ARC-005: an archive with more members is left to an archive manager.
-    if archive.members().len() > MAX_MEMBERS {
-        return Err(ArchiveError::TooManyMembers);
+    if archive.members().len() > limit {
+        return Err(if limit == MAX_MEMBERS {
+            ArchiveError::TooManyMembers
+        } else {
+            ArchiveError::TooManyEntries
+        });
     }
     Ok(OpenedArchive::Zip(archive))
-}
-
-/// The compression of a TAR in `stream`, by its first bytes; `None` for
-/// anything else, which is read as a ZIP. The stream is left at its start.
-fn tar_compression(stream: &mut Box<dyn ArchiveStream>) -> Result<Option<TarCompression>, ArchiveError> {
-    let mut start = Vec::with_capacity(TAR_SIGNATURE_END);
-    stream
-        .as_mut()
-        .take(TAR_SIGNATURE_END as u64)
-        .read_to_end(&mut start)?;
-    stream.seek(SeekFrom::Start(0))?;
-    Ok(TarCompression::detect(&start))
 }

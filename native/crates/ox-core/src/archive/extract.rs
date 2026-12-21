@@ -46,7 +46,7 @@ pub use output::{ExtractionOutput, GioExtractionOutput, OutputFile};
 pub use plan::ExtractionSummary;
 
 use super::progress::JobProgress;
-use super::source::{open_archive, ArchiveOpener};
+use super::source::{open_for_extraction, ArchiveOpener};
 use super::worker::on_worker;
 use super::ArchiveError;
 use crate::location::{is_smb_server, normalise, validate_name};
@@ -219,7 +219,7 @@ impl ZipExtractor {
         archive_uri: &str,
         cancel: &Cancellation,
     ) -> Result<ExtractionSummary, ArchiveError> {
-        let archive = open_archive(self.opener.as_ref(), archive_uri, cancel)
+        let archive = open_for_extraction(self.opener.as_ref(), archive_uri, cancel, self.limits.max_entries)
             .map_err(|error| error.unless_cancelled(cancel))?;
         let plan = plan(archive.members(), archive.link_targets(), &self.limits, cancel)?;
         Ok(plan.summary)
@@ -262,8 +262,13 @@ impl ZipExtractor {
             .map_err(|error| error.unless_cancelled(cancel))?;
         let name = request.folder_name.clone();
         self.report("Checking the archive…".to_owned(), 0.0);
-        let mut archive = open_archive(self.opener.as_ref(), &archive_uri, cancel)
-            .map_err(|error| error.unless_cancelled(cancel))?;
+        let mut archive = open_for_extraction(
+            self.opener.as_ref(),
+            &archive_uri,
+            cancel,
+            self.limits.max_entries,
+        )
+        .map_err(|error| error.unless_cancelled(cancel))?;
         // ARC-026: a copy out of the archive checks only what it copies.
         let plan = match &self.selection {
             Some(selected) => plan_selected(archive.members(), selected, &self.limits, cancel)?,

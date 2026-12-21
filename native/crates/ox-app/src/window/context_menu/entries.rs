@@ -591,6 +591,7 @@ fn compress_submenu() -> MenuEntry {
             WindowAction::CompressToTar,
         )
         .into(),
+        item("7-Zip", Icon::FolderZip, WindowAction::CompressToSevenZip).into(),
         compress_to_dialog_item(ox_core::i18n::gettext_static("Additional options")),
     ];
     MenuItem::submenu(
@@ -2121,7 +2122,7 @@ mod tests {
         assert_eq!(submenu("Share with"), ["Bluetooth device", "Mail recipient"]);
         assert_eq!(
             submenu("Compress to"),
-            ["ZIP File", "TAR File", "Additional options"]
+            ["ZIP File", "TAR File", "7-Zip", "Additional options"]
         );
         let several = ItemFacts {
             is_single: false,

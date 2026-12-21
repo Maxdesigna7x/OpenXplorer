@@ -52,6 +52,7 @@ mod gio_reader;
 mod member_names;
 mod preview;
 mod progress;
+mod seven_zip;
 mod source;
 mod tar;
 mod worker;
