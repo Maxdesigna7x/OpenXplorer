@@ -97,7 +97,7 @@ jobs:
           case "${{ matrix.family }}" in
             fedora) dnf -y install git-core ;;
             opensuse) zypper --non-interactive install git-core ;;
-            arch) pacman -Syu --noconfirm --needed git ;;
+            arch) pacman -Syu --noconfirm --needed git 7zip ;;
             debian) apt-get update && apt-get install -y git ca-certificates ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
