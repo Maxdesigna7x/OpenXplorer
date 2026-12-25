@@ -3,18 +3,46 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Etiqueta vX.Y.Z correspondiente a package.json en main'
+        required: true
+        type: string
+      prueba:
+        description: 'Solo construir los paquetes, sin publicar'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: openxplorer-production
   cancel-in-progress: false
 jobs:
+  validate-version:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check app version and tag target
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" == "v$(node -p 'require("./package.json").version')" ]] || { echo 'Actualiza la versión del proyecto antes de publicar'; exit 1; }
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]] || { echo 'La etiqueta no coincide con main'; exit 1; }
+          fi
+
   # The release packages of the native app (native/packaging/README.md), built
   # on hosted runners in each distribution's container, and uploaded as
   # artifacts that the release job below publishes. The Python app of 1.x
   # is retired (tag v1.1.4) and no longer packaged.
   native-package:
-    if: github.ref == 'refs/heads/main'
+    needs: validate-version
     name: Release package (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -112,7 +140,7 @@ jobs:
           retention-days: 3
 
   native-flatpak:
-    if: github.ref == 'refs/heads/main'
+    needs: validate-version
     name: Release Flatpak bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -160,7 +188,7 @@ jobs:
     # is not due) never leaves the site behind. Its download button opens
     # GitHub's latest release, so it needs no release to exist first. Only
     # main deploys.
-    if: github.ref == 'refs/heads/main' && vars.CLOUDFLARE_ACCOUNT_ID != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_ACCOUNT_ID != ''
     runs-on: ubuntu-24.04
     # The Cloudflare token is a secret of this environment, which only main
     # may use, so a workflow pushed on another branch cannot read it.
@@ -220,8 +248,8 @@ jobs:
           pnpm exec wrangler deploy
 
   release:
-    # Only main publishes.
-    if: github.ref == 'refs/heads/main'
+    # Tag pushes dispatch this workflow on main for the signing environments.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.prueba
     needs: [native-package, native-flatpak]
     environment: flatpak-signing
     outputs:
@@ -243,11 +271,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(node -p 'require("./package.json").version')"
-          if git ls-remote --exit-code origin "refs/tags/$tag"; then
-            gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null
-            exit 0
-          else
-            test "$?" = 2
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists"
+            exit 1
           fi
           echo 'publish_flatpak=true' >> "$GITHUB_OUTPUT"
       - name: Install the package validators
@@ -327,7 +353,11 @@ jobs:
             test -s "dist/openxplorer_${version}_all.deb"
             test -s dist/io.winspace.Development.Native.flatpak
             mapfile -t assets < <(awk '{ print "dist/" $2 }' dist/SHA256SUMS)
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2>/dev/null; then
+              gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+            fi
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+            gh release create "$tag" --verify-tag --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --latest --title "OpenXplorer $version" --notes-file "$RUNNER_TEMP/release-notes.md" \
               "${assets[@]}" dist/SHA256SUMS
           fi

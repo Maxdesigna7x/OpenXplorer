@@ -1,0 +1,36 @@
+name: Publicar versión
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Etiqueta vX.Y.Z correspondiente a package.json en main'
+        type: string
+        required: true
+      prueba:
+        description: 'Solo compilar, sin crear etiqueta ni Release'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Both signing and Pages environments are limited to main.
+      - name: Iniciar Build, release and deploy en main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.version || github.ref_name }}
+          TEST_ONLY: ${{ inputs.prueba || false }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$TAG" ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]] || { echo 'La etiqueta debe apuntar al último commit de main'; exit 1; }
+          gh workflow run checks.yml --ref main -f version="$TAG" -f prueba="$TEST_ONLY"
+          echo "Ver el resultado en [Build, release and deploy]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/checks.yml)" >> "$GITHUB_STEP_SUMMARY"
