@@ -179,9 +179,7 @@ impl FileCell {
             .as_ref()
             .and_then(|own| own.icon.cached_paintable(&display, size, scale, direction))
         {
-            imp.custom_icon.set_paintable(Some(&paintable));
-            imp.custom_icon.set_visible(true);
-            imp.image.set_opacity(0.0);
+            self.show_custom_paintable(&paintable);
             return;
         }
 
@@ -204,13 +202,9 @@ impl FileCell {
             .flatten();
 
         if let Some((texture, _)) = &cached {
-            imp.custom_icon.set_paintable(Some(texture));
-            imp.custom_icon.set_visible(true);
-            imp.image.set_opacity(0.0);
+            self.show_custom_paintable(texture);
         } else if let Some(ref paintable) = cached_folder {
-            imp.custom_icon.set_paintable(Some(paintable));
-            imp.custom_icon.set_visible(true);
-            imp.image.set_opacity(0.0);
+            self.show_custom_paintable(paintable);
         } else {
             if imp.custom_icon.is_visible() {
                 imp.custom_icon.set_visible(false);
@@ -257,13 +251,10 @@ impl FileCell {
                 }
             }
             if let Some(cell) = cell.upgrade() {
-                let imp = cell.imp();
                 if let Some(paintable) = paintable {
-                    imp.custom_icon.set_paintable(Some(&paintable));
-                    imp.custom_icon.set_visible(true);
-                    imp.image.set_opacity(0.0);
+                    cell.show_custom_paintable(&paintable);
                 }
-                imp.picture_lookup.take();
+                cell.imp().picture_lookup.take();
             }
         });
         imp.picture_lookup.replace(Some(lookup));

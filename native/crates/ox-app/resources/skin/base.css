@@ -183,4 +183,5 @@ popover.ox-infotip > contents {
 }
 popover.ox-infotip {
   margin-top: 4px;
+  margin-bottom: 4px;
 }

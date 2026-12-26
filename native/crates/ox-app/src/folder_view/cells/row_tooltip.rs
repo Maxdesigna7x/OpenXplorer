@@ -91,45 +91,169 @@ pub(crate) enum TooltipCell {
     Column,
 }
 
+/// Maximum character length for the first line when showing a cut-short name
+/// in the infotip, so long filenames keep the popover compact and fixed-width.
+const MAX_INFOTIP_NAME_CHARS: usize = 42;
+/// Fixed display width (in characters) of the infotip popover label.
+const INFOTIP_WIDTH_CHARS: i32 = 34;
+
+struct ActiveInfotip {
+    popover: gtk::Popover,
+    anchor: gtk::glib::WeakRef<gtk::Widget>,
+    text: String,
+}
+
 thread_local! {
     /// Active item infotip popover positioned directly below the hovered item
-    /// so it never covers the item's icon or filename.
-    static ACTIVE_INFOTIP: RefCell<Option<gtk::Popover>> = const { RefCell::new(None) };
+    /// (or flipped above when near the bottom of the app view) so it never
+    /// covers the item's icon or filename and never redraws on every frame.
+    static ACTIVE_INFOTIP: RefCell<Option<ActiveInfotip>> = const { RefCell::new(None) };
 }
 
 /// Dismisses any currently visible item infotip popover and detaches it from
 /// its anchor widget.
 fn hide_infotip() {
     ACTIVE_INFOTIP.with(|slot| {
-        if let Some(popover) = slot.borrow_mut().take() {
-            popover.popdown();
-            popover.unparent();
+        if let Some(active) = slot.borrow_mut().take() {
+            active.popover.popdown();
+            active.popover.unparent();
         }
     });
 }
 
-/// Shows `text` in a non-interactive popover anchored directly below `cell`
-/// (with automatic GTK flip above when near the bottom edge of the window).
-fn show_infotip_below(cell: &gtk::Widget, text: &str) {
-    hide_infotip();
+/// Truncates overly long lines (e.g. cut-short filenames) so the infotip
+/// stays compact and never pushes Type / Size / Date modified out of view.
+fn compact_infotip_text(text: &str) -> String {
+    let mut lines = text.lines();
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let count = first.chars().count();
+    let trimmed_first = if count > MAX_INFOTIP_NAME_CHARS {
+        let kept: String = first.chars().take(MAX_INFOTIP_NAME_CHARS - 1).collect();
+        format!("{kept}…")
+    } else {
+        first.to_owned()
+    };
+    let rest: Vec<&str> = lines.collect();
+    if rest.is_empty() {
+        trimmed_first
+    } else {
+        format!("{trimmed_first}\n{}", rest.join("\n"))
+    }
+}
+
+/// Finds the enclosing scroll viewport (or root window) so the infotip stays
+/// strictly inside the visible app view.
+fn enclosing_viewport(cell: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut cur = cell.parent();
+    while let Some(widget) = cur {
+        if widget.is::<gtk::ScrolledWindow>() {
+            return Some(widget);
+        }
+        cur = widget.parent();
+    }
+    cell.root().map(|root| root.upcast())
+}
+
+/// Shows `text` in a non-interactive popover anchored directly below `cell`,
+/// flipping above or clamping to the visible app viewport when near an edge.
+/// No-ops when the exact same popover is already visible for `cell` so pointer
+/// motion never flickers or redraws it.
+fn show_infotip_below(cell: &gtk::Widget, raw_text: &str) {
     if !cell.is_mapped() || cell.width() <= 0 || cell.height() <= 0 {
         return;
     }
-    let label = gtk::Label::builder().label(text).xalign(0.0).wrap(false).build();
+    let text = compact_infotip_text(raw_text);
+    let already_shown = ACTIVE_INFOTIP.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|active| {
+            active.popover.is_visible()
+                && active.anchor.upgrade().as_ref() == Some(cell)
+                && active.text == text
+        })
+    });
+    if already_shown {
+        return;
+    }
+    hide_infotip();
+
+    let cell_w = cell.width();
+    let cell_h = cell.height();
+    #[allow(clippy::cast_precision_loss)]
+    let line_count = text.lines().count().max(1) as f32;
+    let est_height = (line_count * 20.0 + 26.0).clamp(56.0, 140.0);
+
+    let mut position = gtk::PositionType::Bottom;
+    let mut point = gtk::gdk::Rectangle::new(0, 0, cell_w, cell_h);
+
+    if let Some(viewport) = enclosing_viewport(cell) {
+        if let Some(bounds) = cell.compute_bounds(&viewport) {
+            #[allow(clippy::cast_precision_loss)]
+            let vw = viewport.width() as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let vh = viewport.height() as f32;
+            let vis_left = bounds.x().max(0.0);
+            let vis_right = (bounds.x() + bounds.width()).min(vw);
+            let vis_top = bounds.y().max(0.0);
+            let vis_bottom = (bounds.y() + bounds.height()).min(vh);
+
+            let room_below = (vh - vis_bottom).max(0.0);
+            let room_above = vis_top.max(0.0);
+
+            #[allow(clippy::cast_possible_truncation)]
+            let local_x = ((vis_left - bounds.x()).round() as i32).clamp(0, cell_w.saturating_sub(1));
+            #[allow(clippy::cast_possible_truncation)]
+            let local_w = ((vis_right - vis_left).round() as i32).clamp(1, cell_w - local_x);
+            #[allow(clippy::cast_possible_truncation)]
+            let local_top = ((vis_top - bounds.y()).round() as i32).clamp(0, cell_h.saturating_sub(1));
+            #[allow(clippy::cast_possible_truncation)]
+            let local_bottom = ((vis_bottom - bounds.y()).round() as i32).clamp(local_top + 1, cell_h);
+
+            if room_below >= est_height {
+                position = gtk::PositionType::Bottom;
+                point = gtk::gdk::Rectangle::new(local_x, local_top, local_w, local_bottom - local_top);
+            } else if room_above >= est_height {
+                position = gtk::PositionType::Top;
+                point = gtk::gdk::Rectangle::new(local_x, local_top, local_w, local_bottom - local_top);
+            } else {
+                // Tile fills most of the viewport: anchor near the visible bottom inside the view.
+                position = gtk::PositionType::Top;
+                point = gtk::gdk::Rectangle::new(local_x, local_bottom.saturating_sub(2), local_w, 2);
+            }
+        }
+    }
+
+    let label = gtk::Label::builder()
+        .label(&text)
+        .xalign(0.0)
+        .width_chars(INFOTIP_WIDTH_CHARS)
+        .max_width_chars(INFOTIP_WIDTH_CHARS)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .lines(5)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
     let popover = gtk::Popover::builder()
         .child(&label)
         .autohide(false)
         .has_arrow(false)
         .can_focus(false)
         .can_target(false)
-        .position(gtk::PositionType::Bottom)
+        .position(position)
         .css_classes(["ox-infotip"])
         .build();
     popover.set_parent(cell);
-    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(0, 0, cell.width(), cell.height())));
+    popover.set_pointing_to(Some(&point));
     popover.popup();
+
+    let anchor = gtk::glib::WeakRef::new();
+    anchor.set(Some(cell));
     ACTIVE_INFOTIP.with(|slot| {
-        *slot.borrow_mut() = Some(popover);
+        *slot.borrow_mut() = Some(ActiveInfotip {
+            popover,
+            anchor,
+            text,
+        });
     });
 }
 
@@ -158,11 +282,11 @@ pub(crate) fn show_row_tooltip(
                 let matches = slot
                     .borrow()
                     .as_ref()
-                    .is_some_and(|p| p.parent().as_ref() == Some(cell.upcast_ref()));
+                    .is_some_and(|a| a.anchor.upgrade().as_ref() == Some(cell.upcast_ref()));
                 if matches {
-                    if let Some(popover) = slot.borrow_mut().take() {
-                        popover.popdown();
-                        popover.unparent();
+                    if let Some(active) = slot.borrow_mut().take() {
+                        active.popover.popdown();
+                        active.popover.unparent();
                     }
                 }
             });

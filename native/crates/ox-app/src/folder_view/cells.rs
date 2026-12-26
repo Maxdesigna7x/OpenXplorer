@@ -380,9 +380,54 @@ impl FileCell {
         if imp.icon_size.replace(icon_size) == icon_size {
             return;
         }
-        imp.custom_icon.set_size_request(icon_size, icon_size);
+        if imp.is_tile.get() {
+            if let Some(paintable) = imp.custom_icon.paintable() {
+                self.fit_custom_icon_for_tile(&paintable);
+            } else {
+                imp.custom_icon.set_size_request(icon_size, icon_size);
+            }
+        } else {
+            imp.custom_icon.set_size_request(icon_size, icon_size);
+        }
         if let Some(folder_picture) = imp.folder_picture.get() {
             folder_picture.place_on_icon(icon_size);
+        }
+    }
+
+    /// Shows `paintable` in `custom_icon`, sizing widescreen/portrait thumbnails
+    /// to their fitted aspect ratio in icon tiles so `Align::End` anchors them
+    /// flush above the filename text, matching Windows 11 Explorer.
+    pub(super) fn show_custom_paintable(&self, paintable: &impl IsA<gtk::gdk::Paintable>) {
+        let imp = self.imp();
+        if imp.is_tile.get() {
+            self.fit_custom_icon_for_tile(paintable.upcast_ref());
+        } else {
+            let size = imp.icon_size.get();
+            imp.custom_icon.set_size_request(size, size);
+        }
+        imp.custom_icon.set_paintable(Some(paintable));
+        imp.custom_icon.set_visible(true);
+        imp.image.set_opacity(0.0);
+    }
+
+    /// Sizes `custom_icon` to the fitted `(w, h)` of `paintable` within the
+    /// tile's `icon_size` square so non-square thumbnails sit at the bottom.
+    fn fit_custom_icon_for_tile(&self, paintable: &gtk::gdk::Paintable) {
+        let imp = self.imp();
+        let size = imp.icon_size.get().max(1);
+        let iw = paintable.intrinsic_width();
+        let ih = paintable.intrinsic_height();
+        if iw > 0 && ih > 0 {
+            let (fw, fh) = if iw >= ih {
+                let h = ((f64::from(size) * f64::from(ih)) / f64::from(iw)).round() as i32;
+                (size, h.clamp(1, size))
+            } else {
+                let w = ((f64::from(size) * f64::from(iw)) / f64::from(ih)).round() as i32;
+                (w.clamp(1, size), size)
+            };
+            imp.custom_icon.set_size_request(fw, fh);
+        } else {
+            imp.custom_icon.set_size_request(size, size);
         }
     }
 
@@ -782,7 +827,9 @@ impl FileCell {
         imp.is_tile.set(true);
         imp.icon_frame.set_halign(gtk::Align::Fill);
         imp.image.set_halign(gtk::Align::Center);
+        imp.image.set_valign(gtk::Align::End);
         imp.custom_icon.set_halign(gtk::Align::Center);
+        imp.custom_icon.set_valign(gtk::Align::End);
         imp.check.set_halign(gtk::Align::Start);
         imp.check.set_valign(gtk::Align::Start);
         imp.check.add_css_class("on-icon");
