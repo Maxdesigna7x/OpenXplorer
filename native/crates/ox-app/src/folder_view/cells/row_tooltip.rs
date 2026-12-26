@@ -12,6 +12,7 @@
 //! text is worked out when the tooltip is asked for, from the item the
 //! cell shows then and whether the window searches then.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -90,6 +91,48 @@ pub(crate) enum TooltipCell {
     Column,
 }
 
+thread_local! {
+    /// Active item infotip popover positioned directly below the hovered item
+    /// so it never covers the item's icon or filename.
+    static ACTIVE_INFOTIP: RefCell<Option<gtk::Popover>> = const { RefCell::new(None) };
+}
+
+/// Dismisses any currently visible item infotip popover and detaches it from
+/// its anchor widget.
+fn hide_infotip() {
+    ACTIVE_INFOTIP.with(|slot| {
+        if let Some(popover) = slot.borrow_mut().take() {
+            popover.popdown();
+            popover.unparent();
+        }
+    });
+}
+
+/// Shows `text` in a non-interactive popover anchored directly below `cell`
+/// (with automatic GTK flip above when near the bottom edge of the window).
+fn show_infotip_below(cell: &gtk::Widget, text: &str) {
+    hide_infotip();
+    if !cell.is_mapped() || cell.width() <= 0 || cell.height() <= 0 {
+        return;
+    }
+    let label = gtk::Label::builder().label(text).xalign(0.0).wrap(false).build();
+    let popover = gtk::Popover::builder()
+        .child(&label)
+        .autohide(false)
+        .has_arrow(false)
+        .can_focus(false)
+        .can_target(false)
+        .position(gtk::PositionType::Bottom)
+        .css_classes(["ox-infotip"])
+        .build();
+    popover.set_parent(cell);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(0, 0, cell.width(), cell.height())));
+    popover.popup();
+    ACTIVE_INFOTIP.with(|slot| {
+        *slot.borrow_mut() = Some(popover);
+    });
+}
+
 /// Gives `cell`, one of the cells registered in `owners`, the tooltip
 /// `own_tooltip` gives for its item, else what [`tooltip_text`] says.
 pub(crate) fn show_row_tooltip(
@@ -100,7 +143,32 @@ pub(crate) fn show_row_tooltip(
 ) {
     let owners = Rc::clone(owners);
     cell.set_has_tooltip(true);
-    cell.connect_query_tooltip(move |cell, _, _, _, tooltip| {
+    if kind == TooltipCell::Item {
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_leave(|_| hide_infotip());
+        cell.add_controller(motion);
+        let click = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        click.connect_pressed(|_, _, _, _| hide_infotip());
+        cell.add_controller(click);
+        cell.connect_unmap(|cell| {
+            ACTIVE_INFOTIP.with(|slot| {
+                let matches = slot
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| p.parent().as_ref() == Some(cell.upcast_ref()));
+                if matches {
+                    if let Some(popover) = slot.borrow_mut().take() {
+                        popover.popdown();
+                        popover.unparent();
+                    }
+                }
+            });
+        });
+    }
+    cell.connect_query_tooltip(move |cell, _, _, keyboard_mode, tooltip| {
         let Some(item) = owners.item_of(cell) else {
             return false;
         };
@@ -112,7 +180,12 @@ pub(crate) fn show_row_tooltip(
         let Some(text) = tooltip_text(row, kind, &item, own_tooltip(&item), cut_short) else {
             return false;
         };
+        if kind == TooltipCell::Item && !keyboard_mode {
+            show_infotip_below(cell.upcast_ref(), &text);
+            return false;
+        }
         tooltip.set_text(Some(&text));
+        tooltip.set_tip_area(&gtk::gdk::Rectangle::new(0, 0, cell.width(), cell.height()));
         true
     });
 }

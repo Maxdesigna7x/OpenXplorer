@@ -42,6 +42,10 @@ flowbox.drive-tiles > flowboxchild:hover { background-color: @ox_item_hover; }
 flowbox.drive-tiles > flowboxchild:active { background-color: @ox_item_selected; }
 flowbox.drive-tiles > flowboxchild:selected { background-color: @ox_item_selected; color: @ox_text; }
 flowbox.drive-tiles > flowboxchild:selected:hover { background-color: @ox_item_selected_hover; }
+flowbox.drive-tiles > flowboxchild:focus:not(:focus-visible) {
+  outline: 1px solid @ox_item_focus_outer;
+  outline-offset: -1px;
+}
 flowbox.drive-tiles > flowboxchild:focus-visible {
   outline: 2px solid @ox_item_focus_outer;
   outline-offset: -2px;

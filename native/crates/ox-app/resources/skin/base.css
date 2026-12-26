@@ -172,11 +172,15 @@ window.ox scrollbar.horizontal:not(.overlay-indicator) slider { min-height: 8px;
 window.ox scrollbar.overlay-indicator.hovering > range > trough { background-color: @ox_scrollbar_trough; }
 
 /* ---- Tooltips (§4.10, E04) ---- */
-tooltip.background {
+tooltip.background,
+popover.ox-infotip > contents {
   background-color: @ox_tooltip;
   color: @ox_text;
   border: 1px solid @ox_flyout_stroke;
   border-radius: 4px;
   padding: 6px 9px 8px 9px;
   box-shadow: 0 0 2px @ox_shadow_ambient, 0 8px 16px @ox_shadow_key;
+}
+popover.ox-infotip {
+  margin-top: 4px;
 }

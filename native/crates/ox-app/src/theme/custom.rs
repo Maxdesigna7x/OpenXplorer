@@ -52,6 +52,9 @@ pub(super) fn stylesheet(options: &AppearanceOptions, appearance: Appearance) ->
             gridview.files.tiles > child > .item-cell:not(.group-slot),
             gridview.files.content > child > .item-cell:not(.group-slot),
             columnview.files > listview > row, .sidebar listview.places > row,
+            flowbox.drive-tiles > flowboxchild,
+            flowbox.home-tiles > flowboxchild,
+            flowbox.home-rows > flowboxchild,
             popover.ox-menu > contents, popover.menu.ox-menu > contents,
             popover.ox-menu list > row, popover.menu.ox-menu modelbutton
             {{ border-radius: {radius}px; }}
