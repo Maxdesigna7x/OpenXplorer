@@ -72,12 +72,13 @@ pub(super) struct Providers {
 }
 
 impl Providers {
-    /// Forces GTK's built-in theme on `display` and adds the skin over it:
-    /// the light palette at the default text size and normal contrast.
-    pub(super) fn install(display: &gdk::Display) -> Self {
+    /// Forces GTK's built-in theme on `display` and adds the skin over it
+    /// starting in `appearance`, so dark mode does not load Light then Dark.
+    pub(super) fn install_for(display: &gdk::Display, appearance: Appearance) -> Self {
         let settings = gtk::Settings::for_display(display);
         force_builtin_theme(&settings);
-        let providers = Self::starting(Some(settings));
+        settings.set_gtk_application_prefer_dark_theme(appearance == Appearance::Dark);
+        let providers = Self::starting(Some(settings), appearance);
         add_to_display(display, &provider_with(stylesheets::RULES), Layer::Rules);
         add_to_display(display, &provider_with(&icons::tint_stylesheet()), Layer::Rules);
         add_to_display(display, &providers.text_size, Layer::TextSize);
@@ -93,16 +94,16 @@ impl Providers {
     /// window shows.
     #[cfg(test)]
     pub(super) fn detached() -> Self {
-        Self::starting(None)
+        Self::starting(None, Appearance::Light)
     }
 
-    /// The providers loaded with what a skin starts with: the light
-    /// palette, the default text size and no high-contrast rules. Drawing
+    /// The providers loaded with what a skin starts with: the palette of
+    /// `appearance`, the default text size and no high-contrast rules. Drawing
     /// a palette switches the dark variant of `settings`, when given.
-    fn starting(settings: Option<gtk::Settings>) -> Self {
+    fn starting(settings: Option<gtk::Settings>, appearance: Appearance) -> Self {
         Self {
             settings,
-            palette: provider_with(stylesheets::palette(Appearance::Light)),
+            palette: provider_with(stylesheets::palette(appearance)),
             text_size: provider_with(&css_for_text_size(TextSize::DEFAULT)),
             accent: provider_with(""),
             high_contrast: provider_with(""),

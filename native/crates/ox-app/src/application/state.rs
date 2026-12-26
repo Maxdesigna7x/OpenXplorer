@@ -126,7 +126,7 @@ impl AppState {
         // Installing the skin forces GTK's dark preference off, so it is
         // read first.
         let gtk_preference = system::gtk_preference(&display);
-        let skin = Skin::install(&display);
+        let skin = Skin::install_for(&display, settings.data().preferences.theme, gtk_preference);
         Some(Self::with_skin(app, skin, gtk_preference, settings))
     }
 
@@ -145,10 +145,25 @@ impl AppState {
         let clock_setting = ClockSetting::follow();
         crate::window::install_accelerators(app);
         let context = AppContext::new(skin, settings);
+        // Defer background search-cache thread startup and bookmark export
+        // until after the first window paints so cold startup stays fast.
+        #[cfg(test)]
         context.start_search_cache(CacheLocation::UserCache);
-        // Tests mirror pins into temporary lists only, never the user's.
         #[cfg(not(test))]
-        context.export_pins_to(ox_core::places::bookmarks_file(&host_config_dir()));
+        glib::idle_add_local_full(
+            glib::Priority::LOW,
+            glib::clone!(
+                #[weak]
+                context,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    context.start_search_cache(CacheLocation::UserCache);
+                    context.export_pins_to(ox_core::places::bookmarks_file(&host_config_dir()));
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
         attach_desktop_integration(app, &context);
         Self {
             context,

@@ -563,6 +563,7 @@ fn newest_trashed_by_path(
 }
 
 /// The newest of `items` deleted from `original_path` since `since`.
+#[cfg(test)]
 fn newest_trashed_from<'a>(
     items: &'a [RecycledItem],
     original_path: &Path,

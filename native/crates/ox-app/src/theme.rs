@@ -117,10 +117,22 @@ impl Skin {
     /// stylesheets and the app's bundled icons. It also keeps the pointer's
     /// cursors drawable when the desktop names a missing cursor theme
     /// ([`cursor_theme`]).
+    #[cfg(test)]
     pub(crate) fn install(display: &gdk::Display) -> Self {
+        Self::install_for(display, Theme::Light, Appearance::Light)
+    }
+
+    /// [`Self::install`] starting directly in `theme` / `desktop`, avoiding a
+    /// second palette reload on dark desktops during cold startup.
+    pub(crate) fn install_for(display: &gdk::Display, theme: Theme, desktop: Appearance) -> Self {
         icons::register(display);
         cursor_theme::follow(display);
-        Self::with_providers(Providers::install(display))
+        let appearance = theme.appearance(desktop);
+        let skin = Self::with_providers(Providers::install_for(display, appearance));
+        skin.imp().theme.set(theme);
+        skin.imp().desktop_appearance.set(desktop);
+        skin.imp().appearance.set(appearance);
+        skin
     }
 
     /// A skin on no display, for tests that watch what windows connect to

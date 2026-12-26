@@ -258,7 +258,22 @@ impl BrowserWindow {
         window.connect_signals();
         window.connect_settings_page();
         window.watch_environment();
-        window.watch_recycle_bin();
+        // Defer GVfs trash:/// monitor creation and initial Recycle Bin count
+        // until after the first frame paints so cold startup avoids blocking on
+        // gvfsd-trash D-Bus activation.
+        glib::idle_add_local_full(
+            glib::Priority::LOW,
+            glib::clone!(
+                #[weak]
+                window,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    window.watch_recycle_bin();
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
         window.apply_preferences();
         window.install_sidebar_resizer();
         window.install_day_changes();
