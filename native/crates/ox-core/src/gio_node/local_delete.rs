@@ -44,24 +44,18 @@ use crate::transfer::{
     MAX_DEPTH, PRIVATE_DIRECTORY_MODE, STAGING_LEVELS,
 };
 
-/// Minimum total entries in a folder before spawning scoped worker threads.
-/// Smaller folders stay on the calling thread with zero thread-spawn overhead.
-const PARALLEL_ENTRY_THRESHOLD: usize = 64;
-
 /// Minimum sibling subdirectories in a folder before distributing their
-/// subtrees across scoped worker threads.
+/// subtrees across scoped worker threads. Flat leaf files inside a single
+/// directory are unlinked sequentially to avoid Linux VFS directory `i_rwsem`
+/// lock contention across worker threads.
 const PARALLEL_DIR_THRESHOLD: usize = 4;
 
 /// Upper bound on concurrent deletion workers on non-rotational storage.
-const MAX_PARALLEL_WORKERS: usize = 4;
+const MAX_PARALLEL_WORKERS: usize = 8;
 
 /// Number of leaf entries each worker claims per atomic fetch when a folder
-/// contains no subdirectories, keeping atomic contention negligible.
+/// contains subdirectories and leaf entries, keeping atomic contention low.
 const LEAF_BATCH_SIZE: usize = 16;
-
-/// Scheduling niceness applied best-effort to spawned deletion worker threads
-/// so foreground UI and interactive I/O stay responsive.
-const WORKER_NICE: i32 = 10;
 
 /// Returns `true` when Linux sysfs reports that block device `(major, minor)`
 /// is backed by rotational (HDD) media. Falls back to `false` (SSD / virtual
@@ -105,13 +99,18 @@ pub(super) fn delete_tree(
     guard: Option<&WriteGuard>,
 ) -> Result<(), TransferError> {
     cancel.check()?;
-    refuse_mounts_in(path)?;
+    let enter_root = kind.is_none_or(|kind| kind == NodeKind::Directory);
+    // Only a directory can contain a nested mount point; a file or symlink
+    // bind-mount is still refused at `depth == 0` by `require_same_drive`.
+    if enter_root {
+        refuse_mounts_in(path)?;
+    }
     let mut deletion = Deletion {
         cancel: Some(cancel),
         guard,
         max_depth: MAX_DEPTH,
         folders: FolderAccess::AsFound,
-        enter_root: kind.is_none_or(|kind| kind == NodeKind::Directory),
+        enter_root,
         root_identity: None,
         drive: None,
         parallel_workers: 1,
@@ -334,7 +333,9 @@ impl Deletion<'_> {
         })?;
         let parent_folder = open_parent(parent)?;
         self.drive = Some(mount_of(parent_folder.as_fd(), c"", AtFlags::EMPTY_PATH)?);
-        self.parallel_workers = parallel_worker_count(self.drive);
+        if self.enter_root {
+            self.parallel_workers = parallel_worker_count(self.drive);
+        }
         self.delete_at(parent_folder.as_fd(), name, path, 0)
     }
 
@@ -465,9 +466,9 @@ impl Deletion<'_> {
             }
             entries.push(child_name.to_os_string());
         }
-        let use_parallel = entries.len() >= PARALLEL_ENTRY_THRESHOLD || dir_count >= PARALLEL_DIR_THRESHOLD;
+        let use_parallel = dir_count >= PARALLEL_DIR_THRESHOLD;
         if use_parallel {
-            self.delete_entries_parallel(pinned, &entries, dir_count > 0)
+            self.delete_entries_parallel(pinned, &entries, true)
         } else {
             for child_name in &entries {
                 check_cancelled(self.cancel)?;
@@ -501,41 +502,36 @@ impl Deletion<'_> {
 
         thread::scope(|scope| {
             for _ in 0..worker_count {
-                scope.spawn(|| {
-                    // Best-effort lower scheduling priority on spawned worker
-                    // threads only; never alters the caller thread's priority.
-                    let _ = rustix::process::setpriority_process(None, WORKER_NICE);
-                    loop {
+                scope.spawn(|| loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let start = next_index.fetch_add(batch_size, Ordering::Relaxed);
+                    if start >= entries.len() {
+                        break;
+                    }
+                    let end = (start + batch_size).min(entries.len());
+                    for child_name in &entries[start..end] {
                         if failed.load(Ordering::Relaxed) {
-                            break;
+                            return;
                         }
-                        let start = next_index.fetch_add(batch_size, Ordering::Relaxed);
-                        if start >= entries.len() {
-                            break;
-                        }
-                        let end = (start + batch_size).min(entries.len());
-                        for child_name in &entries[start..end] {
-                            if failed.load(Ordering::Relaxed) {
-                                return;
+                        let step = check_cancelled(worker_deletion.cancel)
+                            .and_then(|()| require_still_named(pinned.parent, pinned.name, pinned.opened))
+                            .and_then(|()| {
+                                worker_deletion.delete_at(
+                                    pinned.folder,
+                                    child_name,
+                                    &pinned.path.join(child_name),
+                                    pinned.depth + 1,
+                                )
+                            });
+                        if let Err(err) = step {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut slot = first_error.lock().unwrap_or_else(PoisonError::into_inner);
+                            if slot.is_none() {
+                                *slot = Some(err);
                             }
-                            let step = check_cancelled(worker_deletion.cancel)
-                                .and_then(|()| require_still_named(pinned.parent, pinned.name, pinned.opened))
-                                .and_then(|()| {
-                                    worker_deletion.delete_at(
-                                        pinned.folder,
-                                        child_name,
-                                        &pinned.path.join(child_name),
-                                        pinned.depth + 1,
-                                    )
-                                });
-                            if let Err(err) = step {
-                                failed.store(true, Ordering::Relaxed);
-                                let mut slot = first_error.lock().unwrap_or_else(PoisonError::into_inner);
-                                if slot.is_none() {
-                                    *slot = Some(err);
-                                }
-                                return;
-                            }
+                            return;
                         }
                     }
                 });

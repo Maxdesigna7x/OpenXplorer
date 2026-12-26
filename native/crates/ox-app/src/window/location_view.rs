@@ -257,6 +257,10 @@ impl BrowserWindow {
         // A ZIP opened like a folder is neither pinned nor searched: its
         // location is the app's own, and search reads real folders.
         self.set_action_enabled(WindowAction::PinFolder, !on_page && !in_zip);
+        self.set_action_enabled(
+            WindowAction::OpenTerminal,
+            VirtualPlace::from_uri(uri).is_none() && !in_zip && !location::is_smb_server(uri),
+        );
         self.render_address(uri);
         let search = self.search_box();
         search.set_folder_title(&title);

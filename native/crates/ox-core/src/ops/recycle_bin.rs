@@ -270,14 +270,33 @@ pub(super) fn restore_item(uri: &str, context: &OperationContext) -> Result<Stri
             &[("name", &entry.name)],
         )));
     };
-    put_back(&item, &original_path, context)
+    put_back(&item, &original_path, None, context)
 }
 
 /// Moves `item` out of the Recycle Bin to `original_path`, never
 /// overwriting, and returns the restored item's URI.
-fn put_back(item: &gio::File, original_path: &Path, context: &OperationContext) -> Result<String, OpsError> {
+fn put_back(
+    item: &gio::File,
+    original_path: &Path,
+    stored: Option<&super::recycle_bin_storage::StoredItem>,
+    context: &OperationContext,
+) -> Result<String, OpsError> {
     let target = gio::File::for_path(original_path);
     let taken = || name_taken_in_original_folder(original_path);
+    if let Some(stored) = stored {
+        let source = GioNode::new(&crate::location::file_uri(&stored.file));
+        let destination = GioNode::from_file(target.clone());
+        context
+            .protection
+            .check_tree(&source, &destination, &context.cancel, SourceChange::Kept)?;
+        if unless_cancelled(&context.cancel, || destination.exists(Some(&context.cancel)))? {
+            return Err(taken());
+        }
+        recreate_original_folder(&target, context)?;
+        if stored.put_back(original_path) {
+            return Ok(target.uri().to_string());
+        }
+    }
     move_out(item, &target, context, taken, |target| {
         recreate_original_folder(target, context)
     })
@@ -438,9 +457,10 @@ pub(crate) fn find_trashed_since(
     cancel: &Cancellation,
 ) -> Result<Vec<Option<String>>, OpsError> {
     let items = listing_holding(original_paths, since, cancel)?;
+    let newest = newest_trashed_by_path(&items, since);
     Ok(original_paths
         .iter()
-        .map(|path| newest_trashed_from(&items, path, since).map(|item| item.uri.clone()))
+        .map(|path| newest.get(path.as_path()).map(|item| item.uri.clone()))
         .collect())
 }
 
@@ -452,7 +472,17 @@ pub(crate) fn restore_found(
     found: &[Option<String>],
     context: &OperationContext,
 ) -> TransferResult {
+    use super::recycle_bin_storage::{listed_targets, stored_target, LISTED_FROM};
     let mut result = TransferResult::default();
+    let targets = if original_paths.len() >= LISTED_FROM {
+        let Ok(targets) = listed_targets(&context.cancel) else {
+            result.cancelled = true;
+            return result;
+        };
+        targets
+    } else {
+        std::collections::HashMap::new()
+    };
     let mut questions = ItemQuestions::new(context, TransferMode::Move);
     for (index, (original_path, item)) in original_paths.iter().zip(found).enumerate() {
         let name = path_name(original_path);
@@ -462,7 +492,10 @@ pub(crate) fn restore_found(
             more_items: index + 1 < original_paths.len(),
         };
         let restore = || match item {
-            Some(uri) => put_back(&gio::File::for_uri(uri), original_path, context),
+            Some(uri) => {
+                let stored = targets.get(uri).and_then(|target| stored_target(target));
+                put_back(&gio::File::for_uri(uri), original_path, stored.as_ref(), context)
+            }
             None => Err(OpsError::NotFound(crate::i18n::gettext(
                 "It is no longer in the Recycle Bin.",
             ))),
@@ -490,16 +523,43 @@ fn listing_holding(
 ) -> Result<Vec<RecycledItem>, OpsError> {
     let mut items = list_recycle_bin_blocking(cancel)?;
     let mut relists = 0;
-    while relists < RELISTS
-        && original_paths
+    while relists < RELISTS && {
+        let newest = newest_trashed_by_path(&items, since);
+        original_paths
             .iter()
-            .any(|path| newest_trashed_from(&items, path, since).is_none())
-    {
+            .any(|path| !newest.contains_key(path.as_path()))
+    } {
         thread::sleep(RELIST_WAIT);
         items = list_recycle_bin_blocking(cancel)?;
         relists += 1;
     }
     Ok(items)
+}
+
+/// The newest of `items` deleted from each original path since `since`,
+/// indexed in a single pass so undoing thousands of trashed items is O(N).
+fn newest_trashed_by_path(
+    items: &[RecycledItem],
+    since: u64,
+) -> std::collections::HashMap<&Path, &RecycledItem> {
+    let mut newest: std::collections::HashMap<&Path, &RecycledItem> = std::collections::HashMap::new();
+    for item in items {
+        let (Some(path), Some(deleted_at)) = (item.original_path.as_deref(), item.deleted_at) else {
+            continue;
+        };
+        if deleted_at < since {
+            continue;
+        }
+        newest
+            .entry(path)
+            .and_modify(|known| {
+                if known.deleted_at <= Some(deleted_at) {
+                    *known = item;
+                }
+            })
+            .or_insert(item);
+    }
+    newest
 }
 
 /// The newest of `items` deleted from `original_path` since `since`.

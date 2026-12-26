@@ -146,7 +146,10 @@ impl BrowserWindow {
             uri: share.bookmark.uri.clone(),
             is_network: true,
         });
-        let items = self.folder_pane().model().selected_items();
+        let has_folder = self
+            .folder_pane()
+            .model()
+            .with_selected_items(|items| items.iter().any(|item| item.entry().is_dir));
         let (copy_refusal, shortcut_refusal) = {
             let operations = self.imp().file_operations.borrow();
             capacity_refusals(
@@ -161,7 +164,7 @@ impl BrowserWindow {
             documents: known(KnownFolder::Documents),
             mail: self.share_portal().is_some(),
             drives: removable.chain(network).collect(),
-            has_folder: items.iter().any(|item| item.entry().is_dir),
+            has_folder,
             copy_refusal,
             shortcut_refusal,
         }

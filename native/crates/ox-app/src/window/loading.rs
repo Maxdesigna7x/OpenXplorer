@@ -38,7 +38,6 @@ mod removed_folder;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -59,9 +58,8 @@ use super::session::TabId;
 use super::BrowserWindow;
 use mount_retry::MountRetry;
 
-/// Bound how many rows GTK builds and sorts in one turn of the main loop.
-const DETAILS_BATCH: usize = 16_384;
-const TILE_BATCH: usize = 512;
+/// `window/loading.rs`: delivers each enumerated batch directly to the model
+/// now that `SortedItems` sorts in pure Rust without incremental GTK stalls.
 
 /// Whether a change to the folder of a tab waits until the tab is shown:
 /// a background tab on a network share is not listed again, and so never
@@ -464,34 +462,8 @@ impl BrowserWindow {
             &start.uri,
             mode == LoadMode::Navigate && mount_retry == MountRetry::Allowed,
             async move |entries| {
-                let mut remaining = entries.into_iter();
-                // Always offer a chance to switch tabs after the first
-                // screenful. Only a foreground Details view benefits from
-                // sorting large runs. Keep tile and background work small.
-                let mut first = true;
-                while remaining.len() > TILE_BATCH && !batch_run.holds_rows() {
-                    let Some(window) = window.upgrade() else { return };
-                    let limit = if !first
-                        && window.imp().session.borrow().is_active(batch_run.tab)
-                        && window.folder_pane().view() == super::folder_pane::FolderView::Details
-                    {
-                        DETAILS_BATCH
-                    } else {
-                        TILE_BATCH
-                    };
-                    first = false;
-                    if remaining.len() <= limit {
-                        break;
-                    }
-                    if !window.append_listing_rows(&batch_run, remaining.by_ref().take(limit)) {
-                        return;
-                    }
-                    drop(window);
-                    // Input and drawing sources get a turn before more model work.
-                    glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, Duration::ZERO).await;
-                }
                 if let Some(window) = window.upgrade() {
-                    window.receive_batch(&batch_run, remaining.collect());
+                    window.receive_batch(&batch_run, entries);
                 }
             },
             glib::clone!(
@@ -521,16 +493,11 @@ impl BrowserWindow {
         let Some(store) = self.tab_store(run.tab) else {
             return false;
         };
-        let mut items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
-        // Give GTK a sorted run for the default order. The actual column,
-        // grouping and per-folder options stay with the existing sorter.
-        if items.len() >= 1024 {
-            items.sort_by(|a, b| {
-                b.entry()
-                    .is_dir
-                    .cmp(&a.entry().is_dir)
-                    .then_with(|| a.sort_name().key.natural_cmp(b.sort_name().key))
-            });
+        let items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
+        if items.iter().any(|item| item.entry().is_hidden) {
+            for pane in self.all_folder_panes() {
+                pane.model().expect_hidden_items(&store);
+            }
         }
         store.splice(store.n_items(), 0, &items);
         true
@@ -687,13 +654,14 @@ impl BrowserWindow {
             ox_core::entry::ThumbnailFlavor::Large.pixels(),
         );
         let model = pane.model();
-        let count = model.n_items();
-        let mut requests = Vec::new();
-        for pos in 0..count {
-            let Some(item) = model.item(pos) else { continue };
-            if let Some(request) = policy.request(item.entry(), pixels) {
-                requests.push(request);
-            }
+        let requests: Vec<_> = model.with_shown_items(|items| {
+            items
+                .iter()
+                .filter_map(|item| policy.request(item.entry(), pixels))
+                .collect()
+        });
+        if requests.is_empty() {
+            return;
         }
         let prefetch = crate::thumbnails::prefetch_folder(requests);
         self.imp().preview_prefetch.replace(prefetch);
@@ -735,27 +703,47 @@ impl BrowserWindow {
     /// one-level lookahead prefetching for the active local folder.
     fn cache_listed_store(&self, id: TabId, uri: &str) {
         let Some(store) = self.tab_store(id) else { return };
-        let entries: Vec<Entry> = store
-            .iter::<FileItem>()
-            .filter_map(Result::ok)
-            .map(|item| item.entry().clone())
-            .collect();
-        self.sidebar().seed_branch_folders(uri, &entries);
+        let count = store.n_items() as usize;
         let is_active = self.imp().session.borrow().is_active(id);
-        if is_active && uri.starts_with("file://") {
-            let show_hidden = self.sidebar().branch_options().show_hidden;
-            let subfolders: Vec<String> = entries
-                .iter()
-                .filter(|entry| {
-                    entry.kind == ox_core::entry::EntryKind::Directory
-                        && !entry.is_symlink
-                        && (show_hidden || !entry.is_hidden)
-                })
-                .map(|entry| entry.uri.clone())
-                .collect();
-            self.sidebar().prefetch_subfolders(subfolders);
+        let can_cache = super::directory_cache::DirectoryCache::accepts(uri, count);
+        let mut cached_entries = can_cache.then(|| Vec::with_capacity(count));
+        let mut dir_entries = (!can_cache).then(Vec::new);
+        let mut subfolders = (is_active && uri.starts_with("file://")).then(Vec::new);
+        let show_hidden = subfolders
+            .as_ref()
+            .is_some_and(|_| self.sidebar().branch_options().show_hidden);
+        for item in store.iter::<FileItem>().filter_map(Result::ok) {
+            let entry = item.entry();
+            if let Some(subs) = subfolders.as_mut() {
+                if entry.kind == ox_core::entry::EntryKind::Directory
+                    && !entry.is_symlink
+                    && (show_hidden || !entry.is_hidden)
+                {
+                    subs.push(entry.uri.clone());
+                }
+            }
+            if let Some(entries) = cached_entries.as_mut() {
+                entries.push(entry.clone());
+            } else if entry.kind == ox_core::entry::EntryKind::Directory {
+                if let Some(dirs) = dir_entries.as_mut() {
+                    dirs.push(entry.clone());
+                }
+            }
         }
-        self.imp().directory_cache.borrow_mut().put(uri, entries);
+        if let Some(entries) = cached_entries {
+            self.sidebar().seed_branch_folders(uri, &entries);
+            self.imp().directory_cache.borrow_mut().put(uri, entries);
+        } else {
+            if let Some(dirs) = dir_entries {
+                self.sidebar().seed_branch_folders(uri, &dirs);
+            }
+            self.imp().directory_cache.borrow_mut().invalidate(uri);
+        }
+        if let Some(subfolders) = subfolders {
+            if !subfolders.is_empty() {
+                self.sidebar().prefetch_subfolders(subfolders);
+            }
+        }
     }
 
     /// Records why a listing failed and stops watching a folder that cannot

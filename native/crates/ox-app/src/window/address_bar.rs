@@ -43,9 +43,6 @@ use crumb_strip::{CrumbStrip, CRUMB_CLASS, DIVIDER_CLASS};
 /// The location icon: 16 pixels (ui-spec.md §4.2; the web app's was 17).
 const ICON_SIZE: i32 = 16;
 
-/// The glyph of the edit chevron.
-const CHEVRON_GLYPH: i32 = 12;
-
 /// The CSS class of the crumb a drop would go into (DND-011).
 const CRUMB_DROP_CLASS: &str = "file-drop-active";
 
@@ -106,9 +103,9 @@ mod imp {
         /// The editable address.
         #[template_child]
         pub(super) entry: TemplateChild<gtk::Entry>,
-        /// The chevron that edits the address.
+        /// Opens the terminal in the displayed folder.
         #[template_child]
-        pub(super) edit_button: TemplateChild<gtk::Button>,
+        pub(super) terminal_button: TemplateChild<gtk::Button>,
         /// The address stays editable text instead of crumbs (NAV-029).
         pub(super) always_editable: Cell<bool>,
         /// The typed history and completions under the entry
@@ -186,14 +183,14 @@ glib::wrapper! {
 }
 
 impl AddressBar {
-    /// Adds what the template cannot express: the glyphs, the chevrons'
+    /// Adds what the template cannot express: the glyphs, the buttons'
     /// actions, and the crumbs' click handling.
     fn finish_template(&self) {
         let imp = self.imp();
         icons::set_icon(&imp.icon, Icon::FileFolder, ICON_SIZE);
-        let chevron = icons::image(Icon::ChevronDown16, CHEVRON_GLYPH);
-        imp.edit_button.set_child(Some(&chevron));
-        WindowAction::AddressHistory.assign_to(&*imp.edit_button);
+        imp.terminal_button
+            .set_child(Some(&icons::image(Icon::WindowConsole, ICON_SIZE)));
+        WindowAction::OpenTerminal.assign_to(&*imp.terminal_button);
         self.add_strip_menus();
         self.edit_on_blank_click();
         self.add_crumb_clipboard_shortcuts();

@@ -28,7 +28,7 @@
 //! (Escape) and Invert selection act on the tiles of both groups, as in
 //! Windows 11's This PC ([`change_tile_selection`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::gio;
@@ -1015,6 +1015,185 @@ fn tile_boxes(page: &gtk::Box) -> impl Iterator<Item = gtk::FlowBox> {
 /// The class This PC's page carries once its drive tiles can be dragged.
 const DRIVE_DRAG_CLASS: &str = "drive-tiles-drag";
 
+/// The class This PC's page carries once its rubber-band selection gesture is attached.
+const RUBBER_BAND_CLASS: &str = "this-pc-rubber-band";
+
+/// How far the pointer moves before a press on blank space on This PC becomes
+/// a rubber-band selection rectangle.
+const BAND_THRESHOLD: f64 = 4.0;
+
+/// Active rubber-band drag state on This PC.
+#[derive(Debug)]
+struct LandingBand {
+    start: (f64, f64),
+    initial: std::collections::HashSet<String>,
+    mode: super::rubber_band::BandMode,
+    active: bool,
+}
+
+/// True when `(x, y)` on `page` is blank space (neither on a tile nor on a
+/// group heading button), so dragging there starts a rubber-band selection.
+fn is_landing_blank_space(page: &gtk::Box, x: f64, y: f64) -> bool {
+    let Some(picked) = page.pick(x, y, gtk::PickFlags::DEFAULT) else {
+        return true;
+    };
+    !std::iter::successors(Some(picked), WidgetExt::parent)
+        .take_while(|widget| widget != page.upcast_ref::<gtk::Widget>())
+        .any(|widget| {
+            widget.is::<gtk::FlowBoxChild>()
+                || (widget.is::<gtk::Button>() && widget.has_css_class("group-header"))
+        })
+}
+
+/// Applies the rubber-band rectangle `rect` (in `page` coordinates) to every
+/// visible tile across all This PC groups.
+fn apply_landing_band(page: &gtk::Box, band: &LandingBand, rect: &gtk::graphene::Rect) {
+    across_groups(|| {
+        for flow in tile_boxes(page) {
+            if !flow.is_visible() {
+                continue;
+            }
+            for child in tiles_in(&flow) {
+                if !child.is_visible() {
+                    continue;
+                }
+                let touched = child
+                    .compute_bounds(page)
+                    .is_some_and(|bounds| bounds.intersection(rect).is_some());
+                let key = child.widget_name();
+                let was_selected = band.initial.contains(key.as_str());
+                let should_select = match band.mode {
+                    super::rubber_band::BandMode::Replace => touched,
+                    super::rubber_band::BandMode::Add => was_selected || touched,
+                    super::rubber_band::BandMode::Toggle => was_selected ^ touched,
+                };
+                if should_select != child.is_selected() {
+                    if should_select {
+                        flow.select_child(&child);
+                    } else {
+                        flow.unselect_child(&child);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Shows or hides the folder pane's rubber-band overlay for `rect` (in `page`
+/// coordinates).
+fn show_landing_band(page: &gtk::Box, rect: Option<&gtk::graphene::Rect>) {
+    let Some(pane) = page
+        .ancestor(super::folder_pane::FolderPane::static_type())
+        .and_downcast::<super::folder_pane::FolderPane>()
+    else {
+        return;
+    };
+    let Some(rect) = rect else {
+        pane.show_rubber_band(page.upcast_ref(), None);
+        return;
+    };
+    if let Some(scroller) = page.ancestor(gtk::ScrolledWindow::static_type()) {
+        if let Some(origin) = page.compute_point(&scroller, &rect.top_left()) {
+            let mapped = gtk::graphene::Rect::new(origin.x(), origin.y(), rect.width(), rect.height());
+            pane.show_rubber_band(&scroller, Some(&mapped));
+            return;
+        }
+    }
+    pane.show_rubber_band(page.upcast_ref(), Some(rect));
+}
+
+/// Lets dragging from blank space on This PC draw a rubber-band rectangle that
+/// selects tiles across groups (and clicking blank space clear selection).
+fn allow_rubber_band(page: &gtk::Box) {
+    if page.has_css_class(RUBBER_BAND_CLASS) {
+        return;
+    }
+    page.add_css_class(RUBBER_BAND_CLASS);
+    let state: Rc<RefCell<Option<LandingBand>>> = Rc::default();
+    let drag = gtk::GestureDrag::new();
+    drag.set_button(gtk::gdk::BUTTON_PRIMARY);
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+
+    let begin_state = Rc::clone(&state);
+    drag.connect_drag_begin(glib::clone!(
+        #[weak]
+        page,
+        move |drag, x, y| {
+            if !page.has_css_class(THIS_PC_CLASS) || !is_landing_blank_space(&page, x, y) {
+                drag.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
+            let modifiers = drag.current_event_state();
+            let mode = super::rubber_band::BandMode::from_modifiers(modifiers);
+            let initial = tile_boxes(&page)
+                .flat_map(|flow| flow.selected_children())
+                .map(|child| child.widget_name().to_string())
+                .collect();
+            begin_state.replace(Some(LandingBand {
+                start: (x, y),
+                initial,
+                mode,
+                active: false,
+            }));
+        }
+    ));
+
+    let update_state = Rc::clone(&state);
+    drag.connect_drag_update(glib::clone!(
+        #[weak]
+        page,
+        move |drag, dx, dy| {
+            let mut slot = update_state.borrow_mut();
+            let Some(band) = slot.as_mut() else { return };
+            if !band.active {
+                if dx.hypot(dy) < BAND_THRESHOLD {
+                    return;
+                }
+                band.active = true;
+                drag.set_state(gtk::EventSequenceState::Claimed);
+            }
+            let (sx, sy) = band.start;
+            let (ex, ey) = (sx + dx, sy + dy);
+            #[expect(clippy::cast_possible_truncation, reason = "pixel coordinates")]
+            let rect = gtk::graphene::Rect::new(
+                sx.min(ex) as f32,
+                sy.min(ey) as f32,
+                (sx - ex).abs() as f32,
+                (sy - ey).abs() as f32,
+            );
+            show_landing_band(&page, Some(&rect));
+            apply_landing_band(&page, band, &rect);
+        }
+    ));
+
+    let end_state = Rc::clone(&state);
+    drag.connect_drag_end(glib::clone!(
+        #[weak]
+        page,
+        move |_, _, _| {
+            let ended = end_state.take();
+            show_landing_band(&page, None);
+            if let Some(band) = ended {
+                if !band.active && band.mode == super::rubber_band::BandMode::Replace {
+                    change_tile_selection(&page, SelectionChange::Clear);
+                }
+            }
+        }
+    ));
+
+    let cancel_state = Rc::clone(&state);
+    drag.connect_cancel(glib::clone!(
+        #[weak]
+        page,
+        move |_, _| {
+            cancel_state.take();
+            show_landing_band(&page, None);
+        }
+    ));
+
+    page.add_controller(drag);
+}
+
 /// The drive whose tile is at `x`, `y` of `page`, for a drag of it.
 fn drive_tile_at(page: &gtk::Box, x: f64, y: f64) -> Option<String> {
     let picked = page.pick(x, y, gtk::PickFlags::DEFAULT)?;
@@ -1255,6 +1434,7 @@ pub(super) fn render(
         Page::ThisPc => {
             body.add_css_class(THIS_PC_CLASS);
             allow_drive_drags(body);
+            allow_rubber_band(body);
             if !body.has_css_class("quick-access-initialized") {
                 body.add_css_class("quick-access-initialized");
                 if !quick_access_expanded {
@@ -1306,6 +1486,70 @@ pub(super) fn tile_groups(body: &gtk::Box) -> Vec<(gtk::FlowBox, Vec<gtk::FlowBo
             (flow, tiles)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod rubber_band_tests {
+    use super::*;
+    use crate::test_support::harness::{wait_for_frames, Fixture, TestWindow};
+
+    #[gtk::test]
+    fn rubber_band_selects_and_toggles_tiles_on_this_pc() {
+        let fixture = Fixture::standard();
+        let test = TestWindow::open(&fixture.uri());
+        test.window.navigate(Page::ThisPc.uri()).expect("This PC");
+        wait_for_frames(&test.window, 3);
+        let page = test.window.folder_pane().landing();
+        assert!(page.has_css_class(RUBBER_BAND_CLASS));
+        let groups = tile_groups(page);
+        let (flow, tiles) = groups
+            .iter()
+            .find(|(flow, tiles)| flow.is_visible() && !tiles.is_empty())
+            .expect("This PC has at least one visible tile group");
+        let first = &tiles[0];
+        let bounds = first.compute_bounds(page).expect("tile bounds");
+        assert!(
+            !is_landing_blank_space(
+                page,
+                f64::from(bounds.x() + bounds.width() / 2.0),
+                f64::from(bounds.y() + bounds.height() / 2.0),
+            ),
+            "dragging from a tile itself is not blank space"
+        );
+        let band = LandingBand {
+            start: (0.0, 0.0),
+            initial: std::collections::HashSet::new(),
+            mode: super::super::rubber_band::BandMode::Replace,
+            active: true,
+        };
+        apply_landing_band(page, &band, &bounds);
+        assert!(first.is_selected(), "rubber band selects touched tile");
+        assert_eq!(flow.selected_children().len(), 1);
+
+        // Add mode keeps initial selection even when the band no longer touches it.
+        let far = gtk::graphene::Rect::new(0.0, 0.0, 1.0, 1.0);
+        let add = LandingBand {
+            start: (0.0, 0.0),
+            initial: [first.widget_name().to_string()].into_iter().collect(),
+            mode: super::super::rubber_band::BandMode::Add,
+            active: true,
+        };
+        apply_landing_band(page, &add, &far);
+        assert!(
+            first.is_selected(),
+            "Shift rubber band preserves initial selection"
+        );
+
+        // Toggle mode unselects the already-selected tile.
+        let toggle = LandingBand {
+            start: (0.0, 0.0),
+            initial: [first.widget_name().to_string()].into_iter().collect(),
+            mode: super::super::rubber_band::BandMode::Toggle,
+            active: true,
+        };
+        apply_landing_band(page, &toggle, &bounds);
+        assert!(!first.is_selected(), "Ctrl rubber band toggles selection");
+    }
 }
 
 #[cfg(test)]

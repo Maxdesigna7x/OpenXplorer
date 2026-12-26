@@ -10,7 +10,7 @@ use gtk::subclass::prelude::*;
 use ox_core::ops::OperationContext;
 use ox_core::transfer::Cancellation;
 
-pub(in crate::window) const MAX_JOBS: usize = 4;
+pub(in crate::window) const MAX_JOBS: usize = 8;
 
 #[derive(Debug)]
 pub(super) struct Job {
@@ -266,20 +266,21 @@ mod tests {
         test.window.panel_for_operation(&first.cancel).cancel();
         assert!(first.cancel.is_cancelled());
         assert!(!second.cancel.is_cancelled());
-        let third = test
-            .window
-            .begin_transfer("Copying", &["file:///tmp/three".into()], None)
-            .unwrap();
-        let fourth = test
-            .window
-            .begin_transfer("Copying", &["file:///tmp/four".into()], None)
-            .unwrap();
+        let mut extra = Vec::new();
+        for index in 2..super::MAX_JOBS {
+            let job = test
+                .window
+                .begin_transfer("Copying", &[format!("file:///tmp/job-{index}")], None)
+                .unwrap();
+            extra.push(job);
+        }
         assert!(test
             .window
-            .begin_transfer("Copying", &["file:///tmp/five".into()], None)
+            .begin_transfer("Copying", &["file:///tmp/overflow".into()], None)
             .is_none());
-        test.window.end_transfer(&third.cancel);
-        test.window.end_transfer(&fourth.cancel);
+        for job in &extra {
+            test.window.end_transfer(&job.cancel);
+        }
         test.window.end_transfer(&first.cancel);
         assert!(test.window.is_writing_files());
         assert!(test.window.begin_operation("Exclusive archive").is_none());

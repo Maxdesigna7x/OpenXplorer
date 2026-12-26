@@ -74,8 +74,7 @@ pub(crate) enum WindowAction {
     Refresh,
     /// Makes the address editable (Ctrl+L, Alt+D).
     Location,
-    /// Edits the address with the typed history listed (F4, the chevron;
-    /// NAV-043).
+    /// Edits the address with the typed history listed (F4; NAV-043).
     AddressHistory,
     /// Copies the current location as the address bar shows it.
     CopyAddress,

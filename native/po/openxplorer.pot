@@ -90,11 +90,7 @@ msgid "Views and sorting"
 msgstr ""
 
 #: crates/ox-app/resources/ui/address-bar.ui
-msgid "Edit location"
-msgstr ""
-
-#: crates/ox-app/resources/ui/address-bar.ui
-msgid "Edit location (Ctrl+L)"
+msgid "Open Terminal (Shift+F4)"
 msgstr ""
 
 #: crates/ox-app/resources/ui/brave-dialog.ui
@@ -5447,7 +5443,7 @@ msgstr ""
 msgid "Split view"
 msgstr ""
 
-#: crates/ox-app/src/window/command_bar/menus.rs
+#: crates/ox-app/src/window/command_bar/menus.rs crates/ox-core/src/integration/terminal/launch.rs
 msgid "Terminal"
 msgstr ""
 
@@ -7360,7 +7356,7 @@ msgstr ""
 msgid "Num {key}"
 msgstr ""
 
-#: crates/ox-app/src/window/shortcuts_window.rs
+#: crates/ox-app/resources/ui/address-bar.ui crates/ox-app/src/window/shortcuts_window.rs
 msgid "Open Terminal"
 msgstr ""
 

@@ -155,7 +155,7 @@ impl BrowserWindow {
         state.listed.replace(None);
     }
 
-    /// F4 and the chevron: edits the address with the typed history listed
+    /// F4: edits the address with the typed history listed
     /// below it, as Explorer's address drop-down.
     pub(super) fn edit_address_from_history(&self) {
         if !self.address_bar().is_typing() {

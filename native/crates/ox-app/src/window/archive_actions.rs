@@ -136,10 +136,18 @@ impl BrowserWindow {
     /// tab shows the inside of (ARC-026). A ZIP inside a ZIP is not one
     /// here: it has no file of its own to extract.
     fn selected_archive(&self) -> Option<ArchiveTarget> {
-        let selected = self.folder_pane().model().selected_items();
-        let one = match selected.as_slice() {
-            [item] if !is_archive_location(&item.entry().uri) => archive_target(item.entry()),
-            _ => None,
+        let model = self.folder_pane().model();
+        let one = if model.selected_count() == 1 {
+            model
+                .first_selected()
+                .and_then(|pos| model.item(pos))
+                .and_then(|item| {
+                    (!is_archive_location(&item.entry().uri))
+                        .then(|| archive_target(item.entry()))
+                        .flatten()
+                })
+        } else {
+            None
         };
         one.or_else(|| self.shown_zip())
     }

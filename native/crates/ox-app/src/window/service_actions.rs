@@ -56,23 +56,24 @@ impl BrowserWindow {
         if self
             .current_uri()
             .is_some_and(|uri| locations.is_snapshot_location(&uri))
-            || self
-                .folder_pane()
-                .model()
-                .selected_items()
-                .iter()
-                .any(|item| locations.is_snapshot_location(&item.entry().uri))
         {
             return Vec::new();
         }
-        self.folder_pane()
-            .model()
-            .selected_items()
-            .iter()
-            .filter_map(|item| {
+        let has_snapshot_roots = !locations.snapshot_roots.is_empty();
+        self.folder_pane().model().with_selected_items(|items| {
+            let mut result = Vec::with_capacity(items.len());
+            for item in items {
                 let entry = item.entry();
+                if item.address_facts().read_only_by_path
+                    && (has_snapshot_roots || locations.is_snapshot_location(&entry.uri))
+                {
+                    return Vec::new();
+                }
+                if has_snapshot_roots && locations.is_snapshot_location(&entry.uri) {
+                    return Vec::new();
+                }
                 if !entry.can_operate || entry.is_virtual {
-                    return None;
+                    continue;
                 }
                 let mime = if entry.is_dir {
                     "inode/directory".into()
@@ -82,9 +83,10 @@ impl BrowserWindow {
                         .clone()
                         .unwrap_or_else(|| "application/octet-stream".into())
                 };
-                Some((entry.uri.clone(), mime))
-            })
-            .collect()
+                result.push((entry.uri.clone(), mime));
+            }
+            result
+        })
     }
 
     pub(super) fn append_service_actions(&self, entries: &mut Vec<MenuEntry>, with_configure: bool) {

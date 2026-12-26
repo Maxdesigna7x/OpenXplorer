@@ -107,7 +107,7 @@ window.ox .navigation .nav-places > button { min-width: 34px; min-height: 34px; 
 .address button.crumb-overflow:dir(rtl) {
   background-image: -gtk-icontheme("ox-chevron-double-right-16-symbolic");
 }
-.address button.address-chevron { min-width: 22px; min-height: 24px; }
+.address button.address-terminal { min-width: 22px; min-height: 24px; }
 .address entry {
   border: none;
   background: none;

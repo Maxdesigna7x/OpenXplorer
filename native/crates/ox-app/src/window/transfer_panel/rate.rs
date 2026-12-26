@@ -93,8 +93,8 @@ impl Rate {
 /// What `bytes` say after `elapsed` running time, `recent` being the
 /// (running time, bytes) of the oldest recent report.
 fn reading(bytes: ByteProgress, elapsed: Duration, recent: (Duration, u64)) -> Reading {
-    let total = bytes.batch_size.filter(|total| *total >= bytes.batch_written);
-    let bytes_left = total.map(|total| total - bytes.batch_written);
+    let total = bytes.batch_size;
+    let bytes_left = total.map(|total| total.saturating_sub(bytes.batch_written));
     let settled = elapsed >= SETTLING && bytes.batch_written > 0;
     let average = settled
         .then(|| per_second(bytes.batch_written, elapsed))
@@ -284,5 +284,19 @@ mod tests {
             "Items remaining: 3 (5.0 MB processed)"
         );
         assert_eq!(items_text(24_850, None), "Items remaining: 24,850");
+    }
+
+    /// A file growing slightly while being copied clamps remaining bytes to 0
+    /// instead of dropping the total and reverting ETA to "Calculating…".
+    #[test]
+    fn written_past_measured_total_clamps_remaining_bytes_to_zero() {
+        let reading = reading(
+            bytes(9000, Some(8192)),
+            Duration::from_secs(2),
+            (Duration::ZERO, 0),
+        );
+        assert!(reading.knows_total);
+        assert_eq!(reading.bytes_left, Some(0));
+        assert_eq!(reading.time_left, Some(Duration::ZERO));
     }
 }

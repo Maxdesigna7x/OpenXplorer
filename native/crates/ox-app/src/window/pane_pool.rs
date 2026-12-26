@@ -25,6 +25,9 @@ pub(super) const POOL_CAPACITY: usize = 8;
 /// Number of extra lazy slots beyond the template `folder_pane`.
 pub(super) const EXTRA_POOL_SLOTS: usize = POOL_CAPACITY - 1;
 
+/// How long after a tab took its pane the next spare pane is made while idle.
+const SPARE_PANE_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Bookkeeping for the start-pane LRU pool.
 #[derive(Debug)]
 pub(super) struct PanePool {
@@ -40,6 +43,8 @@ pub(super) struct PanePool {
     lru: VecDeque<usize>,
     /// How many slots have been allocated so far (`1..=POOL_CAPACITY`).
     allocated: usize,
+    /// Whether an idle timer is already scheduled to pre-allocate a spare pane.
+    spare_scheduled: bool,
 }
 
 impl Default for PanePool {
@@ -53,6 +58,7 @@ impl Default for PanePool {
             slot_tabs: [None; POOL_CAPACITY],
             lru,
             allocated: 1,
+            spare_scheduled: false,
         }
     }
 }
@@ -87,6 +93,8 @@ impl BrowserWindow {
         let initial: FolderPane = imp.folder_pane.get();
         let stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::None)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
             .hexpand(true)
             .vexpand(true)
             .build();
@@ -166,21 +174,84 @@ impl BrowserWindow {
 
         if needs_init {
             let pane = FolderPane::new();
+            pane.set_visible(false);
             stack.add_child(&pane);
             let _ = imp.pooled_panes[slot - 1].set(pane);
             let pane_ref = self.pane_at_slot(slot);
             self.wire_pooled_pane(pane_ref);
         }
 
-        imp.active_start_slot.set(slot);
+        let previous_slot = imp.active_start_slot.replace(slot);
         let pane = self.pane_at_slot(slot);
+        if !pane.is_visible() {
+            pane.set_visible(true);
+        }
         if stack.visible_child().as_ref() != Some(pane.upcast_ref::<gtk::Widget>()) {
             stack.set_visible_child(pane);
         }
+        if previous_slot != slot {
+            self.pane_at_slot(previous_slot).set_visible(false);
+        }
+        self.prepare_spare_pane();
+    }
+
+    /// Pre-allocates one hidden spare pane while the window is idle when every
+    /// allocated slot is occupied, so opening the next tab finds a pane ready.
+    fn prepare_spare_pane(&self) {
+        let should_schedule = {
+            let mut pool = self.imp().pane_pool.borrow_mut();
+            let all_used =
+                pool.allocated < POOL_CAPACITY && (0..pool.allocated).all(|s| pool.slot_tabs[s].is_some());
+            if all_used && !pool.spare_scheduled {
+                pool.spare_scheduled = true;
+                true
+            } else {
+                false
+            }
+        };
+        if !should_schedule {
+            return;
+        }
+        gtk::glib::timeout_add_local_full(
+            SPARE_PANE_DELAY,
+            gtk::glib::Priority::LOW,
+            gtk::glib::clone!(
+                #[weak(rename_to = window)]
+                self,
+                #[upgrade_or]
+                gtk::glib::ControlFlow::Break,
+                move || {
+                    let imp = window.imp();
+                    let next = {
+                        let mut pool = imp.pane_pool.borrow_mut();
+                        pool.spare_scheduled = false;
+                        let all_used = pool.allocated < POOL_CAPACITY
+                            && (0..pool.allocated).all(|s| pool.slot_tabs[s].is_some());
+                        if all_used {
+                            let fresh = pool.allocated;
+                            pool.allocated += 1;
+                            pool.lru.push_back(fresh);
+                            pool.stack.clone().map(|stack| (fresh, stack))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((fresh, stack)) = next {
+                        let pane = FolderPane::new();
+                        pane.set_visible(false);
+                        stack.add_child(&pane);
+                        let _ = imp.pooled_panes[fresh - 1].set(pane);
+                        let pane_ref = window.pane_at_slot(fresh);
+                        window.wire_pooled_pane(pane_ref);
+                    }
+                    gtk::glib::ControlFlow::Break
+                }
+            ),
+        );
     }
 
     /// Detaches a closed tab from its pooled `FolderPane` and clears its
-    /// `ListStore` so the tab's items can be freed immediately.
+    /// `ListStore` on idle so closing a tab does not block the UI thread.
     pub(super) fn release_pooled_pane(&self, id: TabId) {
         let slot = {
             let mut pool = self.imp().pane_pool.borrow_mut();
@@ -190,8 +261,19 @@ impl BrowserWindow {
             pool.slot_tabs[slot] = None;
             slot
         };
-        let pane = self.pane_at_slot(slot);
-        pane.model().set_store(None);
+        gtk::glib::idle_add_local_once(gtk::glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move || {
+                let still_free = {
+                    let pool = window.imp().pane_pool.borrow();
+                    pool.slot_tabs[slot].is_none() && pool.active_slot != slot
+                };
+                if still_free {
+                    window.pane_at_slot(slot).model().set_store(None);
+                }
+            }
+        ));
     }
 
     /// Connects all per-pane window controllers, signals, and current

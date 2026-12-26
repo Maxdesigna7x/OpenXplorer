@@ -193,36 +193,49 @@ impl SortOrder {
 }
 
 /// A name or type label folded for natural ordering: decomposed, with
-/// combining accents removed and lower-cased.
+/// combining accents removed and lower-cased, then written so that its
+/// bytes order as its text does.
 ///
 /// Items compute their keys once, so sorting a large folder does not fold
-/// every name on every comparison. Keys compare with
-/// [`SortKey::natural_cmp`]; the type keeps raw text out of that
-/// comparison.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SortKey(String);
+/// every name on every comparison, and comparing two keys is comparing
+/// their bytes. In natural order runs of ASCII digits compare by numeric
+/// value, punctuation sorts before digits and digits before letters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct SortKey(Box<[u8]>);
 
 impl SortKey {
     /// The key of `text`.
     pub(crate) fn new(text: &str) -> Self {
+        // A few bytes more for the length of each run of digits.
+        let mut key = Vec::with_capacity(text.len() + 8);
+        // ASCII is already decomposed and has no combining marks.
         if text.is_ascii() {
-            return Self(text.to_ascii_lowercase());
+            write_ordered_ascii(text.as_bytes(), &mut key);
+        } else {
+            write_ordered(&folded(text), &mut key);
         }
-        let decomposed = glib::normalize(text, glib::NormalizeMode::Default);
-        let folded = decomposed
-            .chars()
-            .filter(|character| !is_combining_mark(*character))
-            .flat_map(char::to_lowercase)
-            .collect();
-        Self(folded)
+        Self(key.into_boxed_slice())
     }
 
-    /// Compares two keys in natural order: runs of ASCII digits compare by
-    /// numeric value, punctuation sorts before digits and digits before
-    /// letters.
+    /// Compares two keys in natural order.
     pub(crate) fn natural_cmp(&self, other: &SortKey) -> Ordering {
-        natural_cmp(&self.0, &other.0)
+        self.0.cmp(&other.0)
     }
+
+    /// The bytes that order as the text does.
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// `text` decomposed, without combining accents and in lower case.
+fn folded(text: &str) -> String {
+    let decomposed = glib::normalize(text, glib::NormalizeMode::Default);
+    decomposed
+        .chars()
+        .filter(|character| !is_combining_mark(*character))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// A display name with its [`SortKey`], borrowed from an item.
@@ -249,57 +262,101 @@ fn is_combining_mark(character: char) -> bool {
     )
 }
 
-/// Natural order of two folded texts, character by character, with each
-/// run of ASCII digits compared as one number.
-fn natural_cmp(mut left: &str, mut right: &str) -> Ordering {
-    loop {
-        let (left_char, right_char) = match (left.chars().next(), right.chars().next()) {
-            (None, None) => return Ordering::Equal,
-            // A text that is the start of the other sorts first.
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(left_char), Some(right_char)) => (left_char, right_char),
-        };
-        if left_char == right_char && !left_char.is_ascii_digit() {
-            left = &left[left_char.len_utf8()..];
-            right = &right[right_char.len_utf8()..];
+/// Starts punctuation that is not ASCII in a [`SortKey`]; ASCII
+/// punctuation takes the 66 bytes below, and ASCII letters their own.
+const ORDERED_PUNCTUATION: u8 = 0x42;
+/// Starts a run of ASCII digits.
+const ORDERED_NUMBER: u8 = 0x43;
+/// Starts a numeric character that is not an ASCII digit.
+const ORDERED_DIGIT: u8 = 0x44;
+/// Starts a letter that is not ASCII.
+const ORDERED_LETTER: u8 = 0x7b;
+
+/// Appends `text`, folded, to `key` so that keys order by their bytes as
+/// the texts do character by character: by [`CharClass`], then by code
+/// point, with each run of ASCII digits as one number.
+fn write_ordered(text: &str, key: &mut Vec<u8>) {
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        if character.is_ascii_digit() {
+            write_number(take_digits(&mut rest).as_bytes(), key);
             continue;
         }
-        let order = if left_char.is_ascii_digit() && right_char.is_ascii_digit() {
-            let left_number = take_digits(&mut left);
-            let right_number = take_digits(&mut right);
-            compare_numbers(left_number, right_number)
-        } else {
-            left = &left[left_char.len_utf8()..];
-            right = &right[right_char.len_utf8()..];
-            compare_chars(left_char, right_char)
+        rest = &rest[character.len_utf8()..];
+        let start = match (CharClass::of(character), u8::try_from(character)) {
+            (_, Ok(byte @ b'a'..=b'z')) => {
+                key.push(byte);
+                continue;
+            }
+            (_, Ok(byte)) if byte.is_ascii() => {
+                key.push(ordered_punctuation(byte));
+                continue;
+            }
+            (CharClass::Punctuation, _) => ORDERED_PUNCTUATION,
+            (CharClass::Digit, _) => ORDERED_DIGIT,
+            (CharClass::Letter, _) => ORDERED_LETTER,
         };
-        if order != Ordering::Equal {
-            return order;
-        }
+        key.push(start);
+        // UTF-8 orders as the code points it encodes.
+        key.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
     }
 }
 
-/// Borrows the leading ASCII digit run and advances `text` past it. A
-/// comparison never allocates, even for names with several digit runs.
+/// [`write_ordered`] for ASCII `text`, folding it on the way: most names
+/// are ASCII, and every name of a folder is written when it is listed.
+fn write_ordered_ascii(text: &[u8], key: &mut Vec<u8>) {
+    let mut rest = text;
+    while let [byte, after @ ..] = rest {
+        match byte {
+            b'0'..=b'9' => {
+                let end = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+                write_number(&rest[..end], key);
+                rest = &rest[end..];
+                continue;
+            }
+            b'a'..=b'z' => key.push(*byte),
+            b'A'..=b'Z' => key.push(byte.to_ascii_lowercase()),
+            _ => key.push(ordered_punctuation(*byte)),
+        }
+        rest = after;
+    }
+}
+
+/// The place of an ASCII character that is neither a digit nor a lower
+/// case letter among those that are not: below [`ORDERED_PUNCTUATION`].
+fn ordered_punctuation(byte: u8) -> u8 {
+    match byte {
+        0..=b'/' => byte,
+        // Without the ten digits, and the upper case letters a folded text
+        // never holds.
+        b':'..=b'Z' => byte - 10,
+        b'['..=b'`' => byte - 10 - 26,
+        _ => byte - 10 - 26 - 26,
+    }
+}
+
+/// Appends the number `digits` writes: how many digits it has without
+/// leading zeros, then those digits, so a longer number orders after a
+/// shorter one.
+fn write_number(digits: &[u8], key: &mut Vec<u8>) {
+    let zeros = digits.iter().take_while(|digit| **digit == b'0').count();
+    let digits = &digits[zeros..];
+    key.push(ORDERED_NUMBER);
+    let mut length = digits.len();
+    while length >= usize::from(u8::MAX) {
+        key.push(u8::MAX);
+        length -= usize::from(u8::MAX);
+    }
+    key.push(u8::try_from(length).unwrap_or(u8::MAX));
+    key.extend_from_slice(digits);
+}
+
+/// Borrows the leading ASCII digit run and advances `text` past it.
 fn take_digits<'a>(text: &mut &'a str) -> &'a str {
     let end = text.bytes().take_while(u8::is_ascii_digit).count();
     let (digits, remaining) = text.split_at(end);
     *text = remaining;
     digits
-}
-
-/// Compares digit strings by value without overflowing on long runs.
-fn compare_numbers(left: &str, right: &str) -> Ordering {
-    let left = left.trim_start_matches('0');
-    let right = right.trim_start_matches('0');
-    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
-}
-
-/// Compares two characters by [`CharClass`], then by code point.
-fn compare_chars(left: char, right: char) -> Ordering {
-    let by_class = CharClass::of(left).cmp(&CharClass::of(right));
-    by_class.then(left.cmp(&right))
 }
 
 /// The classes natural order ranks characters by, first to last.

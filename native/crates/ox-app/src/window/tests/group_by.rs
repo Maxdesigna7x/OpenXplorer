@@ -795,7 +795,6 @@ fn scroll_to_the_middle(test: &TestWindow) {
 /// row height or how many rows a group has.
 fn scroll_to_a_heading_in_the_middle(test: &TestWindow, by: &str) {
     let details = test.window.folder_pane().details();
-    let column_view = details.column_view().clone();
     let layout = details
         .grouped()
         .and_then(|grouped| grouped.layout())
@@ -806,7 +805,7 @@ fn scroll_to_a_heading_in_the_middle(test: &TestWindow, by: &str) {
         .find(|slot| *slot >= middle)
         .or_else(|| layout.heading_slot(0))
         .expect("a heading");
-    column_view.scroll_to(group_start, None, gtk::ListScrollFlags::NONE, None);
+    details.scroll_to_row(group_start, gtk::ListScrollFlags::NONE, None);
     wait_for_frames(&test.window, 3);
     // Then up by half a view, so the heading sits in the middle of the
     // screen between rows of two groups.
@@ -875,7 +874,7 @@ fn groups_turn_off_in_a_long_details_list_with_a_folder_expanded() {
     let fixture = Fixture::empty();
     let test = long_folder_scrolled_to_the_middle(&fixture);
     let model = test.window.folder_pane().model();
-    model.tree().set_expandable(true);
+    model.set_expandable(true);
     let archive = model.tree().row(0).expect("Archive comes first");
     model.tree().set_expanded(&archive, true);
     wait_until("the subfolder to list", || test.names().len() > 401);

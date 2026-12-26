@@ -138,9 +138,31 @@ fn a_middle_clicked_crumb_opens_in_a_background_tab() {
     assert_eq!(test.window.current_uri(), Some(fixture.uri_of("Documents")));
 }
 
+/// parity: OPEN-021
+#[gtk::test]
+fn the_address_terminal_targets_the_shown_folder_only_on_folder_pages() {
+    let fixture = Fixture::standard();
+    let test = TestWindow::open(ox_core::location::PC_URI);
+    let terminal = descendants::<gtk::Button>(test.window.address_bar())
+        .into_iter()
+        .find(|button| button.has_css_class("address-terminal"))
+        .expect("the terminal button");
+    assert_eq!(terminal.action_name().as_deref(), Some("win.open-terminal"));
+    assert!(gtk::test_accessible_has_property(
+        &terminal,
+        gtk::AccessibleProperty::Label
+    ));
+    assert!(!terminal.is_sensitive());
+
+    test.activate("go-to", Some(&fixture.uri()));
+    wait_until("the terminal is available in a folder", || {
+        terminal.is_sensitive()
+    });
+}
+
 /// parity: NAV-026
 #[gtk::test]
-fn ctrl_l_alt_d_the_chevron_and_blank_space_edit_the_whole_address() {
+fn ctrl_l_alt_d_and_blank_space_edit_the_whole_address() {
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri());
     let address = test.window.address_bar();
@@ -149,17 +171,8 @@ fn ctrl_l_alt_d_the_chevron_and_blank_space_edit_the_whole_address() {
     let path = fixture.root().display().to_string();
     let tooltip = format!("{path} · Click blank space or press Ctrl+L to edit");
     assert_eq!(address.tooltip_text().as_deref(), Some(tooltip.as_str()));
-    let chevron = descendants::<gtk::Button>(address)
-        .into_iter()
-        .find(|button| button.action_name().as_deref() == Some("win.address-history"))
-        .expect("the edit chevron");
-    assert!(gtk::test_accessible_has_property(
-        &chevron,
-        gtk::AccessibleProperty::Label
-    ));
-
     // The bar's own click, which the icon and blank space reach; the
-    // crumbs and chevrons claim theirs.
+    // buttons claim theirs.
     click_gesture(address, gdk::BUTTON_PRIMARY).emit_by_name::<()>("released", &[&1_i32, &1.0_f64, &1.0_f64]);
 
     assert_eq!(address.mode(), AddressMode::Entry);

@@ -382,6 +382,10 @@ impl BrowserWindow {
         let Some(id) = self.imp().session.borrow().active_id() else {
             return;
         };
+        // This explicit post-operation reload supersedes any watcher reload
+        // deferred while the job ran; clearing it avoids a redundant second
+        // reload right after this one finishes.
+        self.imp().file_operations.borrow_mut().clear_deferred_reload(id);
         let folder = self.current_uri();
         let changed = changed_folders(folder.as_deref(), uris.iter().map(String::as_str));
         self.context().search_cache().folders_written(changed);

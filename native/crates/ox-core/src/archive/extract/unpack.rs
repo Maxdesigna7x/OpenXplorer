@@ -107,6 +107,64 @@ impl<'a> Unpacking<'a> {
                                 });
                                 continue;
                             }
+                        } else if let SourceArchive::Seven(seven) = archive {
+                            if let Some(part) = seven.independent_block(member.index) {
+                                if pool.is_full() {
+                                    self.finish_one(&mut pool)?;
+                                }
+                                let cancel = self.cancel.clone();
+                                let output = std::sync::Arc::clone(&self.extractor.output);
+                                let limits = self.extractor.limits;
+                                pool.submit(move || {
+                                    let mut out = output.create(file.as_ref(), &cancel)?;
+                                    let mut written = WrittenBytes::default();
+                                    let size = part.size;
+                                    part.decode_into(&cancel, |chunk| {
+                                        written.add(chunk.len());
+                                        limits.check_written(written, size)?;
+                                        if out.write_block(chunk, &cancel)? != chunk.len() {
+                                            return Err(ArchiveError::IncompleteWrite);
+                                        }
+                                        Ok(())
+                                    })?;
+                                    out.close()?;
+                                    if written.member != size {
+                                        return Err(ArchiveError::TruncatedMember);
+                                    }
+                                    Ok((part.name, size))
+                                });
+                                continue;
+                            }
+                        } else if let SourceArchive::Tar(tar) = archive {
+                            if let Some((bytes, range)) = tar.kept_data(member.index) {
+                                if pool.is_full() {
+                                    self.finish_one(&mut pool)?;
+                                }
+                                let cancel = self.cancel.clone();
+                                let output = std::sync::Arc::clone(&self.extractor.output);
+                                let limits = self.extractor.limits;
+                                let name = tar.members()[member.index].name.clone();
+                                let size = tar.members()[member.index].size;
+                                pool.submit(move || {
+                                    let mut out = output.create(file.as_ref(), &cancel)?;
+                                    let mut written = WrittenBytes::default();
+                                    let slice = &bytes[range];
+                                    for chunk in slice.chunks(BLOCK_BYTES) {
+                                        cancel.check()?;
+                                        written.add(chunk.len());
+                                        limits.check_written(written, size)?;
+                                        if out.write_block(chunk, &cancel)? != chunk.len() {
+                                            return Err(ArchiveError::IncompleteWrite);
+                                        }
+                                    }
+                                    out.close()?;
+                                    if written.member != size {
+                                        return Err(ArchiveError::TruncatedMember);
+                                    }
+                                    Ok((name, size))
+                                });
+                                continue;
+                            }
                         }
                     }
                     while pool.len() > 0 {

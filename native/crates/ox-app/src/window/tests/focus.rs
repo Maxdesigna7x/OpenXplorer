@@ -550,7 +550,7 @@ fn stop_name(stop: Option<Stop>) -> String {
 /// pane where it shows (its scrolled window, ringed, when it has no control
 /// to take the keyboard), the status bar's view buttons, the tab in front
 /// and its Close button, New tab, the navigation buttons, then the address
-/// bar (the chevron first, each crumb, the history chevron), the search
+/// bar (the chevron first, each crumb, the terminal button), the search
 /// box, the command bar, the navigation pane as one stop, the sidebar's
 /// resizer and back to the file list. Every stop draws its focus,
 /// light and dark: no key leaves the keyboard where nothing shows it. In a
@@ -753,7 +753,7 @@ fn first_address_stop(test: &TestWindow) -> gtk::Widget {
 }
 
 /// The address bar's stops among `visited`: the chevron or «, each crumb
-/// shown, then the history chevron.
+/// shown, then the terminal button.
 fn address_stops_follow_the_crumbs(test: &TestWindow, visited: &[(Stop, gtk::Widget)]) {
     let address = test.window.address_bar();
     let in_address: Vec<gtk::Widget> = visited
@@ -781,8 +781,8 @@ fn address_stops_follow_the_crumbs(test: &TestWindow, visited: &[(Stop, gtk::Wid
     assert!(
         in_address
             .last()
-            .is_some_and(|last| last.has_css_class("address-chevron")),
-        "then the history chevron"
+            .is_some_and(|last| last.has_css_class("address-terminal")),
+        "then the terminal button"
     );
 }
 

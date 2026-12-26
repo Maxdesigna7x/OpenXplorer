@@ -60,6 +60,14 @@ where
 {
     on_worker(move || {
         let prepared = prepare_directory(&uri, &checks, &cancel)?;
+        // Only explicitly configured host builds use a fixed local emulator.
+        // Standard packages retain system-only discovery.
+        if let (Sandbox::Host, Some(path)) = (sandbox, option_env!("OX_LOCAL_TERMINAL")) {
+            if cancel.is_cancelled() {
+                return Err(TerminalError::Cancelled);
+            }
+            return launch::open_local(&prepared, std::path::Path::new(path));
+        }
         let preferred = desktop_terminal(&DesktopTerminalConfig::of_session());
         let terminal = find_terminal(&ExecutableSearch::for_sandbox(sandbox).preferring(preferred))?;
         if cancel.is_cancelled() {

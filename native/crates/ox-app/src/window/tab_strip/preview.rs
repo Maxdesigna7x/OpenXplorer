@@ -32,6 +32,12 @@ impl Previews {
             .retain(|(id, uri, _)| tabs.iter().any(|tab| tab.id == *id && tab.uri == *uri));
     }
 
+    fn has(&self, id: TabId, uri: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(kept, kept_uri, _)| *kept == id && kept_uri == uri)
+    }
+
     fn insert(&mut self, id: TabId, uri: String, preview: CachedPreview) {
         self.0.retain(|(kept, _, _)| *kept != id);
         self.0.push_front((id, uri, preview));
@@ -62,7 +68,11 @@ impl BrowserWindow {
             .borrow()
             .active()
             .map(|tab| (tab.id, tab.uri().to_owned()));
-        if let Some(((id, uri), (node, bounds))) = active.zip(capture_node(self.folder_pane())) {
+        let Some((id, uri)) = active else { return };
+        if self.tab_strip().imp().previews.borrow().has(id, &uri) {
+            return;
+        }
+        if let Some((node, bounds)) = capture_node(self.folder_pane()) {
             self.tab_strip().imp().previews.borrow_mut().insert(
                 id,
                 uri,

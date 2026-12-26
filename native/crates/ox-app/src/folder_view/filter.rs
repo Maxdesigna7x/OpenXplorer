@@ -147,6 +147,20 @@ impl FilterState {
         self.chooser.passes(entry)
     }
 
+    /// True when the file dialog's narrowing leaves every entry in.
+    pub(crate) fn passes_every_entry(&self) -> bool {
+        !self.chooser.folders_only && self.chooser.filter.is_none()
+    }
+
+    /// True when anything beyond hidden files narrows the listing: a search
+    /// term, search options or a file dialog's narrowing.
+    pub(crate) fn narrows(&self) -> bool {
+        !self.pattern.is_empty()
+            || !self.facets.is_empty()
+            || !self.typed.is_empty()
+            || !self.passes_every_entry()
+    }
+
     /// True when a search is active.
     #[cfg(test)]
     pub(crate) fn is_searching(&self) -> bool {

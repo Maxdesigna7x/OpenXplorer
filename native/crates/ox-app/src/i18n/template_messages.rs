@@ -3,9 +3,9 @@
 // (template file, builder object ID, property, accessibility property, message id).
 #[rustfmt::skip]
 pub(super) const MESSAGES: &[(&str, &str, &str, bool, &str)] = &[
-    ("address-bar.ui", "edit_button", "label", true, "Edit location"),
-    ("address-bar.ui", "edit_button", "tooltip-text", false, "Edit location (Ctrl+L)"),
     ("address-bar.ui", "entry", "label", true, "Location"),
+    ("address-bar.ui", "terminal_button", "label", true, "Open Terminal"),
+    ("address-bar.ui", "terminal_button", "tooltip-text", false, "Open Terminal (Shift+F4)"),
     ("brave-dialog.ui", ".", "title", false, "Use this Downloads folder in Brave"),
     ("brave-dialog.ui", "apply_button", "label", false, "Apply to Brave"),
     ("brave-dialog.ui", "cancel_button", "label", false, "Cancel"),

@@ -16,7 +16,9 @@ mod zstd;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::source::ArchiveStream;
 use super::zip::{CompressionMethod, DosDateTime, ZipMember};
@@ -153,10 +155,50 @@ pub(crate) struct TarArchive {
     link_targets: HashMap<usize, String>,
     /// Where each member's data starts in the decompressed stream.
     data_offsets: Vec<u64>,
+    /// The whole decompressed stream up to its end blocks, when it was kept
+    /// ([`Self::open_keeping`]).
+    kept: Option<Arc<Vec<u8>>>,
     /// The decompressed stream and how far it has been read.
     reader: Box<dyn Read>,
     position: u64,
     cancel: Cancellation,
+}
+
+/// A decoder that keeps what it decodes, up to a limit, so that reading the
+/// members after the headers need not decode everything again.
+struct Keeping {
+    decoder: Box<dyn Read>,
+    kept: Rc<RefCell<Option<Vec<u8>>>>,
+    limit: usize,
+}
+
+impl Read for Keeping {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.decoder.read(buffer)?;
+        let mut kept = self.kept.borrow_mut();
+        if let Some(bytes) = kept.as_mut() {
+            if bytes.len() + count > self.limit {
+                *kept = None;
+            } else {
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+        }
+        Ok(count)
+    }
+}
+
+/// The stream [`Keeping`] kept, read from its start.
+struct KeptStream {
+    bytes: Arc<Vec<u8>>,
+    position: usize,
+}
+
+impl Read for KeptStream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = (&self.bytes[self.position..]).read(buffer)?;
+        self.position += count;
+        Ok(count)
+    }
 }
 
 impl std::fmt::Debug for TarArchive {
@@ -178,26 +220,53 @@ impl TarArchive {
     /// [`ArchiveError::TooManyMembers`], [`ArchiveError::TarNamesTooLarge`],
     /// [`ArchiveError::DecoderMemoryLimit`],
     /// the source's read error or [`ArchiveError::Cancelled`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn open(
         source: Box<dyn ArchiveStream>,
         compression: TarCompression,
         max_members: usize,
         cancel: &Cancellation,
     ) -> Result<Self, ArchiveError> {
+        Self::open_keeping(source, compression, max_members, 0, cancel)
+    }
+
+    /// [`Self::open`], keeping up to `limit` decompressed bytes in memory so
+    /// extraction does not decompress a small compressed TAR twice.
+    pub(crate) fn open_keeping(
+        source: Box<dyn ArchiveStream>,
+        compression: TarCompression,
+        max_members: usize,
+        limit: usize,
+        cancel: &Cancellation,
+    ) -> Result<Self, ArchiveError> {
         let source = SharedStream(Rc::new(RefCell::new(source)));
-        let reader = decoder(&source, compression);
+        let mut reader = decoder(&source, compression);
+        let keeps = limit > 0 && compression != TarCompression::None;
+        let kept = Rc::new(RefCell::new(keeps.then(Vec::new)));
+        if keeps {
+            reader = Box::new(Keeping {
+                decoder: reader,
+                kept: Rc::clone(&kept),
+                limit,
+            });
+        }
         let mut archive = Self {
             source,
             compression,
             members: Vec::new(),
             link_targets: HashMap::new(),
             data_offsets: Vec::new(),
+            kept: None,
             reader,
             position: 0,
             cancel: cancel.clone(),
         };
         archive.read_headers(max_members)?;
         archive.share_compressed_size()?;
+        if let Some(bytes) = kept.borrow_mut().take() {
+            archive.kept = Some(Arc::new(bytes));
+            archive.restart()?;
+        }
         Ok(archive)
     }
 
@@ -231,8 +300,25 @@ impl TarArchive {
         })
     }
 
+    /// The kept stream and where in it the data of the member at `index` is,
+    /// when the stream was kept in memory ([`Self::open_keeping`]).
+    pub(crate) fn kept_data(&self, index: usize) -> Option<(Arc<Vec<u8>>, Range<usize>)> {
+        let bytes = self.kept.as_ref()?;
+        let start = usize::try_from(*self.data_offsets.get(index)?).ok()?;
+        let end = start.checked_add(usize::try_from(self.members.get(index)?.size).ok()?)?;
+        (end <= bytes.len()).then(|| (Arc::clone(bytes), start..end))
+    }
+
     /// Reads the stream again from its first byte.
     fn restart(&mut self) -> Result<(), ArchiveError> {
+        if let Some(bytes) = &self.kept {
+            self.reader = Box::new(KeptStream {
+                bytes: Arc::clone(bytes),
+                position: 0,
+            });
+            self.position = 0;
+            return Ok(());
+        }
         self.source.0.borrow_mut().seek(SeekFrom::Start(0))?;
         self.reader = decoder(&self.source, self.compression);
         self.position = 0;

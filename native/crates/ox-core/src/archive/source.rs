@@ -46,6 +46,12 @@ pub trait ArchiveOpener: Send + Sync {
     /// The backend's error, or [`ArchiveError::NotSeekable`] for a stream
     /// that cannot seek.
     fn open(&self, uri: &str, cancel: &Cancellation) -> Result<Box<dyn ArchiveStream>, ArchiveError>;
+
+    /// The local filesystem path of `uri`, when the archive is a regular
+    /// local file that external codecs can read directly without copying.
+    fn local_file(&self, _uri: &str) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 impl<F> ArchiveOpener for F
@@ -81,6 +87,12 @@ impl ArchiveOpener for GioArchiveOpener {
             .kernel_flags(OFlags::NONBLOCK)
             .open(path)?;
         Ok(Box::new(local))
+    }
+
+    fn local_file(&self, uri: &str) -> Option<std::path::PathBuf> {
+        let uri = normalise(uri).ok()?;
+        let path = local_path(&uri)?;
+        path.is_file().then_some(path)
     }
 }
 
@@ -156,12 +168,16 @@ impl MemberData<'_> {
 ///
 /// The opener's error, a damaged archive, a central directory over
 /// 32 MiB, or [`ArchiveError::TooManyMembers`].
+/// Keep small compressed TARs decompressed in memory during extraction so
+/// reading every member does not decompress the whole stream twice.
+const TAR_KEEP_LIMIT: usize = 64 * 1024 * 1024;
+
 pub(super) fn open_archive(
     opener: &dyn ArchiveOpener,
     uri: &str,
     cancel: &Cancellation,
 ) -> Result<OpenedArchive, ArchiveError> {
-    open_for_extraction(opener, uri, cancel, MAX_MEMBERS)
+    open_with_keep_limit(opener, uri, cancel, MAX_MEMBERS, 0)
 }
 
 pub(super) fn open_for_extraction(
@@ -170,6 +186,16 @@ pub(super) fn open_for_extraction(
     cancel: &Cancellation,
     limit: usize,
 ) -> Result<OpenedArchive, ArchiveError> {
+    open_with_keep_limit(opener, uri, cancel, limit, TAR_KEEP_LIMIT)
+}
+
+fn open_with_keep_limit(
+    opener: &dyn ArchiveOpener,
+    uri: &str,
+    cancel: &Cancellation,
+    limit: usize,
+    tar_keep_limit: usize,
+) -> Result<OpenedArchive, ArchiveError> {
     let mut stream = opener.open(uri, cancel)?;
     let mut start = Vec::with_capacity(TAR_SIGNATURE_END);
     stream
@@ -177,13 +203,15 @@ pub(super) fn open_for_extraction(
         .take(TAR_SIGNATURE_END as u64)
         .read_to_end(&mut start)?;
     stream.rewind()?;
-    if start.starts_with(b"7z\xbc\xaf\x27\x1c") || start.starts_with(b"Rar!\x1a\x07") {
-        return SevenZip::open(stream, cancel, limit)
+    let is_7z = start.starts_with(b"7z\xbc\xaf\x27\x1c");
+    if is_7z || start.starts_with(b"Rar!\x1a\x07") {
+        let local = opener.local_file(uri);
+        return SevenZip::open(stream, local.as_deref(), is_7z, cancel, limit)
             .map(Box::new)
             .map(OpenedArchive::Seven);
     }
     if let Some(compression) = TarCompression::detect(&start) {
-        let archive = TarArchive::open(stream, compression, limit, cancel)
+        let archive = TarArchive::open_keeping(stream, compression, limit, tar_keep_limit, cancel)
             .map_err(|error| error.unless_cancelled(cancel))?;
         return Ok(OpenedArchive::Tar(archive));
     }

@@ -3,11 +3,12 @@
 //!
 //! Each tab owns a `gio::ListStore` of [`FileItem`]s; the folder view shows
 //! the active tab's store through one filter model (hidden items and the
-//! search box), one sort model (folders first, then the chosen column in
-//! natural order, ties by name ascending, as `filtered()` in app.js) and one
-//! multi-selection shared by the details and icon views.
+//! search box), one pure-Rust sorted model ([`SortedItems`]: folders first,
+//! then the chosen column in natural order, ties by name ascending, as
+//! `filtered()` in app.js) and one multi-selection shared by the details and
+//! icon views.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -16,20 +17,20 @@ use gtk::{gio, glib};
 use ox_core::search::SearchFacets;
 
 use crate::folder_view::details::GroupTitle;
-use crate::folder_view::filter::{ChooserListing, FilterState};
+use crate::folder_view::filter::{ChooserListing, FilterState, Visibility};
 use crate::folder_view::grid::CollapsedGroups;
 use crate::folder_view::groups::{GroupClocks, Grouping};
 use crate::folder_view::item::FileItem;
 use crate::folder_view::sort_roles::SortRole;
-use crate::folder_view::sorting::SortDirection;
+use crate::folder_view::sorting::{SortColumn, SortDirection};
 use crate::folder_view::tree::FolderTree;
 
+mod sorted_items;
 mod sorters;
 
+use sorted_items::SortedItems;
 pub(crate) use sorters::column_sorter;
-use sorters::{
-    as_item, folders_first, group_sorter, names_ascending, role_sorter, SharedOptions, SortOptions,
-};
+use sorters::{as_item, item_sorter, SortOptions, SortRules};
 
 /// Counts for the status bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,6 +44,89 @@ pub(crate) struct SelectionSummary {
     pub all_files: bool,
 }
 
+impl SelectionSummary {
+    /// The counts of `items`.
+    fn of(items: &[FileItem]) -> Self {
+        let mut summary = Self {
+            all_files: true,
+            ..Self::default()
+        };
+        for item in items {
+            summary.count += 1;
+            match item.file_size() {
+                Some(size) => summary.bytes += size,
+                None => summary.all_files = false,
+            }
+        }
+        summary.all_files &= summary.count > 0;
+        summary
+    }
+}
+
+/// The selected items in display order, with their counts.
+#[derive(Debug)]
+struct SelectedItems {
+    items: Vec<FileItem>,
+    summary: SelectionSummary,
+}
+
+/// The positions in `bitset`, ascending.
+fn positions_in(bitset: &gtk::Bitset) -> Vec<u32> {
+    let Some((rest, first)) = gtk::BitsetIter::init_first(bitset) else {
+        return Vec::new();
+    };
+    let mut positions = Vec::with_capacity(usize::try_from(bitset.size()).unwrap_or(0));
+    positions.push(first);
+    positions.extend(rest);
+    positions
+}
+
+/// The sorter of expanded folders' contents, once there is one, shared
+/// with the tree that lists them.
+pub(crate) type ItemSorter = Rc<RefCell<Option<gtk::CustomSorter>>>;
+
+/// Whether the items need filtering at all: something narrows them beyond
+/// hidden files, or a hidden item is listed while hidden files are not
+/// shown.
+///
+/// GTK's filter model with no filter hands its items through as they are.
+/// With a filter, finding the nth shown item searches a bitset, which every
+/// lookup pays: sorting 100,000 items, selecting all of them or adding a
+/// batch of a listing then cost tenths of a second more. Most large
+/// folders hold no hidden files, so most of the time no filter is needed.
+fn needs_filter(state: &FilterState, has_hidden: bool) -> bool {
+    state.narrows() || (has_hidden && !state.shows_hidden())
+}
+
+/// Whether any of the `count` items of `store` from `position` is hidden.
+fn any_hidden(store: &gio::ListStore, position: u32, count: u32) -> bool {
+    (position..position.saturating_add(count))
+        .filter_map(|position| store.item(position).and_downcast::<FileItem>())
+        .any(|item| item.visibility() == Visibility::Hidden)
+}
+
+/// Whether `column_sorter` is a details view's sorter with no column.
+fn is_cleared(column_sorter: &gtk::Sorter) -> bool {
+    column_sorter
+        .downcast_ref::<gtk::ColumnViewSorter>()
+        .is_some_and(|sorter| sorter.n_sort_columns() == 0)
+}
+
+/// The columns a details view is sorted by, the one chosen last first;
+/// none while it is unsorted or `column_sorter` is not its sorter.
+fn sorted_columns(column_sorter: &gtk::Sorter) -> Vec<(SortColumn, SortDirection)> {
+    let Some(sorter) = column_sorter.downcast_ref::<gtk::ColumnViewSorter>() else {
+        return Vec::new();
+    };
+    (0..sorter.n_sort_columns())
+        .filter_map(|position| {
+            let (column, sort_type) = sorter.nth_sort_column(position);
+            let column = SortColumn::from_key(&column?.id()?)?;
+            Some((column, SortDirection::from_sort_type(sort_type)))
+        })
+        .collect()
+}
+
 /// Filter, sort and selection over the active tab's store.
 #[derive(Debug)]
 pub(crate) struct FolderModel {
@@ -51,19 +135,27 @@ pub(crate) struct FolderModel {
     filter_state: Rc<RefCell<FilterState>>,
     filter: gtk::CustomFilter,
     filter_model: gtk::FilterListModel,
-    sort_model: gtk::SortListModel,
+    sort_model: SortedItems,
     /// The sorted items with expanded folders' contents (VIEW-035).
     tree: FolderTree,
     selection: gtk::MultiSelection,
-    sort_options: SharedOptions,
-    folders_first: gtk::CustomSorter,
-    role_sorter: gtk::CustomSorter,
-    group_sorter: gtk::CustomSorter,
+    rules: SortRules,
+    /// Sorts the contents of expanded folders: folders first, role or
+    /// column, and name tie-break; created once `attach_column_sorter`
+    /// supplies the details view's sorter.
+    item_sorter: ItemSorter,
     /// The groups collapsed under their headings, shared by the views
     /// (VIEW-022).
     collapsed: CollapsedGroups,
     /// The store shown, whose collapsed groups stay while it does.
     store: RefCell<Option<glib::WeakRef<gio::ListStore>>>,
+    /// The selected items, once looked up; forgotten when the selection or
+    /// the items change.
+    selected: Rc<RefCell<Option<Rc<SelectedItems>>>>,
+    /// Whether the store shown holds a hidden item, and the handler that
+    /// keeps that up to date as items are added.
+    hidden: Rc<Cell<bool>>,
+    hidden_watch: RefCell<Option<(glib::WeakRef<gio::ListStore>, glib::SignalHandlerId)>>,
 }
 
 impl FolderModel {
@@ -78,11 +170,24 @@ impl FolderModel {
                 && state.passes_facets(item.entry())
                 && state.passes_chooser(item.entry())
         });
-        let filter_model = gtk::FilterListModel::new(None::<gio::ListStore>, Some(filter.clone()));
-        let sort_model = gtk::SortListModel::new(Some(filter_model.clone()), None::<gtk::Sorter>);
-        let tree = FolderTree::new(&sort_model, &filter);
-        let selection = gtk::MultiSelection::new(Some(tree.model().clone()));
-        let sort_options = SharedOptions::default();
+        let filter_model = gtk::FilterListModel::new(None::<gio::ListStore>, None::<gtk::Filter>);
+        let rules = SortRules::default();
+        let sort_model = SortedItems::new(&filter_model, rules.clone());
+        let item_sorter = ItemSorter::default();
+        let tree = FolderTree::new(&sort_model, &item_sorter, &filter);
+        // Folders do not expand yet, so the selection shows the sorted items directly.
+        let selection = gtk::MultiSelection::new(Some(sort_model.clone()));
+        // Connected first, so the window's handlers, which run after, never
+        // read the selection of before the change.
+        let selected: Rc<RefCell<Option<Rc<SelectedItems>>>> = Rc::default();
+        let forget = Rc::clone(&selected);
+        selection.connect_selection_changed(move |_, _, _| {
+            forget.replace(None);
+        });
+        let forget = Rc::clone(&selected);
+        selection.connect_items_changed(move |_, _, _, _| {
+            forget.replace(None);
+        });
         Self {
             filter_state,
             filter,
@@ -90,12 +195,13 @@ impl FolderModel {
             sort_model,
             tree,
             selection,
-            folders_first: folders_first(&sort_options),
-            role_sorter: role_sorter(&sort_options),
-            group_sorter: group_sorter(&sort_options),
-            sort_options,
+            rules,
+            item_sorter,
             collapsed: CollapsedGroups::default(),
             store: RefCell::default(),
+            selected,
+            hidden: Rc::default(),
+            hidden_watch: RefCell::default(),
         }
     }
 
@@ -104,67 +210,105 @@ impl FolderModel {
     /// (the column view's sorter, which applies the chosen direction), then
     /// names ascending.
     pub(crate) fn attach_column_sorter(&self, column_sorter: &gtk::Sorter) {
-        let sorter = gtk::MultiSorter::new();
-        sorter.append(self.folders_first.clone());
-        sorter.append(self.role_sorter.clone());
-        sorter.append(column_sorter.clone());
-        sorter.append(names_ascending());
-        self.sort_model.set_sorter(Some(&sorter));
+        let rules = self.rules.clone();
+        let follow = move |column_sorter: &gtk::Sorter| {
+            let columns = sorted_columns(column_sorter);
+            rules.columns.replace(columns);
+        };
+        follow(column_sorter);
+
+        let sorter = item_sorter(&self.rules.options, column_sorter.clone());
+        self.item_sorter.replace(Some(sorter.clone()));
+        self.sort_model.sort();
+
+        let options = Rc::clone(&self.rules.options);
+        let sort_model = self.sort_model.downgrade();
+        column_sorter.connect_changed(move |column_sorter, _| {
+            let sorts_by_columns = options.get().role.is_none();
+            // Sorting by another column clears the old one first: the
+            // items are sorted once, by the new one.
+            if sorts_by_columns && is_cleared(column_sorter) {
+                return;
+            }
+            follow(column_sorter);
+            if sorts_by_columns {
+                if let Some(sort_model) = sort_model.upgrade() {
+                    sort_model.sort();
+                }
+                sorter.changed(gtk::SorterChange::Different);
+            }
+        });
     }
 
     /// Lists folders before files when `first`, else among them.
     pub(crate) fn set_folders_first(&self, first: bool) {
-        self.change_sort_options(&self.folders_first, |options| options.folders_first = first);
+        self.change_item_sort_options(|options| options.folders_first = first);
     }
 
     /// Whether folders are listed before files.
     pub(crate) fn folders_first(&self) -> bool {
-        self.sort_options.get().folders_first
+        self.rules.options.get().folders_first
     }
 
     /// Sorts by a further key and direction, or by the details view's
     /// column again with `None`.
     pub(crate) fn set_sort_role(&self, role: Option<(SortRole, SortDirection)>) {
-        self.change_sort_options(&self.role_sorter, |options| options.role = role);
+        self.change_item_sort_options(|options| options.role = role);
     }
 
     /// The further key the model sorts by, if one is chosen.
     pub(crate) fn sort_role(&self) -> Option<(SortRole, SortDirection)> {
-        self.sort_options.get().role
+        self.rules.options.get().role
     }
 
     /// Groups the items by `grouping`, or stops grouping them with
     /// `None`. Dates are grouped by the periods as of now.
     pub(crate) fn set_grouping(&self, grouping: Option<Grouping>) {
         let grouping = grouping.and_then(|grouping| Some((grouping, GroupClocks::now()?)));
-        let was_grouped = self.sort_options.get().grouping.is_some();
+        let was_grouped = self.rules.options.get().grouping.is_some();
         if self.grouping() != grouping.map(|(grouping, _)| grouping) {
             // Other groups: none of them is collapsed.
             self.collapsed.borrow_mut().clear();
         }
-        self.change_sort_options(&self.group_sorter, |options| options.grouping = grouping);
-        if grouping.is_some() && was_grouped {
-            // GTK 4.14 sorts again when the section sorter changes but keeps
-            // the old section boundaries, so one group could show up split
-            // in two; setting the sorter again redraws the sections.
-            let selected = self.selected_uris();
-            self.sort_model.set_section_sorter(None::<&gtk::Sorter>);
-            self.sort_model.set_section_sorter(Some(&self.group_sorter));
-            self.select_uris(&selected);
+        let mut options = self.rules.options.get();
+        options.grouping = grouping;
+        if options == self.rules.options.get() {
+            return;
         }
+        let selected = self.selected_uris();
+        self.rules.options.set(options);
+        self.sort_model.sort();
         if grouping.is_some() != was_grouped {
-            let selected = self.selected_uris();
-            let sections = grouping.map(|_| self.group_sorter.clone());
-            self.sort_model.set_section_sorter(sections.as_ref());
             // GTK 4.14's tree list passes no groups through, so grouped
             // items are shown without it, and folders do not expand.
             if grouping.is_some() {
                 self.tree.set_expandable(false);
-                self.selection.set_model(Some(&self.sort_model));
-            } else {
-                self.selection.set_model(Some(self.tree.model()));
             }
-            self.select_uris(&selected);
+            self.selection.set_model(Some(&self.shown_items()));
+        }
+        self.select_uris(&selected);
+    }
+
+    /// Lets folders expand in place (VIEW-035), or stops them, keeping the
+    /// selection: while they may, the selection shows the tree of the
+    /// sorted items and the expanded folders' contents, else the sorted
+    /// items themselves.
+    pub(crate) fn set_expandable(&self, expandable: bool) {
+        if self.tree.is_expandable() == expandable {
+            return;
+        }
+        let selected = self.selected_uris();
+        self.tree.set_expandable(expandable);
+        self.selection.set_model(Some(&self.shown_items()));
+        self.select_uris(&selected);
+    }
+
+    /// What the selection shows: the tree while folders may expand and the
+    /// items are not grouped, else the sorted items.
+    fn shown_items(&self) -> gio::ListModel {
+        match self.tree.model() {
+            Some(tree) if self.grouping().is_none() => tree.upcast(),
+            _ => self.sort_model.clone().upcast(),
         }
     }
 
@@ -172,7 +316,7 @@ impl FolderModel {
     /// were, so "Today" and the other periods must count from the new day:
     /// setting the same grouping again groups them anew.
     pub(crate) fn day_changed(&self) -> bool {
-        let Some((_, clocks)) = self.sort_options.get().grouping else {
+        let Some((_, clocks)) = self.rules.options.get().grouping else {
             return false;
         };
         GroupClocks::now().is_some_and(|now| now != clocks)
@@ -180,12 +324,12 @@ impl FolderModel {
 
     /// What the items are grouped by, if they are grouped.
     pub(crate) fn grouping(&self) -> Option<Grouping> {
-        self.sort_options.get().grouping.map(|(grouping, _)| grouping)
+        self.rules.options.get().grouping.map(|(grouping, _)| grouping)
     }
 
     /// Names the group an item is in, while the items are grouped.
     pub(crate) fn group_titles(&self) -> GroupTitle {
-        let options = Rc::clone(&self.sort_options);
+        let options = Rc::clone(&self.rules.options);
         Rc::new(move |item| {
             let (grouping, clocks) = options.get().grouping?;
             Some(item.group_in(grouping, &clocks).title)
@@ -206,16 +350,20 @@ impl FolderModel {
         &self.collapsed
     }
 
-    /// Applies `change` to the sort options and sorts again with `sorter`
-    /// when they changed.
-    fn change_sort_options(&self, sorter: &gtk::CustomSorter, change: impl FnOnce(&mut SortOptions)) {
-        let mut options = self.sort_options.get();
+    /// Applies `change` to the sort options and sorts again once when they
+    /// changed.
+    fn change_item_sort_options(&self, change: impl FnOnce(&mut SortOptions)) {
+        let mut options = self.rules.options.get();
         change(&mut options);
-        if options == self.sort_options.get() {
+        if options == self.rules.options.get() {
             return;
         }
-        self.sort_options.set(options);
-        sorter.changed(gtk::SorterChange::Different);
+        self.rules.options.set(options);
+        // Not before the details view's sorter arrived.
+        if let Some(sorter) = self.item_sorter.borrow().as_ref() {
+            self.sort_model.sort();
+            sorter.changed(gtk::SorterChange::Different);
+        }
     }
 
     /// The selection model both views display.
@@ -226,7 +374,7 @@ impl FolderModel {
     /// The sorted, filtered items in display order, without the contents
     /// of expanded folders.
     #[cfg(test)]
-    pub(crate) fn sorted(&self) -> &gtk::SortListModel {
+    pub(crate) fn sorted(&self) -> &SortedItems {
         &self.sort_model
     }
 
@@ -254,7 +402,81 @@ impl FolderModel {
             self.store.replace(store.map(ObjectExt::downgrade));
         }
         self.tree.collapse_all();
+        let watched = self
+            .hidden_watch
+            .borrow()
+            .as_ref()
+            .and_then(|(store, _)| store.upgrade());
+        if watched.as_ref() != store {
+            self.watch_hidden(store);
+        }
         self.filter_model.set_model(store);
+    }
+
+    /// Follows whether `store` holds a hidden item, giving the filter model
+    /// its filter when one arrives ([`needs_filter`]).
+    fn watch_hidden(&self, store: Option<&gio::ListStore>) {
+        if let Some((old, handler)) = self.hidden_watch.take() {
+            if let Some(old) = old.upgrade() {
+                old.disconnect(handler);
+            }
+        }
+        let has_hidden = store.is_some_and(|store| any_hidden(store, 0, store.n_items()));
+        self.hidden.set(has_hidden);
+        let needed = needs_filter(&self.filter_state.borrow(), has_hidden);
+        if needed != self.filter_model.filter().is_some() {
+            // Let go of the old store first, so it is not filtered again
+            // on its way out.
+            self.filter_model.set_model(None::<&gio::ListStore>);
+            self.apply_filter_need();
+        }
+        let Some(store) = store else { return };
+        // The filter model takes the store first, so its handler runs
+        // before this one.
+        self.filter_model.set_model(Some(store));
+        let hidden = Rc::clone(&self.hidden);
+        let state = Rc::clone(&self.filter_state);
+        let filter_model = self.filter_model.clone();
+        let filter = self.filter.clone();
+        let handler = store.connect_items_changed(move |store, position, _, added| {
+            if !hidden.get() && any_hidden(store, position, added) {
+                hidden.set(true);
+                if needs_filter(&state.borrow(), true) {
+                    filter_model.set_filter(Some(&filter));
+                }
+            } else if hidden.get() && store.n_items() == 0 {
+                // Emptied to list another folder in the same tab.
+                hidden.set(false);
+                if !needs_filter(&state.borrow(), false) {
+                    filter_model.set_filter(None::<&gtk::Filter>);
+                }
+            }
+        });
+        self.hidden_watch.replace(Some((store.downgrade(), handler)));
+    }
+
+    /// Gives the items the filter before hidden items are added to
+    /// `store`, while it is the store shown, so they are never handed
+    /// through even for a moment.
+    pub(crate) fn expect_hidden_items(&self, store: &gio::ListStore) {
+        let watched = self
+            .hidden_watch
+            .borrow()
+            .as_ref()
+            .and_then(|(store, _)| store.upgrade());
+        if watched.as_ref() == Some(store) && !self.hidden.get() {
+            self.hidden.set(true);
+            self.apply_filter_need();
+        }
+    }
+
+    /// Gives the filter model its filter while items must be left out, and
+    /// none while every item is shown.
+    fn apply_filter_need(&self) {
+        let needed = needs_filter(&self.filter_state.borrow(), self.hidden.get());
+        if needed != self.filter_model.filter().is_some() {
+            self.filter_model.set_filter(needed.then_some(&self.filter));
+        }
     }
 
     /// Items shown (after filtering), expanded folders' contents included.
@@ -267,6 +489,10 @@ impl FolderModel {
     /// backend lists them (`enumerate_folder(uri, showHidden)`).
     pub(crate) fn listed_count(&self, store: &gio::ListStore) -> u32 {
         let filter = self.filter_state.borrow();
+        let hides_nothing = filter.shows_hidden() || (self.shows_store(store) && !self.hidden.get());
+        if hides_nothing && filter.passes_every_entry() {
+            return store.n_items();
+        }
         let listed = store
             .iter::<FileItem>()
             .filter_map(Result::ok)
@@ -280,9 +506,25 @@ impl FolderModel {
         self.selection.item(position).and_downcast::<FileItem>()
     }
 
+    /// Runs `read` with the shown items in display order. While folders
+    /// may not expand they are read where the sorted list keeps them:
+    /// looking 100,000 of them up one by one takes longer than most of
+    /// what is done with them.
+    pub(crate) fn with_shown_items<R>(&self, read: impl FnOnce(&[FileItem]) -> R) -> R {
+        if self.selection.model().as_ref() == Some(self.sort_model.upcast_ref()) {
+            return self.sort_model.with_items(read);
+        }
+        let items: Vec<FileItem> = (0..self.n_items())
+            .filter_map(|position| self.item(position))
+            .collect();
+        read(&items)
+    }
+
     /// The display position of the item at `uri`, if it is shown.
     pub(crate) fn position_of_uri(&self, uri: &str) -> Option<u32> {
-        (0..self.n_items()).find(|&position| self.item(position).is_some_and(|item| item.entry().uri == uri))
+        let position =
+            self.with_shown_items(|items| items.iter().position(|item| item.entry().uri == uri))?;
+        u32::try_from(position).ok()
     }
 
     /// The display name at a position, or `None` past the end.
@@ -295,7 +537,12 @@ impl FolderModel {
     pub(crate) fn set_query(&self, query: &str) -> bool {
         let change = self.filter_state.borrow_mut().set_query_change(query);
         if let Some(change) = change {
-            self.filter.changed(change);
+            let was_filtering = self.filter_model.filter().is_some();
+            self.apply_filter_need();
+            let is_filtering = self.filter_model.filter().is_some();
+            if (was_filtering && is_filtering) || self.tree.model().is_some() {
+                self.filter.changed(change);
+            }
             true
         } else {
             false
@@ -331,7 +578,12 @@ impl FolderModel {
         // filter's callback, which borrows the state too.
         let changed = update(&mut self.filter_state.borrow_mut());
         if changed {
-            self.filter.changed(gtk::FilterChange::Different);
+            let was_filtering = self.filter_model.filter().is_some();
+            self.apply_filter_need();
+            let is_filtering = self.filter_model.filter().is_some();
+            if (was_filtering && is_filtering) || self.tree.model().is_some() {
+                self.filter.changed(gtk::FilterChange::Different);
+            }
         }
         changed
     }
@@ -343,24 +595,38 @@ impl FolderModel {
 
     /// Display positions of the selected items, ascending.
     pub(crate) fn selected_positions(&self) -> Vec<u32> {
-        let bitset = self.selection.selection();
-        let count = usize::try_from(bitset.size()).unwrap_or(0);
-        let mut positions = Vec::with_capacity(count);
-        if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) {
-            positions.push(first);
-            while let Some(pos) = iter.next() {
-                positions.push(pos);
-            }
+        positions_in(&self.selection.selection())
+    }
+
+    /// The selected items and their summary, looked up again only after
+    /// the selection or the items changed.
+    fn selected(&self) -> Rc<SelectedItems> {
+        if let Some(selected) = self.selected.borrow().as_ref() {
+            return Rc::clone(selected);
         }
-        positions
+        let positions = self.selected_positions();
+        let items: Vec<FileItem> = self.with_shown_items(|items| {
+            let at = |position: u32| items.get(usize::try_from(position).ok()?).cloned();
+            positions.into_iter().filter_map(at).collect()
+        });
+        let selected = Rc::new(SelectedItems {
+            summary: SelectionSummary::of(&items),
+            items,
+        });
+        self.selected.replace(Some(Rc::clone(&selected)));
+        selected
+    }
+
+    /// Runs `read` with the selected items in display order without cloning
+    /// the cached `Vec<FileItem>`.
+    pub(crate) fn with_selected_items<R>(&self, read: impl FnOnce(&[FileItem]) -> R) -> R {
+        let selected = self.selected();
+        read(&selected.items)
     }
 
     /// The selected items in display order.
     pub(crate) fn selected_items(&self) -> Vec<FileItem> {
-        self.selected_positions()
-            .into_iter()
-            .filter_map(|position| self.item(position))
-            .collect()
+        self.selected().items.clone()
     }
 
     /// The first selected position, if any.
@@ -372,47 +638,41 @@ impl FolderModel {
         Some(bitset.minimum())
     }
 
-    /// Count and size of the selection in a single pass without intermediate Vec allocations.
+    /// Count and size of the selection, cached until the selection or items change.
     pub(crate) fn summary(&self) -> SelectionSummary {
-        let bitset = self.selection.selection();
-        let mut summary = SelectionSummary {
-            all_files: true,
-            ..SelectionSummary::default()
-        };
-        let mut accumulate = |position: u32| {
-            let Some(item) = self.item(position) else { return };
-            summary.count += 1;
-            match item.file_size() {
-                Some(size) => summary.bytes += size,
-                None => summary.all_files = false,
-            }
-        };
-        if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) {
-            accumulate(first);
-            while let Some(pos) = iter.next() {
-                accumulate(pos);
-            }
-        }
-        summary.all_files &= summary.count > 0;
-        summary
+        self.selected().summary
     }
 
-    /// Returns true if any selected item matches `predicate`, without
-    /// allocating a `Vec<FileItem>` and stopping at the first match.
-    pub(crate) fn any_selected(&self, mut predicate: impl FnMut(&FileItem) -> bool) -> bool {
-        let bitset = self.selection.selection();
-        let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) else {
-            return false;
-        };
-        if self.item(first).is_some_and(|item| predicate(&item)) {
-            return true;
+    /// Returns true if any selected item matches `predicate`, stopping at the first match.
+    pub(crate) fn any_selected(&self, predicate: impl FnMut(&FileItem) -> bool) -> bool {
+        if let Some(selected) = self.selected.borrow().as_ref() {
+            return selected.items.iter().any(predicate);
         }
-        while let Some(pos) = iter.next() {
-            if self.item(pos).is_some_and(|item| predicate(&item)) {
+        let bitset = self.selection.selection();
+        if bitset.is_empty() {
+            return false;
+        }
+        let mut predicate = predicate;
+        self.with_shown_items(|items| {
+            let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) else {
+                return false;
+            };
+            if items
+                .get(usize::try_from(first).unwrap_or(usize::MAX))
+                .is_some_and(&mut predicate)
+            {
                 return true;
             }
-        }
-        false
+            while let Some(pos) = iter.next() {
+                if items
+                    .get(usize::try_from(pos).unwrap_or(usize::MAX))
+                    .is_some_and(&mut predicate)
+                {
+                    return true;
+                }
+            }
+            false
+        })
     }
 
     /// Selects only `position`.
@@ -451,7 +711,8 @@ impl FolderModel {
 
     /// URIs of the selected items, in display order.
     pub(crate) fn selected_uris(&self) -> Vec<String> {
-        self.selected_items()
+        self.selected()
+            .items
             .iter()
             .map(|item| item.entry().uri.clone())
             .collect()
@@ -468,16 +729,17 @@ impl FolderModel {
             return;
         }
         let wanted: HashSet<&str> = uris.iter().map(String::as_str).collect();
-        let count = self.n_items();
         let selected = gtk::Bitset::new_empty();
-        for position in 0..count {
-            let is_wanted = self
-                .item(position)
-                .is_some_and(|item| wanted.contains(item.entry().uri.as_str()));
-            if is_wanted {
-                selected.add(position);
+        let count = self.with_shown_items(|items| {
+            for (index, item) in items.iter().enumerate() {
+                if wanted.contains(item.entry().uri.as_str()) {
+                    if let Ok(position) = u32::try_from(index) {
+                        selected.add(position);
+                    }
+                }
             }
-        }
+            u32::try_from(items.len()).unwrap_or(u32::MAX)
+        });
         let everything = gtk::Bitset::new_range(0, count);
         self.selection.set_selection(&selected, &everything);
     }

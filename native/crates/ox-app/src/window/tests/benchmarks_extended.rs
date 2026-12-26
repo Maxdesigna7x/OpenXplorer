@@ -494,7 +494,7 @@ fn bench_ext_details_tree_and_sidebar_500() {
     }
     let test = TestWindow::open(&fixture.uri());
     test.wait_for_listing("root");
-    test.window.folder_pane().model().tree().set_expandable(true);
+    test.window.folder_pane().model().set_expandable(true);
     settle();
 
     let tree = test.window.folder_pane().model().tree().clone();

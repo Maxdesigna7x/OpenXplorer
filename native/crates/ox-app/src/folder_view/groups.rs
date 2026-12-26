@@ -217,7 +217,7 @@ pub(crate) fn compare_groups(grouping: Grouping, a: &Group, b: &Group) -> Orderi
 }
 
 /// One group of the listing: its title, and its rank among the groups.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Group {
     /// What the group's header says.
     pub title: String,

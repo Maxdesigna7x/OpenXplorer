@@ -58,6 +58,12 @@ impl DirectoryCache {
         Some(entries)
     }
 
+    /// True when `uri` with `count` items can be stored in the cache, so
+    /// callers can skip cloning entries of large folders that would be dropped.
+    pub(super) fn accepts(uri: &str, count: usize) -> bool {
+        is_cacheable(uri) && count <= MAX_FOLDER_ENTRIES
+    }
+
     /// Stores `entries` for `uri`, evicting the least-recently-used folders as needed.
     pub(super) fn put(&mut self, uri: &str, entries: Vec<Entry>) {
         self.put_at(uri, entries, Instant::now());

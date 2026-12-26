@@ -476,7 +476,7 @@ impl BrowserWindow {
             #[weak(rename_to = window)]
             self,
             move |_, _, _| {
-                let selected = window.folder_pane().model().summary().count;
+                let selected = window.folder_pane().model().selected_count();
                 for action in SINGLE_ITEM_ACTIONS {
                     window.set_action_enabled(action, selected <= 1);
                 }

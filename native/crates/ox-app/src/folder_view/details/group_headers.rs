@@ -83,9 +83,19 @@ impl DetailsView {
             None => Some(position),
         };
         if let Some(row) = row {
-            self.row_model().reach(row);
-            self.column_view().scroll_to(row, None, flags, scroll);
+            self.scroll_to_row(row, flags, scroll);
         }
+    }
+
+    /// Moves to the row at `row`, as [`Self::scroll_to`] does.
+    pub(crate) fn scroll_to_row(
+        &self,
+        row: u32,
+        flags: gtk::ListScrollFlags,
+        scroll: Option<gtk::ScrollInfo>,
+    ) {
+        self.row_model().reach(row);
+        self.column_view().scroll_to(row, None, flags, scroll);
     }
 
     /// Gives the column view the folder's items, grouped under headings

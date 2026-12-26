@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- The address bar: the location's icon, then the breadcrumbs or the
-     editable address, then the edit chevron (src/window/address_bar.rs). -->
+     editable address, then the terminal button (src/window/address_bar.rs). -->
 <interface>
   <requires lib="gtk" version="4.14"/>
   <template class="OxAddressBar" parent="GtkBox">
@@ -59,15 +59,14 @@
       </object>
     </child>
     <child>
-      <!-- #address-edit: the chevron that edits the address. -->
-      <object class="GtkButton" id="edit_button">
-        <property name="tooltip-text" translatable="yes">Edit location (Ctrl+L)</property>
+      <object class="GtkButton" id="terminal_button">
+        <property name="tooltip-text" translatable="yes">Open Terminal (Shift+F4)</property>
         <property name="valign">center</property>
         <style>
-          <class name="address-chevron"/>
+          <class name="address-terminal"/>
         </style>
         <accessibility>
-          <property name="label" translatable="yes">Edit location</property>
+          <property name="label" translatable="yes">Open Terminal</property>
         </accessibility>
       </object>
     </child>

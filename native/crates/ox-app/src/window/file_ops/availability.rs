@@ -28,7 +28,7 @@
 //! restored or deleted.
 
 use gtk::subclass::prelude::*;
-use ox_core::location::{is_archive_location, is_smb_share_root, same_location, LocationContext, TRASH_URI};
+use ox_core::location::{is_archive_location, same_location, LocationContext, TRASH_URI};
 use ox_core::ops::JournalDirection;
 
 use crate::folder_view::item::FileItem;
@@ -314,23 +314,37 @@ fn waits_for_running_jobs(command: FileCommand, clipboard: ClipboardKind, jobs: 
 }
 
 /// The facts about `items`, the selected items (`canOperate` and
-/// `readonlyLocation` in app.js).
+/// `readonlyLocation` in app.js), computed in a single pass using each
+/// item's cached [`AddressFacts`].
 pub(crate) fn selection_facts(items: &[FileItem], locations: &LocationContext) -> SelectionFacts {
-    // A row of Recent files that names its file is copied as that file,
-    // whether `GVfs` types it as a file or as a shortcut; its Cut,
-    // Duplicate, Rename and Delete are refused as `has_recent`.
-    let has_inoperable = items.iter().any(|item| {
+    let has_snapshot_roots = !locations.snapshot_roots.is_empty();
+    let mut has_inoperable = false;
+    let mut has_read_only = false;
+    let mut has_recent = false;
+    for item in items {
         let entry = item.entry();
-        let stands_for_a_file = entry.meta.recent_target.is_some();
-        !stands_for_a_file && (!entry.can_operate || entry.is_virtual || is_smb_share_root(&entry.uri))
-    });
-    let has_read_only = items.iter().any(|item| {
-        let uri = &item.entry().uri;
-        locations.is_snapshot_location(uri) || is_archive_location(uri)
-    });
-    let has_recent = items
-        .iter()
-        .any(|item| crate::window::context_menu::is_recent_row(item.entry()));
+        let facts = item.address_facts();
+        if !has_inoperable {
+            // A row of Recent files that names its file is copied as that file,
+            // whether `GVfs` types it as a file or as a shortcut; its Cut,
+            // Duplicate, Rename and Delete are refused as `has_recent`.
+            let stands_for_a_file = entry.meta.recent_target.is_some();
+            if !stands_for_a_file && (!entry.can_operate || entry.is_virtual || facts.smb_share_root) {
+                has_inoperable = true;
+            }
+        }
+        if !has_read_only
+            && (facts.read_only_by_path || (has_snapshot_roots && locations.is_snapshot_location(&entry.uri)))
+        {
+            has_read_only = true;
+        }
+        if !has_recent && (facts.recent_row || entry.meta.recent_target.is_some()) {
+            has_recent = true;
+        }
+        if has_inoperable && has_read_only && has_recent {
+            break;
+        }
+    }
     SelectionFacts {
         count: items.len(),
         has_inoperable,
@@ -372,7 +386,7 @@ impl BrowserWindow {
         let operations = self.imp().file_operations.borrow();
         let context = self.context();
         CommandFacts {
-            selection: selection_facts(&model.selected_items(), &locations),
+            selection: model.with_selected_items(|items| selection_facts(items, &locations)),
             folder,
             is_busy: operations.is_busy(),
             clipboard: operations.clipboard,

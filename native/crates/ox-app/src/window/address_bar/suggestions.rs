@@ -6,7 +6,7 @@
 //!
 //! Every typed address applied with Enter goes to the top of a most-recent-first
 //! history of the window, moving up if it was there, and the oldest drop
-//! off past [`HISTORY_LENGTH`]. F4 or the chevron edits the address with
+//! off past [`HISTORY_LENGTH`]. F4 edits the address with
 //! the history listed below; Alt+Down lists it while editing. The window
 //! hears typed text through [`AddressBar::connect_typed`] and answers with
 //! [`AddressBar::show_completions`]. Up and Down move through the list and
@@ -241,8 +241,7 @@ impl AddressBar {
         self.imp().typed_history.borrow().clone()
     }
 
-    /// Edits the address with the typed history listed below it (F4 and
-    /// the chevron).
+    /// Edits the address with the typed history listed below it (F4).
     pub(in crate::window) fn show_history(&self) {
         let history = self.imp().typed_history.borrow().clone();
         self.show_suggestions(&history);

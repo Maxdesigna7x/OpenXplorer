@@ -15,7 +15,7 @@
 //! and every row of the navigation pane was a stop of its own.
 //!
 //! Here Tab visits, in order and wrapping round: the address bar (the
-//! chevron or «, each crumb shown, then the history chevron; or the
+//! chevron or «, each crumb shown, then the terminal button; or the
 //! entry), the search box, the command bar, the navigation pane (one stop,
 //! the arrows move inside it), the folder tree, the sidebar's resizer (it
 //! lights the pane handle), Network's info bar and the search strip where

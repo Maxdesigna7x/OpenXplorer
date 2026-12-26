@@ -9,9 +9,8 @@ members = ["crates/ox-core", "crates/ox-app"]
 version = "2.0.33"
 edition = "2021"
 license = "AGPL-3.0-only"
-# The oldest Rust the locked GTK and GIO crates build with. CI checks with
-# exactly this version.
-rust-version = "1.92"
+# The oldest Rust the locked GTK, GIO and sevenz-rust2 crates build with.
+rust-version = "1.93"
 publish = false
 
 [workspace.dependencies]
@@ -54,6 +53,8 @@ lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "o
 # Zstandard decompression for .tar.zst archives (ARC-024), pure Rust like the
 # decoders above.
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+# Pure-Rust 7z decoder (LZMA, LZMA2, Copy, Delta, BCJ/BCJ2, BZip2).
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2"] }
 # The CRC-32 every extracted or previewed ZIP member is checked against.
 crc32fast = "1.5"
 tempfile = "3"

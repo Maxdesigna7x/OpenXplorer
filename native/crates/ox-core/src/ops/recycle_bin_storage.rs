@@ -62,6 +62,25 @@ impl StoredItem {
     fn trash(&self) -> Option<&Path> {
         self.file.parent()?.parent()
     }
+
+    /// Moves the item atomically to the free place `original` without
+    /// overwriting, then removes its `.trashinfo`. Returns `false` if the
+    /// local rename could not complete so the caller falls back to GVfs.
+    pub(super) fn put_back(&self, original: &Path) -> bool {
+        let renamed = rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            &self.file,
+            rustix::fs::CWD,
+            original,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .is_ok();
+        if !renamed {
+            return false;
+        }
+        let _ = std::fs::remove_file(&self.info);
+        true
+    }
 }
 
 /// Where the Recycle Bin item `item` is kept, when the backend reports a
@@ -78,7 +97,7 @@ pub(super) fn stored_item(item: &gio::File, cancel: &Cancellation) -> Option<Sto
 }
 
 /// [`stored_at`] for the place `target_uri` the backend reported.
-fn stored_target(target_uri: &str) -> Option<StoredItem> {
+pub(super) fn stored_target(target_uri: &str) -> Option<StoredItem> {
     let path = gio::File::for_uri(target_uri).path()?;
     stored_at(&path, &glib::user_data_dir(), rustix::process::getuid().as_raw())
 }

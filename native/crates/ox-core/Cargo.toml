@@ -55,6 +55,7 @@ flate2.workspace = true
 tar = { version = "0.4.46", default-features = false }
 bzip2.workspace = true
 lzma-rust2.workspace = true
+sevenz-rust2.workspace = true
 crc32fast.workspace = true
 ruzstd.workspace = true
 # The updater's HTTPS client. libsoup is GNOME's HTTP library: it uses the

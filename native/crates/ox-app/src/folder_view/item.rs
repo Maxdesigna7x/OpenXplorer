@@ -15,7 +15,7 @@ use std::path::Path;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use ox_core::entry::Entry;
-use ox_core::location::parent_location;
+use ox_core::location::{is_archive_location, is_smb_share_root, parent_location, LocationContext};
 use ox_core::search::display_path;
 
 use crate::folder_view::filter::Visibility;
@@ -23,20 +23,56 @@ use crate::folder_view::sorting::{SortKey, SortName};
 use crate::icons::{Art, Emblems};
 use crate::properties::FolderSizeState;
 
-/// A listed entry with its cached sort keys and presentation.
+/// A listed entry with what the views compute from it once: its sort key
+/// when its [`FileItem`] is created, the rest when first asked.
 #[derive(Debug)]
 struct PreparedEntry {
     name_sort_key: SortKey,
     type_sort_key: OnceCell<SortKey>,
-    lowercase_name: String,
-    art: OnceCell<Art>,
-    emblems: OnceCell<Emblems>,
+    /// Worked out the first time a search or a group reads it.
+    lowercase_name: OnceCell<Box<str>>,
+    /// The icon art and emblems, worked out the first time the item is shown:
+    /// a large folder shows few of its items.
+    looks: OnceCell<(Art, Emblems)>,
     entry: Entry,
     /// Worked out the first time a search shows the item's folder.
     folder_path: OnceCell<FolderPath>,
     /// Worked out the first time the Recycle Bin shows where the item
     /// was deleted from.
     original_location: OnceCell<FolderPath>,
+    /// Worked out the first time the file commands ask.
+    address_facts: OnceCell<AddressFacts>,
+}
+
+/// What the file commands read from an item's address, cached on the item so
+/// selecting thousands of items does not re-parse every URI on every update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AddressFacts {
+    /// A whole SMB server or share, which cannot be moved, renamed or trashed.
+    pub smb_share_root: bool,
+    /// Read-only by its path alone: a snapshot component or inside an archive.
+    pub read_only_by_path: bool,
+    /// A row of Recent files.
+    pub recent_row: bool,
+}
+
+impl AddressFacts {
+    /// The facts of the item at `uri`.
+    pub(crate) fn of(uri: &str) -> Self {
+        if uri.starts_with("file:///") {
+            return Self {
+                smb_share_root: false,
+                read_only_by_path: LocationContext::default().is_snapshot_location(uri),
+                recent_row: false,
+            };
+        }
+        Self {
+            smb_share_root: is_smb_share_root(uri),
+            read_only_by_path: LocationContext::default().is_snapshot_location(uri)
+                || is_archive_location(uri),
+            recent_row: uri.starts_with("recent:") || uri.starts_with("RECENT:"),
+        }
+    }
 }
 
 /// Where an item is, as the Folder path column of a search shows it.
@@ -78,13 +114,19 @@ impl PreparedEntry {
         Self {
             name_sort_key: SortKey::new(&entry.name),
             type_sort_key: OnceCell::new(),
-            lowercase_name: entry.name.to_lowercase(),
-            art: OnceCell::new(),
-            emblems: OnceCell::new(),
+            lowercase_name: OnceCell::new(),
+            looks: OnceCell::new(),
             entry,
             folder_path: OnceCell::new(),
             original_location: OnceCell::new(),
+            address_facts: OnceCell::new(),
         }
+    }
+
+    fn looks(&self) -> (Art, Emblems) {
+        *self
+            .looks
+            .get_or_init(|| (Art::for_entry(&self.entry), Emblems::for_entry(&self.entry)))
     }
 }
 
@@ -171,7 +213,18 @@ impl FileItem {
 
     /// Lower-cased name for the search filter.
     pub(crate) fn lowercase_name(&self) -> &str {
-        &self.prepared().lowercase_name
+        let prepared = self.prepared();
+        prepared
+            .lowercase_name
+            .get_or_init(|| prepared.entry.name.to_lowercase().into_boxed_str())
+    }
+
+    /// Cached address facts for file-command availability checks.
+    pub(crate) fn address_facts(&self) -> AddressFacts {
+        let prepared = self.prepared();
+        *prepared
+            .address_facts
+            .get_or_init(|| AddressFacts::of(&prepared.entry.uri))
     }
 
     /// Whether GIO marks the item hidden, for the filter.
@@ -204,15 +257,12 @@ impl FileItem {
 
     /// The icon art for the item.
     pub(crate) fn art(&self) -> Art {
-        *self.prepared().art.get_or_init(|| Art::for_entry(self.entry()))
+        self.prepared().looks().0
     }
 
     /// The emblems over the item's icon: a link, a lock.
     pub(crate) fn emblems(&self) -> Emblems {
-        *self
-            .prepared()
-            .emblems
-            .get_or_init(|| Emblems::for_entry(self.entry()))
+        self.prepared().looks().1
     }
 
     /// The size of a file; `None` for folders and for files of unknown

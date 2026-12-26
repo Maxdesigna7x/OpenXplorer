@@ -71,8 +71,12 @@ impl BrowserWindow {
 
     /// Enables "Show target" while exactly one symbolic link is selected.
     pub(super) fn update_show_target_action(&self) {
-        let items = self.folder_pane().model().selected_items();
-        let is_one_link = matches!(items.as_slice(), [item] if item.entry().is_symlink);
+        let model = self.folder_pane().model();
+        let is_one_link = model.selected_count() == 1
+            && model
+                .first_selected()
+                .and_then(|pos| model.item(pos))
+                .is_some_and(|item| item.entry().is_symlink);
         self.set_action_enabled(WindowAction::ShowTarget, is_one_link);
     }
 

@@ -76,6 +76,45 @@ pub fn launch_terminal(
 ) -> Result<LaunchedTerminal, TerminalError> {
     let directory = checked_directory(&prepared.path)?;
     let command = terminal_command(terminal, &directory)?;
+    start(
+        prepared,
+        directory,
+        command,
+        terminal.executable(),
+        terminal.label(),
+        sandbox,
+    )
+}
+
+/// A local build may pin a terminal that inherits its working directory.
+/// Never search PATH or pass folder names to a shell.
+pub(super) fn open_local(
+    prepared: &PreparedDirectory,
+    executable: &Path,
+) -> Result<LaunchedTerminal, TerminalError> {
+    if !executable.is_absolute() {
+        return Err(TerminalError::UnsupportedTerminal);
+    }
+    let directory = checked_directory(&prepared.path)?;
+    let command = in_directory(executable, &directory);
+    start(
+        prepared,
+        directory,
+        command,
+        executable,
+        crate::i18n::gettext_static("Terminal"),
+        Sandbox::Host,
+    )
+}
+
+fn start(
+    prepared: &PreparedDirectory,
+    directory: PathBuf,
+    command: HostCommand,
+    executable: &Path,
+    label: &'static str,
+    sandbox: Sandbox,
+) -> Result<LaunchedTerminal, TerminalError> {
     let child = command
         .to_command(sandbox)
         .stdin(Stdio::null())
@@ -87,12 +126,12 @@ pub fn launch_terminal(
         .process_group(0)
         .spawn()
         .map_err(|error| TerminalError::Io {
-            path: terminal.executable().to_owned(),
+            path: executable.to_owned(),
             error,
         })?;
-    confirm_start(child, terminal)?;
+    confirm_start(child, executable, label)?;
     Ok(LaunchedTerminal {
-        terminal: terminal.label(),
+        terminal: label,
         path: directory,
         uri: prepared.uri.clone(),
     })
@@ -103,28 +142,33 @@ pub fn launch_terminal(
 fn terminal_command(terminal: &Terminal, directory: &Path) -> Result<HostCommand, TerminalError> {
     let mut arguments = terminal_arguments(terminal, directory)?.into_iter();
     let program = arguments.next().expect("the arguments start with the program");
-    let mut command = HostCommand::new(program)
-        .current_dir(directory)
-        .env("PWD", directory);
+    let mut command = in_directory(Path::new(&program), directory);
     for argument in arguments {
         command = command.arg(argument);
-    }
-    for variable in INHERITED_TERMINAL_VARIABLES {
-        command = command.env_remove(variable);
     }
     Ok(command)
 }
 
+fn in_directory(program: &Path, directory: &Path) -> HostCommand {
+    let mut command = HostCommand::new(program)
+        .current_dir(directory)
+        .env("PWD", directory);
+    for variable in INHERITED_TERMINAL_VARIABLES {
+        command = command.env_remove(variable);
+    }
+    command
+}
+
 /// Reports a terminal that failed at once, and otherwise leaves it
 /// running with a thread that reaps it when it exits.
-fn confirm_start(mut child: Child, terminal: &Terminal) -> Result<(), TerminalError> {
+fn confirm_start(mut child: Child, executable: &Path, label: &'static str) -> Result<(), TerminalError> {
     let status = wait_for_exit(&mut child, START_CHECK).map_err(|error| TerminalError::Io {
-        path: terminal.executable().to_owned(),
+        path: executable.to_owned(),
         error,
     })?;
     match status {
         Some(status) if !status.success() => Err(TerminalError::CouldNotStart {
-            terminal: terminal.label(),
+            terminal: label,
             code: status
                 .code()
                 .unwrap_or_else(|| -status.signal().unwrap_or_default()),

@@ -41,13 +41,15 @@ use super::node::{Node, NodeInfo, NodeKind};
 use super::options::Copying;
 use super::stream_copy::copy_checked;
 
-/// The most files copied at once. More gains little on a fast SSD and
-/// would crowd a slower one.
-pub(crate) const MAX_WORKERS: usize = 4;
+/// The most files copied at once on local solid-state storage.
+pub(crate) const MAX_WORKERS: usize = 8;
+
+/// The most files copied at once on an SMB share (adaptive probing cap).
+const MAX_SMB_WORKERS: usize = 4;
 
 /// The largest file copied beside others, in bytes. A larger one is
 /// copied by itself, as its own bytes keep the drive busy.
-pub(crate) const SMALL_FILE: u64 = 1024 * 1024;
+pub(crate) const SMALL_FILE: u64 = 4 * 1024 * 1024;
 
 /// The fewest small files a folder must hold to be copied in parallel:
 /// below this, starting the workers costs more than it saves. Once a local
@@ -65,7 +67,7 @@ impl Workers {
     pub(crate) fn maximum(self) -> usize {
         match self {
             Self::Fixed(count) => count,
-            Self::Smb => MAX_WORKERS,
+            Self::Smb => MAX_SMB_WORKERS,
         }
     }
 }
@@ -353,7 +355,7 @@ impl SmbWindow {
             self.previous = Some(elapsed);
             if self.cooldown > 0 {
                 self.cooldown -= 1;
-            } else if self.limit < MAX_WORKERS {
+            } else if self.limit < MAX_SMB_WORKERS {
                 self.limit *= 2;
                 self.probing = true;
             }
