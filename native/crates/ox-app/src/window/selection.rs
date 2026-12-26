@@ -119,6 +119,15 @@ impl BrowserWindow {
         self.update_status();
         self.update_details_pane();
         let selected = self.folder_pane().model().selected_count();
+        if selected == 1 {
+            let model = self.folder_pane().model();
+            if let Some(item) = model.first_selected().and_then(|pos| model.item(pos)) {
+                let e = item.entry();
+                if e.is_dir && !e.is_symlink && ox_core::location::is_smb_location(&e.uri) {
+                    self.prepare_folder(Some(&e.uri));
+                }
+            }
+        }
         self.set_action_enabled(WindowAction::Open, selected >= 1);
         self.set_action_enabled(WindowAction::PinSelected, selected == 1);
         self.update_file_commands();

@@ -173,6 +173,7 @@ mod imp {
         /// The folder shown before Settings opened, where a typed folder
         /// to index starts.
         pub(super) index_origin: RefCell<Option<String>>,
+        pub(super) pending_index: RefCell<Option<(Vec<super::IndexCandidate>, Vec<super::IndexRoot>)>>,
         /// Controls that show a preference.
         pub(super) followers: RefCell<Vec<PreferenceFollower>>,
         /// Set while the controls show the current preferences, so their
@@ -371,6 +372,9 @@ impl SettingsPage {
         imp.index_origin.replace(origin.map(str::to_owned));
         if let Some(folders) = imp.indexed_folders.get() {
             folders.show(candidates, roots, self);
+        } else {
+            imp.pending_index
+                .replace(Some((candidates.to_vec(), roots.to_vec())));
         }
         self.show_this_folder(candidates, roots, origin);
     }

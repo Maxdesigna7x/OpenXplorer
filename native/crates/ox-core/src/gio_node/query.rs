@@ -6,12 +6,16 @@
 use std::time::{Duration, SystemTime};
 
 use gio::prelude::*;
+use rustix::io::Errno;
 
+use super::local::{self, Facts, Listed};
 use super::{byte_count, gio_cancellable, GioNode};
-use crate::transfer::{check_cancelled, Cancellation, ItemIdentity, Node, NodeInfo, NodeKind, TransferError};
+use crate::transfer::{
+    check_cancelled, Cancellation, ItemIdentity, ListedChild, Node, NodeInfo, NodeKind, TransferError,
+};
 
 /// The attributes [`GioNode::query_info`] reads.
-const INFO_ATTRIBUTES: &str =
+pub(super) const INFO_ATTRIBUTES: &str =
     "standard::type,standard::size,unix::mode,time::modified,time::modified-usec,unix::device,unix::inode";
 
 /// The permission bits of `unix::mode`, without the file type bits.
@@ -27,6 +31,13 @@ impl GioNode {
     /// a definite absence.
     pub(super) fn query_info(&self, cancel: Option<&Cancellation>) -> Result<NodeInfo, TransferError> {
         check_cancelled(cancel)?;
+        if let Some(path) = self.local_path() {
+            match local::info(&path) {
+                Ok(info) => return Ok(info),
+                Err(Errno::NOENT) => return Err(Errno::NOENT.into()),
+                Err(_) => {}
+            }
+        }
         let info = self.file.query_info(
             INFO_ATTRIBUTES,
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
@@ -41,16 +52,7 @@ impl GioNode {
                 &[("name", &self.display_name())],
             )));
         }
-        let mode = info
-            .has_attribute("unix::mode")
-            .then(|| info.attribute_uint32("unix::mode") & PERMISSION_BITS);
-        Ok(NodeInfo {
-            kind: node_kind(info.file_type()),
-            size: byte_count(info.size()),
-            mode,
-            modified: modified_time(&info),
-            identity: identity(&info),
-        })
+        Ok(node_info(&info))
     }
 
     /// The items of this folder. XFER-017: a link to a folder is refused,
@@ -64,17 +66,106 @@ impl GioNode {
         &self,
         cancel: Option<&Cancellation>,
     ) -> Result<Vec<Box<dyn Node>>, TransferError> {
-        if self.query_info(cancel)?.kind != NodeKind::Directory {
-            return Err(TransferError::failed(crate::i18n::gettext(
-                "Only real folders can be enumerated during a transfer.",
-            )));
+        if let Some(items) = self.list_local(Facts::Kind, cancel)? {
+            return Ok(items.into_iter().map(|(child, _)| child).collect());
         }
+        self.require_directory(cancel)?;
         let files = enumerate_files(&self.file, cancel)?;
         let children = files
             .into_iter()
             .map(|file| Box::new(Self::from_file(file)) as Box<dyn Node>)
             .collect();
         Ok(children)
+    }
+
+    /// The items of this folder on this computer with the facts asked for
+    /// ([`local::list`]); `None` when GIO has to list it, or to say why it
+    /// cannot.
+    #[expect(clippy::type_complexity, reason = "a node and what its listing said")]
+    fn list_local(
+        &self,
+        facts: Facts,
+        cancel: Option<&Cancellation>,
+    ) -> Result<Option<Vec<(Box<dyn Node>, Option<(NodeKind, u64)>)>>, TransferError> {
+        let Some(path) = self.local_path() else {
+            return Ok(None);
+        };
+        let listed = local::list(&path, facts, cancel)?;
+        Ok(listed.map(|items| {
+            items
+                .into_iter()
+                .map(|item| (self.child(&item.name), item.facts))
+                .collect()
+        }))
+    }
+
+    /// The names of this folder's items, listed by GIO: for a local folder
+    /// [`local::list`] could not list, or for the error that says why.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::list_children`].
+    pub(super) fn list_by_gio(&self, cancel: Option<&Cancellation>) -> Result<Vec<Listed>, TransferError> {
+        self.require_directory(cancel)?;
+        let files = enumerate_files(&self.file, cancel)?;
+        Ok(files
+            .into_iter()
+            .filter_map(|file| {
+                Some(Listed {
+                    name: file.basename()?.into_os_string(),
+                    facts: None,
+                })
+            })
+            .collect())
+    }
+
+    fn require_directory(&self, cancel: Option<&Cancellation>) -> Result<(), TransferError> {
+        if self.query_info(cancel)?.kind != NodeKind::Directory {
+            return Err(TransferError::failed(crate::i18n::gettext(
+                "Only real folders can be enumerated during a transfer.",
+            )));
+        }
+        Ok(())
+    }
+
+    /// SMB directory listings already carry file sizes and kinds. Keep
+    /// only those facts, and only for this pass over the source tree.
+    pub(super) fn list_for_planning(&self, cancel: &Cancellation) -> Result<Vec<ListedChild>, TransferError> {
+        if let Some(items) = self.list_local(Facts::KindAndSize, Some(cancel))? {
+            return Ok(items
+                .into_iter()
+                .map(|(node, facts)| ListedChild { node, facts })
+                .collect());
+        }
+        self.require_directory(Some(cancel))?;
+        enumerate(
+            &self.file,
+            "standard::name,standard::type,standard::size",
+            Some(cancel),
+            |file, info| {
+                let known = info.has_attribute("standard::type")
+                    && info.file_type() != gio::FileType::Unknown
+                    && info.has_attribute("standard::size")
+                    && info.size() >= 0;
+                ListedChild {
+                    node: Box::new(Self::from_file(file)),
+                    facts: known.then(|| (node_kind(info.file_type()), byte_count(info.size()))),
+                }
+            },
+        )
+    }
+}
+
+/// The [`INFO_ATTRIBUTES`] GIO reported, whose type is known.
+pub(super) fn node_info(info: &gio::FileInfo) -> NodeInfo {
+    NodeInfo {
+        kind: node_kind(info.file_type()),
+        size: byte_count(info.size()),
+        mode: info
+            .has_attribute("unix::mode")
+            .then(|| info.attribute_uint32("unix::mode") & PERMISSION_BITS),
+        modified: modified_time(info),
+        identity: identity(info),
     }
 }
 
@@ -118,8 +209,7 @@ pub(super) fn enumerate_files(
     folder: &gio::File,
     cancel: Option<&Cancellation>,
 ) -> Result<Vec<gio::File>, TransferError> {
-    let entries = enumerate(folder, "standard::name", cancel)?;
-    Ok(entries.into_iter().map(|(file, _)| file).collect())
+    enumerate(folder, "standard::name", cancel, |file, _| file)
 }
 
 /// [`enumerate_files`] with the kind the listing reports for each item,
@@ -133,30 +223,26 @@ pub(super) fn enumerate_kinds(
     folder: &gio::File,
     cancel: Option<&Cancellation>,
 ) -> Result<Vec<(gio::File, Option<NodeKind>)>, TransferError> {
-    let entries = enumerate(folder, "standard::name,standard::type", cancel)?;
-    let kinds = entries
-        .into_iter()
-        .map(|(file, info)| {
-            let known = info.has_attribute("standard::type") && info.file_type() != gio::FileType::Unknown;
-            (file, known.then(|| node_kind(info.file_type())))
-        })
-        .collect();
-    Ok(kinds)
+    enumerate(folder, "standard::name,standard::type", cancel, |file, info| {
+        let known = info.has_attribute("standard::type") && info.file_type() != gio::FileType::Unknown;
+        (file, known.then(|| node_kind(info.file_type())))
+    })
 }
 
 /// Every item in `folder` with `attributes`, without following links. The
 /// listing is closed on success, cancellation and error alike.
-fn enumerate(
+fn enumerate<T>(
     folder: &gio::File,
     attributes: &str,
     cancel: Option<&Cancellation>,
-) -> Result<Vec<(gio::File, gio::FileInfo)>, TransferError> {
+    map: impl Fn(gio::File, &gio::FileInfo) -> T,
+) -> Result<Vec<T>, TransferError> {
     let enumerator = folder.enumerate_children(
         attributes,
         gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
         gio_cancellable(cancel),
     )?;
-    let listed = collect_files(&enumerator, cancel);
+    let listed = collect_files(&enumerator, cancel, map);
     // Preserve the enumeration error if closing fails as well.
     let (closed, close_error) = enumerator.close(gio::Cancellable::NONE);
     let files = listed?;
@@ -171,17 +257,19 @@ fn enumerate(
     Ok(files)
 }
 
-/// Reads every item of an open listing.
-fn collect_files(
+/// Project each entry immediately, releasing its GIO metadata before
+/// reading the next entry even for very large folders.
+fn collect_files<T>(
     enumerator: &gio::FileEnumerator,
     cancel: Option<&Cancellation>,
-) -> Result<Vec<(gio::File, gio::FileInfo)>, TransferError> {
+    map: impl Fn(gio::File, &gio::FileInfo) -> T,
+) -> Result<Vec<T>, TransferError> {
     let mut files = Vec::new();
     loop {
         check_cancelled(cancel)?;
         let Some(info) = enumerator.next_file(gio_cancellable(cancel))? else {
             return Ok(files);
         };
-        files.push((enumerator.child(&info), info));
+        files.push(map(enumerator.child(&info), &info));
     }
 }

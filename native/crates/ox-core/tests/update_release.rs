@@ -213,21 +213,14 @@ fn notes_and_release_link_are_bounded_or_derived_locally() {
 /// Ported from `v2.0.0:desktop/tests/test_updater.py::MetadataTests::test_releases_from_the_organization_repository_are_accepted`
 /// parity: UPD-002
 #[test]
-fn releases_from_the_organization_repository_are_accepted() {
-    assert_eq!(
-        RELEASE_REPOSITORIES,
-        [REPOSITORY, "https://github.com/openxplorer/openxplorer"]
-    );
-    let answer = release_answer(NEXT, RELEASE_REPOSITORIES[1]);
-
-    let release = parse_release(&answer, CURRENT).unwrap();
-
-    let published = answer["assets"][0]["browser_download_url"].as_str().unwrap();
-    assert_eq!(release.installer.url.as_str(), published);
-    assert_eq!(
-        release.release_url,
-        format!("{}/releases/tag/v{NEXT}", RELEASE_REPOSITORIES[1])
-    );
+fn only_fork_releases_are_accepted() {
+    assert_eq!(RELEASE_REPOSITORIES, [REPOSITORY]);
+    for other in [
+        "https://github.com/openxplorer/openxplorer",
+        "https://github.com/AKolenda/openxplorer",
+    ] {
+        assert!(parse_release(&release_answer(NEXT, other), CURRENT).is_err());
+    }
 }
 
 /// The installer's digest and size are the release's, for the download

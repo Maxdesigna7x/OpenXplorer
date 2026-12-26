@@ -28,6 +28,8 @@ name = "openxplorer-install-update"
 path = "src/bin/openxplorer-install-update.rs"
 
 [dependencies]
+blake3 = { version = "1.8", default-features = false, features = ["std","pure"] }
+xattr = { version = "1.6", default-features = false }
 gio.workspace = true
 glib.workspace = true
 serde.workspace = true

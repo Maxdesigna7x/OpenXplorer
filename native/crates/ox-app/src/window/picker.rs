@@ -299,11 +299,18 @@ async fn start_location_now(folder: StartFolder) -> Option<String> {
     (probe(&path).await == Probe::Folder).then_some(uri)
 }
 
+/// How long a dialog waits for the volume monitor, which may still be
+/// starting, before it opens without the shares it would know of.
+const MONITOR_PATIENCE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// A remembered `location` that has no path of its own, found on a share
 /// `GVfs` mounted with a user: the address the dialog opens and its local
 /// path. It is looked up by the mount's address, so nothing is mounted.
 async fn on_a_mount_with_its_user(location: &str) -> Option<(String, PathBuf)> {
-    let roots: Vec<String> = gio::VolumeMonitor::get()
+    // The volume monitor may still be starting (`volume_monitor.rs`): the
+    // dialog does not wait long for it, and opens elsewhere meanwhile.
+    let monitor = crate::volume_monitor::within(MONITOR_PATIENCE).await?;
+    let roots: Vec<String> = monitor
         .mounts()
         .iter()
         .map(|mount| mount.root().uri().to_string())

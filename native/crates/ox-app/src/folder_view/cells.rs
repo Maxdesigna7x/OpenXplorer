@@ -27,7 +27,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{glib, pango};
 
-pub(crate) use cell_owners::{CellOwners, PositionMap};
+pub(crate) use cell_owners::{CellOwners, ShownRow, ViewRows};
 pub(crate) use custom_icon::{forget_own_pictures, icon_texture, CustomIcon, CUSTOM_ICON, CUSTOM_ICON_NAME};
 pub(crate) use expander::connect_expanders;
 pub(crate) use folder_picture::{folder_picture_of, FolderPicture, FOLDER_PICTURE};
@@ -36,6 +36,7 @@ pub(crate) use video_hover::stop_active_video_preview;
 
 use crate::folder_view::grid::{GroupSlot, SlotKind};
 use crate::folder_view::item::FileItem;
+use crate::folder_view::row_reuse::file_of;
 use crate::icons::{self, Art, Icon};
 use crate::window::widget_tree::toggle_class;
 use heading_span::HeadingSpan;
@@ -96,16 +97,28 @@ pub(crate) fn as_list_item(object: &glib::Object) -> &gtk::ListItem {
 
 /// The file item a list item shows, if bound.
 pub(crate) fn bound_item(list_item: &gtk::ListItem) -> Option<FileItem> {
-    list_item.item().and_downcast::<FileItem>()
+    file_of(list_item.item())
 }
 
-/// An ellipsized, left-aligned label in the muted colour of the date,
-/// type and size columns.
-pub(crate) fn dim_cell_label() -> gtk::Label {
-    dim_cell_label_with("")
+/// A Details text column's cell: an ellipsized, left-aligned text in the
+/// muted colour of the date, type and size columns, on an inscription, which GTK measures without laying its text out and builds
+/// without a label's key bindings. A folder's Details rows each carry
+/// several, two hundred rows at a time.
+pub(crate) fn dim_cell_text() -> gtk::Inscription {
+    let text = gtk::Inscription::new(None);
+    text.set_xalign(0.0);
+    // One line's height, centred in the row as a label's text is: an
+    // inscription that ellipsizes lays its text out in all the height it
+    // is given, so a taller one wraps a long value onto a second line, or
+    // draws it cut short at the top.
+    text.set_valign(gtk::Align::Center);
+    text.set_text_overflow(gtk::InscriptionOverflow::EllipsizeEnd);
+    text.add_css_class("cell-dim");
+    text
 }
 
-/// [`dim_cell_label`] saying `text`.
+/// An ellipsized, left-aligned label saying `text`, in the muted colour
+/// of [`dim_cell_text`]: Content's captions.
 fn dim_cell_label_with(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text).filter(|text| !text.is_empty()));
     label.set_xalign(0.0);
@@ -998,7 +1011,7 @@ pub(crate) fn connect_mapped_file_cells(
     layout: CellLayout,
     icon_size: i32,
     owners: &Rc<CellOwners>,
-    positions: Option<PositionMap>,
+    positions: &ViewRows,
 ) {
     connect_mapped_file_cells_sized(
         factory,
@@ -1017,15 +1030,16 @@ pub(crate) fn connect_mapped_file_cells_sized(
     layout: CellLayout,
     icon_size: Rc<std::cell::Cell<i32>>,
     owners: &Rc<CellOwners>,
-    positions: Option<PositionMap>,
+    positions: &ViewRows,
 ) {
     let setup_owners = Rc::clone(owners);
     let setup_size = Rc::clone(&icon_size);
-    factory.connect_setup(move |_, object| {
+    let rows = positions.clone();
+    factory.connect_setup(move |factory, object| {
         let cell = FileCell::new(layout, setup_size.get());
         let list_item = as_list_item(object);
         list_item.set_child(Some(&cell));
-        setup_owners.register_mapped(&cell, list_item, positions.clone());
+        setup_owners.register_mapped(&cell, list_item, factory, &rows);
         show_row_tooltip(&cell, &setup_owners, |_| None, TooltipCell::Item);
         cell.follow_item_check(list_item, &setup_owners);
     });

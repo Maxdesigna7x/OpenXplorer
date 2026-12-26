@@ -177,6 +177,7 @@ fn every_row(settings: &SettingsTest) -> Vec<SettingRow> {
 
 /// The folded group titled `title`.
 fn folded_group(settings: &SettingsTest, title: &str) -> SettingsGroup {
+    settings.page.complete_pages();
     let groups = descendants::<SettingsGroup>(&settings.page);
     groups
         .into_iter()

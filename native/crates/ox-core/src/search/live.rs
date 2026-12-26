@@ -194,6 +194,11 @@ impl Walk<'_> {
         // names. Read it for the matches that can actually be displayed.
         let prefilter =
             self.is_local && self.search.search_in == SearchIn::Names && !self.search.pattern.is_empty();
+        if prefilter {
+            if let Some(names) = self.local_candidates(&file)? {
+                return self.read_candidates(folder, &file, names);
+            }
+        }
         let attributes = if prefilter {
             "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::is-virtual"
         } else {
@@ -259,6 +264,92 @@ impl Walk<'_> {
         // Closing only releases the enumerator.
         let _ = enumerator.close(gio::Cancellable::NONE);
         Ok(outcome?.map(|()| subfolders))
+    }
+
+    /// Filter plain local names before asking GIO for metadata. If the
+    /// desktop could supply different names or visibility, hand the whole
+    /// directory back to the normal reader before returning any hits.
+    fn local_candidates(
+        &self,
+        folder: &gio::File,
+    ) -> Result<Option<Vec<(std::ffi::OsString, bool)>>, SearchError> {
+        let Some(path) = folder.path() else {
+            return Ok(None);
+        };
+        let Ok(items) = std::fs::read_dir(path) else {
+            return Ok(None);
+        };
+        let mut names = Vec::new();
+        for item in items {
+            check_cancelled(self.cancellable)?;
+            let Ok(item) = item else { return Ok(None) };
+            let name = item.file_name();
+            let Some(text) = name.to_str() else {
+                return Ok(None);
+            };
+            if text == ".hidden"
+                || text.contains(char::REPLACEMENT_CHARACTER)
+                || text.chars().any(char::is_control)
+            {
+                return Ok(None);
+            }
+            if self.search.hidden_items == HiddenItems::Skip && text.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = item.file_type() else {
+                return Ok(None);
+            };
+            let matches = self.search.pattern.matches_lowercase(&text.to_lowercase(), "");
+            if matches || (kind.is_dir() && self.search.subfolders) {
+                names.push((name, matches));
+            }
+            // Bound speculative memory for broad searches.
+            if names.len() > 16_384 {
+                return Ok(None);
+            }
+        }
+        Ok(Some(names))
+    }
+
+    fn read_candidates(
+        &mut self,
+        folder: &PendingFolder,
+        file: &gio::File,
+        names: Vec<(std::ffi::OsString, bool)>,
+    ) -> Result<Option<Vec<PendingFolder>>, SearchError> {
+        let mut subfolders = Vec::new();
+        for (name, matched) in names {
+            check_cancelled(self.cancellable)?;
+            let child = file.child(name);
+            let Ok(info) = child.query_info(
+                listing_attributes_for(&folder.uri),
+                gio::FileQueryInfoFlags::NONE,
+                Some(self.cancellable),
+            ) else {
+                check_cancelled(self.cancellable)?;
+                continue;
+            };
+            let entry = entry_from_info(&child, &info);
+            if self.search.hidden_items == HiddenItems::Skip && entry.is_hidden {
+                continue;
+            }
+            if self.search.subfolders
+                && folder.depth < MAX_DEPTH
+                && entry.is_dir
+                && !entry.is_symlink
+                && !entry.is_virtual
+                && self.enters(&entry.uri)
+            {
+                subfolders.push(PendingFolder {
+                    uri: entry.uri.clone(),
+                    depth: folder.depth + 1,
+                });
+            }
+            if matched && self.matches(&entry) && !self.keep(entry) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(subfolders))
     }
 
     /// Whether an actual directory lies inside the part of the disk being walked.

@@ -345,7 +345,14 @@ fn name_taken_in_original_folder(original_path: &Path) -> OpsError {
 fn delete_items_blocking(uris: &[String], context: &OperationContext) -> TransferResult {
     let mut result = TransferResult::default();
     let mut questions = ItemQuestions::new(context, TransferMode::Delete);
-    for (index, uri) in uris.iter().enumerate() {
+    use super::recycle_bin_storage::{listed_targets, StoreDeleter, LISTED_FROM};
+    let mut store = if uris.len() >= LISTED_FROM {
+        StoreDeleter::with_targets(listed_targets(&context.cancel).unwrap_or_default())
+    } else {
+        StoreDeleter::default()
+    };
+    for (index, position) in store.deletion_order(uris).into_iter().enumerate() {
+        let uri = &uris[position];
         let name = GioNode::new(uri).display_name();
         let item = AskedItem {
             name: &name,
@@ -353,7 +360,9 @@ fn delete_items_blocking(uris: &[String], context: &OperationContext) -> Transfe
             more_items: index + 1 < uris.len(),
         };
         if questions
-            .run(&mut result, item, || delete_item(uri, &context.cancel))
+            .run(&mut result, item, || {
+                delete_item(uri, &context.cancel, &mut store)
+            })
             .is_some()
         {
             result.done.push(uri.clone());
@@ -370,9 +379,16 @@ fn delete_items_blocking(uris: &[String], context: &OperationContext) -> Transfe
 
 /// Deletes the Recycle Bin item `uri` permanently. The backend removes a
 /// trashed folder with everything in it.
-fn delete_item(uri: &str, cancel: &Cancellation) -> Result<(), OpsError> {
+fn delete_item(
+    uri: &str,
+    cancel: &Cancellation,
+    store: &mut super::recycle_bin_storage::StoreDeleter,
+) -> Result<(), OpsError> {
     cancel.check()?;
     let item = top_level_item(uri)?;
+    if let Some(result) = store.delete(uri, &item, cancel) {
+        return result;
+    }
     item.delete(Some(cancel.cancellable()))?;
     Ok(())
 }

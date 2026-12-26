@@ -58,7 +58,7 @@ fn decoding_slots() -> usize {
 /// How many thumbnails are made at a time, leaving cores free for the UI.
 fn making_slots() -> usize {
     let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
-    cpus.saturating_sub(2).clamp(2, 4)
+    cpus.saturating_sub(2).clamp(2, 4).max((cpus / 2).min(8))
 }
 /// How many decoded previews are kept (one highest-resolution texture per item version).
 const MAX_KEPT: usize = 1536;

@@ -3752,6 +3752,10 @@ msgid "Pictures, videos and documents show their contents instead of an icon."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/files_folders.rs
+msgid "Preload folders"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/files_folders.rs
 msgid "Previews and thumbnails"
 msgstr ""
 
@@ -3793,6 +3797,10 @@ msgstr ""
 
 #: crates/ox-app/src/settings_page/files_folders.rs
 msgid "Skip very large files"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/files_folders.rs
+msgid "Start reading a folder when the pointer rests on it. This also applies to selected folders on the current network share."
 msgstr ""
 
 #: crates/ox-app/src/settings_page/files_folders.rs
@@ -3861,6 +3869,10 @@ msgstr ""
 
 #: crates/ox-app/src/settings_page/files_folders.rs
 msgid "skip previews of large files thumbnails size limit big files"
+msgstr ""
+
+#: crates/ox-app/src/settings_page/files_folders.rs
+msgid "speed hover network preload"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/files_folders.rs
@@ -4634,6 +4646,10 @@ msgid "local drives volumes automatic search discovery"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
+msgid "After you close the last window, OpenXplorer stays in memory for 30 minutes so the next window opens faster. Off, it closes with its last window."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/startup.rs
 msgid "Choose or type a folder path…"
 msgstr ""
 
@@ -4651,6 +4667,10 @@ msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
 msgid "Home shows your Quick access folders, recent files and favorites instead of the home folder's contents."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/startup.rs
+msgid "Keep OpenXplorer ready"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
@@ -4687,6 +4707,10 @@ msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
 msgid "Where new windows, new tabs (Ctrl+T), and Ctrl+E open."
+msgstr ""
+
+#: crates/ox-app/src/settings_page/startup.rs
+msgid "fast start faster startup quick launch background preload memory ram resident running close last window quit speed performance"
 msgstr ""
 
 #: crates/ox-app/src/settings_page/startup.rs
@@ -8636,6 +8660,10 @@ msgstr ""
 msgid "Only files, folders and links can be copied as administrator."
 msgstr ""
 
+#: crates/ox-core/src/gio_node/kernel_copy.rs crates/ox-core/src/gio_node/share_copy.rs crates/ox-core/src/transfer/stream_copy.rs
+msgid "The original changed while it was copied, so the copy was not kept. Nothing was published."
+msgstr ""
+
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-core/src/gio_node/local_delete.rs
 msgid "A drive or share is mounted at {path}, inside the item being deleted. Nothing was deleted. Unmount it first."
@@ -8650,12 +8678,21 @@ msgstr ""
 msgid "Another item now has the staging folder's name. It was left in place."
 msgstr ""
 
-#: crates/ox-core/src/gio_node/local_delete.rs
+#: crates/ox-core/src/gio_node/local_delete.rs crates/ox-core/src/ops/recycle_bin_storage.rs
 msgid "Choose a file or folder to delete."
 msgstr ""
 
 #: crates/ox-core/src/gio_node/local_delete.rs
 msgid "Open the actual folder before deleting its contents."
+msgstr ""
+
+#: crates/ox-core/src/gio_node/move_item.rs
+msgid "A native move is not supported here. Cross-filesystem/cross-share moves are deliberately disabled. Copy, verify, then trash the source separately."
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-core/src/gio_node/move_item.rs crates/ox-core/src/ops/create.rs crates/ox-core/src/transfer/copy.rs
+msgid "An item named “{name}” already exists. Nothing was overwritten."
 msgstr ""
 
 #: crates/ox-core/src/gio_node/move_item.rs
@@ -8685,6 +8722,22 @@ msgstr ""
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-core/src/gio_node/query.rs
 msgid "{name} could not be read. Check that its folder can be opened."
+msgstr ""
+
+#: crates/ox-core/src/gio_node/removal.rs
+msgid "Trash is not supported at this location. The original item was not permanently deleted. Delete it permanently instead, or use the server’s recycle-bin policy."
+msgstr ""
+
+#: crates/ox-core/src/gio_node/streams.rs crates/ox-core/src/transfer/node.rs
+msgid "The file ended before the place to continue from."
+msgstr ""
+
+#: crates/ox-core/src/gio_node/streams.rs
+msgid "The partial copy is not the file it was, so it cannot be continued."
+msgstr ""
+
+#: crates/ox-core/src/gio_node/streams.rs crates/ox-core/src/transfer/node.rs
+msgid "This location cannot be read or written in blocks."
 msgstr ""
 
 #: crates/ox-core/src/grouping.rs
@@ -9418,13 +9471,8 @@ msgstr ""
 msgid "Open a destination folder before pasting."
 msgstr ""
 
-#: crates/ox-core/src/ops/context.rs
+#: crates/ox-core/src/ops/context.rs crates/ox-core/src/transfer/parallel.rs
 msgid "The file operation stopped unexpectedly. Check the folder before trying again."
-msgstr ""
-
-#. Keep each {name} as it is: the app puts a value there.
-#: crates/ox-core/src/ops/create.rs
-msgid "An item named “{name}” already exists. Nothing was overwritten."
 msgstr ""
 
 #: crates/ox-core/src/ops/create.rs
@@ -10182,6 +10230,11 @@ msgstr ""
 
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-core/src/transfer/engine.rs
+msgid "The copy at {uri} could not be written to its drive, so the original was kept. {error}"
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-core/src/transfer/engine.rs
 msgid "The copy at {uri} leaves out items the destination cannot store, so the original was kept."
 msgstr ""
 
@@ -10203,9 +10256,25 @@ msgstr ""
 msgid "{uri} already exists, so the items can't be merged into it as administrator."
 msgstr ""
 
+#: crates/ox-core/src/transfer/gone_drive.rs
+msgid "A device which does not exist was specified."
+msgstr ""
+
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-core/src/transfer/guard.rs
 msgid "Folder nesting exceeds this build’s safety limit ({MAX_DEPTH})."
+msgstr ""
+
+#: crates/ox-core/src/transfer/journal.rs
+msgid "An interrupted move may have left the only copy of an item in its staging, so it is not discarded. Inspect the folder instead."
+msgstr ""
+
+#: crates/ox-core/src/transfer/journal.rs
+msgid "The interrupted move left this staging folder. Inspect it before removing it."
+msgstr ""
+
+#: crates/ox-core/src/transfer/journal.rs
+msgid "This is not a staging folder of OpenXplorer's, so it was not removed."
 msgstr ""
 
 #: crates/ox-core/src/transfer/labels.rs
@@ -10235,6 +10304,11 @@ msgstr ""
 #. Keep each {name} as it is: the app puts a value there.
 #: crates/ox-core/src/transfer/labels.rs
 msgid "Recycle: {name} ({position}/{total})"
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-core/src/transfer/labels.rs
+msgid "Verifying {name}…"
 msgstr ""
 
 #. Keep each {name} as it is: the app puts a value there.
@@ -10306,6 +10380,10 @@ msgid "The device reported success, but the copy could not be verified at {uri}.
 msgstr ""
 
 #: crates/ox-core/src/transfer/staged_copy.rs
+msgid "The staging folder of the interrupted copy was replaced, so it was not used. Nothing was published."
+msgstr ""
+
+#: crates/ox-core/src/transfer/staged_copy.rs
 msgid "This device cannot move items between folders, so a copy within the device cannot be finished. Nothing was published. Copy the item to this computer first, then copy it back to the device."
 msgstr ""
 
@@ -10321,6 +10399,24 @@ msgstr ""
 
 #: crates/ox-core/src/transfer/staging.rs
 msgid "The staging was not removed."
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-core/src/transfer/stream_copy.rs
+msgid "The copy could not be read back to verify it, so it was not kept. {error}"
+msgstr ""
+
+#. Keep each {name} as it is: the app puts a value there.
+#: crates/ox-core/src/transfer/stream_copy.rs
+msgid "The copy is {copied} bytes, but the original is {original} bytes, so it was not kept. Nothing was published."
+msgstr ""
+
+#: crates/ox-core/src/transfer/stream_copy.rs
+msgid "The copy read back from the destination does not match the original, so it was not kept. Nothing was published."
+msgstr ""
+
+#: crates/ox-core/src/transfer/stream_copy.rs
+msgid "The copy's modification date does not match the original's, so it was not kept. Nothing was published."
 msgstr ""
 
 #: crates/ox-core/src/transfer/types.rs

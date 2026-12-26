@@ -44,12 +44,30 @@ pub(super) const VOLUME_MONITOR_SIGNALS: [&str; 9] = [
 
 impl BrowserWindow {
     /// Draws the sidebar, then redraws it whenever the volumes or the
-    /// places change.
+    /// places change. The drives and devices of the volume monitor are
+    /// added once it is ready, which may be long after the window shows
+    /// (`volume_monitor.rs`).
     pub(super) fn watch_environment(&self) {
         self.read_volumes();
         self.render_places();
         self.context().refresh_stable_mounts();
-        let monitor = self.volume_monitor();
+        let window = self.downgrade();
+        crate::volume_monitor::when_ready(move |monitor| {
+            if let Some(window) = window.upgrade() {
+                window.follow_volume_monitor(monitor);
+            }
+        });
+        let places = self.context().connect_places_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move || window.places_changed()
+        ));
+        self.imp().handlers.borrow_mut().places = Some(places);
+    }
+
+    /// Follows the volume monitor's signals, and shows the drives and
+    /// devices it knows unless they were read already.
+    fn follow_volume_monitor(&self, monitor: &gio::VolumeMonitor) {
         let handlers = VOLUME_MONITOR_SIGNALS.map(|signal| {
             // The handler reads the monitor again rather than the object
             // the signal names, so every signal takes the same handler.
@@ -85,20 +103,21 @@ impl BrowserWindow {
                 }
             ),
         );
-        let places = self.context().connect_places_changed(glib::clone!(
-            #[weak(rename_to = window)]
-            self,
-            move || window.places_changed()
-        ));
         let mut external = self.imp().handlers.borrow_mut();
         external.volumes.extend(handlers);
         external.volumes.push(removed);
-        external.places = Some(places);
+        drop(external);
+        let known = volumes::from_monitor(monitor);
+        if *self.imp().volumes.borrow() != known {
+            self.volumes_changed();
+        }
     }
 
     /// Reads the volume monitor and rebuilds the device names.
     fn read_volumes(&self) {
-        let rows = volumes::from_monitor(self.volume_monitor());
+        let rows = crate::volume_monitor::ready()
+            .map(|monitor| volumes::from_monitor(&monitor))
+            .unwrap_or_default();
         let mut context = locations::location_context(glib::home_dir(), &rows);
         // Snapshot folders are read-only and mark the tabs inside them.
         context.snapshot_roots = self.context().previous_versions().snapshot_roots();

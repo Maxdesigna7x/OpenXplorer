@@ -29,11 +29,37 @@ impl SettingsPage {
         if imp.is_built.replace(true) {
             return;
         }
-        self.add_category_sections();
-        self.add_subpages();
+        let first = general::build(self);
+        self.add_page(Category::General, &first);
+        imp.category_sections
+            .borrow_mut()
+            .insert(Category::General, first);
         self.build_navigation();
         self.fit_sections_to_width();
         self.show_view(SettingsView::default());
+        // Let the first page draw before preparing the rest. Explicit
+        // navigation and search also call this synchronously if needed.
+        glib::idle_add_local_once(glib::clone!(
+            #[weak(rename_to=page)]
+            self,
+            move || page.complete_pages()
+        ));
+    }
+
+    pub(super) fn complete_pages(&self) {
+        if self.imp().category_sections.borrow().len() != 1 {
+            return;
+        }
+        self.add_category_sections();
+        self.add_subpages();
+        let pending = self.imp().pending_index.take();
+        if let Some((candidates, roots)) = pending {
+            self.show_indexed_folders(&candidates, &roots, self.index_origin().as_deref());
+        }
+        self.fit_sections_to_width();
+        if self.is_mapped() {
+            self.refresh();
+        }
     }
 
     fn add_category_sections(&self) {
@@ -42,7 +68,7 @@ impl SettingsPage {
         let (default_apps, zip_files) = default_apps::build(self);
         for category in Category::ALL {
             let section = match category {
-                Category::General => general::build(self),
+                Category::General => continue,
                 Category::Appearance => appearance::build(self),
                 Category::FilesAndFolders => files_folders::build(self),
                 Category::Archives => archives::build(self, &zip_files),

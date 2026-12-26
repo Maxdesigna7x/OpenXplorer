@@ -31,6 +31,7 @@
 //! | `zip_writer` | The ZIP format: headers, deflated data, the central directory |
 //! | `tar_writer` | The `.tar.xz` format: ustar headers in an XZ stream |
 
+mod chunks;
 mod seven;
 mod tar_writer;
 mod zip_writer;
@@ -360,8 +361,32 @@ impl ZipCompressor {
             {
                 return self.write_seven(plan, output, "-tzip", cancel)
             }
+            ArchiveFormat::TarXz if plan.total_bytes >= 2 * 1024 * 1024 => {
+                EntryWriter::Tar(Box::new(TarWriter::parallel(
+                    stream,
+                    super::tar::TarCompression::Xz,
+                    self.level,
+                    chunks::Packing::new(cancel),
+                )?))
+            }
             ArchiveFormat::TarXz => EntryWriter::Tar(Box::new(TarWriter::xz(stream, self.level)?)),
+            ArchiveFormat::TarGz if plan.total_bytes >= 2 * 1024 * 1024 => {
+                EntryWriter::Tar(Box::new(TarWriter::parallel(
+                    stream,
+                    super::tar::TarCompression::Gzip,
+                    self.level,
+                    chunks::Packing::new(cancel),
+                )?))
+            }
             ArchiveFormat::TarGz => EntryWriter::Tar(Box::new(TarWriter::gzip(stream, self.level))),
+            ArchiveFormat::TarBz2 if plan.total_bytes >= 2 * 1024 * 1024 => {
+                EntryWriter::Tar(Box::new(TarWriter::parallel(
+                    stream,
+                    super::tar::TarCompression::Bzip2,
+                    self.level,
+                    chunks::Packing::new(cancel),
+                )?))
+            }
             ArchiveFormat::TarBz2 => EntryWriter::Tar(Box::new(TarWriter::bzip2(stream, self.level))),
             ArchiveFormat::Tar => EntryWriter::Tar(Box::new(TarWriter::plain(stream))),
             ArchiveFormat::Zip => {

@@ -54,7 +54,7 @@ pub(super) fn run(
             output.rewind()?;
             return Ok(output);
         }
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

@@ -116,7 +116,7 @@ impl From<std::io::Error> for TransferError {
             std::io::ErrorKind::NotFound => Self::NotFound(message),
             std::io::ErrorKind::AlreadyExists => Self::Exists(message),
             std::io::ErrorKind::PermissionDenied => Self::PermissionDenied(message),
-            std::io::ErrorKind::StorageFull => Self::NoSpace(message),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Self::NoSpace(message),
             std::io::ErrorKind::ResourceBusy | std::io::ErrorKind::ExecutableFileBusy => Self::Busy(message),
             _ => Self::Failed(message),
         }

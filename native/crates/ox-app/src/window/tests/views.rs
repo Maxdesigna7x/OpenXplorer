@@ -2,6 +2,7 @@
 //! Views, sorting, the status-bar buttons, saved preferences, text size
 //! and appearance.
 
+use crate::test_support::harness::shown_texts;
 use gtk::prelude::*;
 use ox_core::settings::{Appearance, Theme, View};
 
@@ -229,8 +230,10 @@ fn the_type_column_shows_the_windows_names_for_documents() {
     test.activate("view", Some("details"));
     let column_view = test.window.folder_pane().details().column_view().clone();
     let shown_texts = || -> Vec<String> {
-        let labels = descendants::<gtk::Label>(&column_view);
-        labels.iter().map(|label| label.text().into()).collect()
+        shown_texts(&column_view)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
     };
     wait_until("the Type cells to be bound", || {
         shown_texts().iter().any(|text| text == "Microsoft Word Document")
@@ -242,11 +245,13 @@ fn the_type_column_shows_the_windows_names_for_documents() {
     assert!(texts.iter().any(|text| text == "Text Document"), "{texts:?}");
 }
 
-/// The labels the details view of `test` shows, in its rows and titles.
+/// The texts the details view of `test` shows, in its rows and titles.
 fn details_texts(test: &TestWindow) -> Vec<String> {
     let column_view = test.window.folder_pane().details().column_view().clone();
-    let labels = descendants::<gtk::Label>(&column_view);
-    labels.iter().map(|label| label.text().into()).collect()
+    shown_texts(&column_view)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect()
 }
 
 /// Whether the details view of `test` shows a folder of one item counted.

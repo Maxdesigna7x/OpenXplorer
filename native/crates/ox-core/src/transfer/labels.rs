@@ -35,6 +35,12 @@ pub(crate) fn copy_label(name: &str, current: u64, total: u64) -> String {
     )
 }
 
+/// `Verifying report.pdf…`, emitted while a copy is read back to verify
+/// it (Settings' "Verify copied files", Full).
+pub(crate) fn verify_label(name: &str) -> String {
+    crate::i18n::format_message("Verifying {name}…", &[("name", name)])
+}
+
 /// Shown while the free-space check measures the items (XFER-028), as
 /// Dolphin shows its examining phase. Not in the Python app, which had no
 /// such check.
@@ -72,5 +78,6 @@ mod tests {
             format!("Copying big · {} / {} bytes", grouped(8192), grouped(100_000))
         );
         assert_eq!(completed_label(2), "2 item(s) completed");
+        assert_eq!(verify_label("big"), "Verifying big…");
     }
 }

@@ -363,6 +363,9 @@ fn show_view(test: &TestWindow, view: &str) {
                 .widget_at(0)
                 .is_some_and(|cell| cell.is_ancestor(&shown) && cell.height() > 0)
     });
+    // A reused cell can still have the old allocation until GTK lays
+    // out the new view. Pointer tests must use the new coordinates.
+    crate::test_support::harness::wait_for_frames(&test.window, 2);
 }
 
 /// Selects `position` and makes it the list's current item.

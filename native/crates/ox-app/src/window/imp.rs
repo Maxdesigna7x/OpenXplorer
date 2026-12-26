@@ -6,9 +6,9 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gio, glib};
 use ox_core::location::LocationContext;
 
 use super::activation::Activations;
@@ -193,9 +193,6 @@ pub(crate) struct BrowserWindow {
     /// comes from the application, so [`super::BrowserWindow::new`]
     /// sets it.
     pub(super) context: OnceCell<AppContext>,
-    /// The desktop's volume monitor, set by `constructed`. Holding it
-    /// keeps the monitor, and so its signals, alive.
-    pub(super) volume_monitor: OnceCell<gio::VolumeMonitor>,
     /// The window's sign-in prompts and dialogs and its server
     /// discovery; [`super::BrowserWindow::new`] sets it.
     pub(super) network: OnceCell<WindowNetwork>,
@@ -204,6 +201,8 @@ pub(crate) struct BrowserWindow {
     /// Bounded LRU cache of recently listed local folders for instant
     /// stale-while-revalidate navigation on slow disks.
     pub(super) directory_cache: RefCell<super::directory_cache::DirectoryCache>,
+    pub(super) opened_share: RefCell<Option<super::folder_preload::OpenedShare>>,
+    pub(super) preload: RefCell<Option<super::folder_preload::Preload>>,
     /// The lookups still running per tab, so one that answers after its
     /// tab moved on is dropped (SAFE-013).
     pub(super) activations: RefCell<Activations>,
@@ -420,9 +419,6 @@ impl ObjectImpl for BrowserWindow {
         window.add_navigation_buttons();
         self.transfer_panel
             .set(TransferPanel::for_window(&window))
-            .expect("constructed runs once per object");
-        self.volume_monitor
-            .set(gio::VolumeMonitor::get())
             .expect("constructed runs once per object");
     }
 

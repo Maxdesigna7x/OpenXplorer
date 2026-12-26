@@ -89,3 +89,62 @@ fn cancelling_before_opening_a_source_leaves_no_archive() {
     );
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }
+
+/// Cross the parallel writer threshold, including a ZIP entry ending
+/// exactly at a deflate boundary and enough small members for the pool.
+#[test]
+fn parallel_archives_preserve_the_contents_and_order_of_blocks() {
+    use ox_core::archive::{ExtractionRequest, GioArchiveOpener, GioExtractionOutput, ZipExtractor};
+    use ox_core::gio_node::GioNode;
+    use ox_core::transfer::Node;
+    use std::sync::Arc;
+    let cancel = Cancellation::new();
+    for suffix in ["zip", "tar.gz", "tar.bz2", "tar.xz"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut uris = Vec::new();
+        for n in 0..12 {
+            let file = root.join(format!("file-{n}"));
+            let size = if n == 0 { 2 * 1024 * 1024 } else { n * 4096 };
+            // Keep the fixture below the compression-ratio safety limit.
+            let mut state = 42_u32;
+            let data: Vec<u8> = (0..size)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    state.to_be_bytes()[0]
+                })
+                .collect();
+            fs::write(&file, data).unwrap();
+            uris.push(file_uri(&file));
+        }
+        let name = format!("bundle.{suffix}");
+        let request = CompressionRequest {
+            uris,
+            destination_uri: file_uri(root),
+            archive_name: name.clone(),
+        };
+        ZipCompressor::new().compress(&request, &cancel).unwrap();
+        let mut extractor = ZipExtractor::new(
+            Arc::new(GioArchiveOpener),
+            Arc::new(|uri: &str| Ok(Box::new(GioNode::new(uri)) as Box<dyn Node>)),
+            Arc::new(GioExtractionOutput),
+        );
+        let request = ExtractionRequest {
+            archive_uri: file_uri(&root.join(name)),
+            destination_uri: file_uri(root),
+            folder_name: "unpacked".into(),
+        };
+        let extracted = extractor
+            .extract(&request, &cancel)
+            .unwrap_or_else(|error| panic!("{suffix} failed {error:?}"));
+        assert_eq!(extracted.summary.file_count, 12);
+        for n in 0..12 {
+            let file = format!("file-{n}");
+            assert_eq!(
+                fs::read(root.join(&file)).unwrap(),
+                fs::read(root.join("unpacked").join(file)).unwrap(),
+                "{suffix}"
+            );
+        }
+    }
+}

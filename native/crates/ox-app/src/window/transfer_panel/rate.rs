@@ -210,6 +210,8 @@ mod tests {
             batch_written: written,
             batch_size: size,
             file_started: false,
+            verifying: false,
+            speed_limit_mib: 0,
         }
     }
 

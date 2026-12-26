@@ -20,7 +20,7 @@
 //! bookkeeping (a Gtk-CRITICAL in `gtk_widget_get_next_sibling`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::glib;
@@ -71,6 +71,76 @@ struct CellOwner {
     /// Maps the list item's position, for a view that lists more than
     /// the items.
     positions: Option<PositionMap>,
+    /// Set while the cells are only kept for the next items.
+    silent: Rc<Cell<bool>>,
+    /// What fills the cell in, for a cell of a GTK list.
+    factory: Option<glib::WeakRef<gtk::SignalListItemFactory>>,
+}
+
+/// A row, or a cell of one, and what fills it in.
+pub(crate) struct BoundCell {
+    list_item: glib::Object,
+    factory: gtk::SignalListItemFactory,
+}
+
+impl BoundCell {
+    /// Empties the cell, as GTK does before it shows another item.
+    pub(crate) fn unbind(&self) {
+        self.factory.emit_by_name::<()>("unbind", &[&self.list_item]);
+    }
+
+    /// Fills the cell in with its item, as GTK does for a new one.
+    pub(crate) fn bind(&self) {
+        self.factory.emit_by_name::<()>("bind", &[&self.list_item]);
+    }
+}
+
+/// A row or tile of a view, and what it shows.
+pub(crate) struct ShownRow {
+    /// Its position in the view.
+    pub position: u32,
+    pub item: glib::Object,
+    /// The row or tile GTK wraps its cells in.
+    pub widget: gtk::Widget,
+}
+
+use crate::folder_view::row_reuse::file_of;
+const MOST_DETAIL_ROWS: usize = 512;
+impl ShownRow {
+    /// Whether a drag would drop into the row, or its name is edited.
+    pub(crate) fn is_marked(&self) -> bool {
+        [DROP_TARGET_CSS_CLASS, "renaming"]
+            .iter()
+            .any(|class| self.widget.has_css_class(class))
+    }
+}
+
+/// What the cells of one view share besides the registry.
+#[derive(Clone)]
+pub(crate) struct ViewRows {
+    /// Maps the view's positions to the listing's.
+    pub positions: PositionMap,
+    /// Set while the view only keeps its rows for the next items, which no
+    /// cell then tells of ([`crate::folder_view::row_reuse`]).
+    pub silent: Rc<Cell<bool>>,
+}
+
+impl std::fmt::Debug for ViewRows {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ViewRows")
+            .field("silent", &self.silent)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ViewRows {
+    pub(crate) fn new(positions: PositionMap) -> Self {
+        Self {
+            positions,
+            silent: Rc::default(),
+        }
+    }
 }
 
 impl std::fmt::Debug for CellOwner {
@@ -98,7 +168,10 @@ impl CellOwner {
     /// The cell and the item its list item shows, while it shows one.
     fn bound_cell(&self) -> Option<(gtk::Widget, FileItem)> {
         let list_item = self.list_item.upgrade()?;
-        let item = list_item.item().and_downcast::<FileItem>()?;
+        if self.silent.get() {
+            return None;
+        }
+        let item = file_of(list_item.item())?;
         let cell = self.cell.upgrade()?;
         Some((cell, item))
     }
@@ -115,6 +188,9 @@ impl CellOwner {
     /// shows none.
     fn bound_position(&self) -> Option<u32> {
         let list_item = self.list_item.upgrade()?;
+        if self.silent.get() {
+            return None;
+        }
         let position = bound_position(&list_item)?;
         match &self.positions {
             Some(positions) => positions(position),
@@ -141,6 +217,8 @@ fn item_widget(cell: &gtk::Widget) -> Option<gtk::Widget> {
 /// turned into a row, and styles rows by the state of their item.
 #[derive(Debug, Default)]
 pub(crate) struct CellOwners {
+    detail_rows: RefCell<HashMap<usize, glib::WeakRef<gtk::ColumnViewRow>>>,
+    detail_row_factory: glib::WeakRef<gtk::SignalListItemFactory>,
     owners: RefCell<Vec<CellOwner>>,
     icon_options: Cell<ox_core::settings::IconOptions>,
     /// How many owners were left after the cells that went were last
@@ -175,6 +253,67 @@ pub(crate) struct CellOwners {
 }
 
 impl CellOwners {
+    pub(crate) fn rows_in(&self, view: &gtk::Widget) -> Vec<ShownRow> {
+        let mut rows: Vec<ShownRow> = self
+            .owners
+            .borrow()
+            .iter()
+            .filter_map(|owner| {
+                let list_item = owner.list_item.upgrade()?;
+                let cell = owner.cell.upgrade().filter(ObjectExt::is::<FileCell>)?;
+                let widget = item_widget(&cell).filter(|row| row.is_ancestor(view))?;
+                Some(ShownRow {
+                    position: bound_position(&list_item)?,
+                    item: list_item.item()?,
+                    widget,
+                })
+            })
+            .collect();
+        rows.sort_unstable_by_key(|row| row.position);
+        rows
+    }
+
+    pub(crate) fn name_detail_row(&self, row: &gtk::ColumnViewRow, item: &FileItem) {
+        row.set_accessible_label(&item.entry().name);
+        let mut rows = self.detail_rows.borrow_mut();
+        // Looked up by address: walking every row for each one bound made
+        // building a list's rows quadratic. Rows GTK freed go now and then.
+        if rows.len() > MOST_DETAIL_ROWS {
+            rows.retain(|_, kept| kept.upgrade().is_some_and(|kept| kept.item().is_some()));
+        }
+        rows.insert(row.as_ptr() as usize, row.downgrade());
+    }
+
+    /// Records what names and describes the Details rows.
+    pub(crate) fn set_detail_row_factory(&self, factory: &gtk::SignalListItemFactory) {
+        self.detail_row_factory.set(Some(factory));
+    }
+
+    /// The rows and cells that show one of `items`, the rows first.
+    pub(crate) fn bound_to(&self, items: &HashSet<glib::Object>) -> Vec<BoundCell> {
+        let shows = |item: Option<glib::Object>| item.is_some_and(|item| items.contains(&item));
+        let mut bound = Vec::new();
+        if let Some(factory) = self.detail_row_factory.upgrade() {
+            let rows = self.detail_rows.borrow();
+            let rows = rows.values().filter_map(glib::WeakRef::upgrade);
+            bound.extend(rows.filter(|row| shows(row.item())).map(|row| BoundCell {
+                list_item: row.upcast(),
+                factory: factory.clone(),
+            }));
+        }
+        bound.extend(self.owners.borrow().iter().filter_map(|owner| {
+            let list_item = owner
+                .list_item
+                .upgrade()
+                .filter(|list_item| shows(list_item.item()))?;
+            Some(BoundCell {
+                list_item: list_item.upcast(),
+                factory: owner.factory.as_ref()?.upgrade()?,
+            })
+        }));
+        bound
+    }
+
     /// A shared, empty registry.
     pub(crate) fn new() -> Rc<Self> {
         Rc::new(Self::default())
@@ -187,7 +326,8 @@ impl CellOwners {
         &self,
         cell: &impl IsA<gtk::Widget>,
         list_item: &gtk::ListItem,
-        positions: Option<PositionMap>,
+        factory: &gtk::SignalListItemFactory,
+        rows: &ViewRows,
     ) {
         let mut owners = self.owners.borrow_mut();
         // Forgetting the cells that went looks at every cell, so it waits
@@ -201,7 +341,9 @@ impl CellOwners {
         owners.push(CellOwner {
             cell: cell.as_ref().downgrade(),
             list_item: list_item.downgrade(),
-            positions,
+            positions: Some(Rc::clone(&rows.positions)),
+            silent: Rc::clone(&rows.silent),
+            factory: Some(factory.downgrade()),
         });
     }
 
@@ -250,7 +392,10 @@ impl CellOwners {
     pub(crate) fn item_of(&self, cell: &impl IsA<gtk::Widget>) -> Option<FileItem> {
         let owners = self.owners.borrow();
         let owner = owners.iter().find(|owner| owner.has_cell(cell.as_ref()))?;
-        owner.list_item.upgrade()?.item().and_downcast::<FileItem>()
+        if owner.silent.get() {
+            return None;
+        }
+        file_of(owner.list_item.upgrade()?.item())
     }
 
     /// Styles `cell`, which shows `item`: dimmed while a cut has `item` on

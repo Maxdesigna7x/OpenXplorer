@@ -92,6 +92,7 @@ mod file_ops;
 mod focus_regions;
 mod folder_options;
 mod folder_pane;
+mod folder_preload;
 mod folder_search;
 mod folder_size_scan;
 mod folder_tree;
@@ -275,13 +276,6 @@ impl BrowserWindow {
 
     fn skin(&self) -> &Skin {
         self.context().skin()
-    }
-
-    fn volume_monitor(&self) -> &gio::VolumeMonitor {
-        self.imp()
-            .volume_monitor
-            .get()
-            .expect("constructed gets the volume monitor")
     }
 
     /// The tabs in the title bar.

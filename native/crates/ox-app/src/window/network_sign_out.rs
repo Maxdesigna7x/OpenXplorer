@@ -74,11 +74,24 @@ impl BrowserWindow {
         dialog.open();
     }
 
-    /// Signs out of the server of `uri` as `choice` asks.
+    /// Signs out of the server of `uri` as `choice` asks, once the volume
+    /// monitor is ready: before then it knows no mounts, and signing out
+    /// would forget the credentials and leave the server's shares mounted.
     fn sign_out(&self, uri: &str, choice: SignOutChoice) {
+        let uri = uri.to_owned();
+        let window = self.downgrade();
+        crate::volume_monitor::when_ready(move |monitor| {
+            if let Some(window) = window.upgrade() {
+                window.sign_out_of_mounts(&uri, choice, monitor.mounts());
+            }
+        });
+    }
+
+    /// Signs out of the server of `uri` as `choice` asks, disconnecting
+    /// those of `mounts` on it.
+    fn sign_out_of_mounts(&self, uri: &str, choice: SignOutChoice, mounts: Vec<gtk::gio::Mount>) {
         let prompts = self.network().prompts().clone();
         let signing_out = self.context().network().sign_out_registry();
-        let mounts = self.volume_monitor().mounts();
         let request_uri = uri.to_owned();
         let writes = self.writes_in_any_window();
         let window = self.downgrade();

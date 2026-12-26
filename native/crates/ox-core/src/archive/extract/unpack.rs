@@ -61,12 +61,57 @@ impl<'a> Unpacking<'a> {
     ) -> Result<(), ArchiveError> {
         staging.make_private()?;
         let mut folders = StagedFolders::new(staging.folder());
+        // Bound the number of small, independent ZIP records in flight.
+        // The folder plan is still applied in order and all workers join
+        // before publication or any failure cleanup.
+        let mut pool = crate::archive::pool::OrderedPool::new(6);
         for member in &plan.members {
             self.cancel.check()?;
             folders.create_folders(member, self.cancel)?;
             match (member.kind, &member.link_target) {
                 (PathKind::File, _) => {
                     let file = folders.file(&member.segments);
+                    if self.summary.file_count >= 8 && file.uri().starts_with("file:///") {
+                        if let SourceArchive::Zip(zip) = archive {
+                            if let Some(mut part) = zip.independent(member.index)? {
+                                if pool.is_full() {
+                                    self.finish_one(&mut pool)?;
+                                }
+                                let cancel = self.cancel.clone();
+                                let output = std::sync::Arc::clone(&self.extractor.output);
+                                let limits = self.extractor.limits;
+                                pool.submit(move || {
+                                    let member = &part.members()[0];
+                                    let (name, size) = (member.name.clone(), member.size);
+                                    let mut source = part.open_member(0)?;
+                                    let mut out = output.create(file.as_ref(), &cancel)?;
+                                    let mut written = WrittenBytes::default();
+                                    let mut block = vec![0; BLOCK_BYTES];
+                                    loop {
+                                        cancel.check()?;
+                                        let count = source.read_chunk(&mut block)?;
+                                        if count == 0 {
+                                            break;
+                                        }
+                                        written.add(count);
+                                        limits.check_written(written, size)?;
+                                        if out.write_block(&block[..count], &cancel)? != count {
+                                            return Err(ArchiveError::IncompleteWrite);
+                                        }
+                                    }
+                                    out.close()?;
+                                    if written.member != size {
+                                        return Err(ArchiveError::TruncatedMember);
+                                    }
+                                    Ok((name, size))
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    while pool.len() > 0 {
+                        self.finish_one(&mut pool)?;
+                    }
                     self.write_file(archive, member.index, file.as_ref())?;
                 }
                 // ARC-016: a checked relative link, created new; nothing is
@@ -81,8 +126,26 @@ impl<'a> Unpacking<'a> {
                 _ => {}
             }
         }
+        while pool.len() > 0 {
+            self.finish_one(&mut pool)?;
+        }
         self.cancel.check()?;
         staging.publish(target, self.cancel)
+    }
+
+    fn finish_one(
+        &mut self,
+        pool: &mut crate::archive::pool::OrderedPool<Result<(String, u64), ArchiveError>>,
+    ) -> Result<(), ArchiveError> {
+        let (name, size) = pool.next().ok_or(ArchiveError::IncompleteWrite)???;
+        self.written.start_member();
+        self.report_file(&name, (0, size));
+        self.written
+            .add(usize::try_from(size).map_err(|_| ArchiveError::MemberTooLarge)?);
+        self.extractor.limits.check_written(self.written, size)?;
+        self.report_file(&name, (size, size));
+        self.files_done += 1;
+        Ok(())
     }
 
     /// Writes the member at `index` into the new file `file`.

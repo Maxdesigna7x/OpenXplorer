@@ -50,6 +50,7 @@ mod error;
 mod extract;
 mod gio_reader;
 mod member_names;
+mod pool;
 mod preview;
 mod progress;
 mod seven_zip;

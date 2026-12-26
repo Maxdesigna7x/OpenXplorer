@@ -30,6 +30,7 @@ mod error;
 mod extension;
 mod info;
 mod inspect;
+mod local_rows;
 mod meta;
 #[cfg(test)]
 mod test_support;

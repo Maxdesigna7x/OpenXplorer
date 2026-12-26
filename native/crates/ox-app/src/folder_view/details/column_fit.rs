@@ -23,6 +23,7 @@ use gtk::{gdk, glib};
 
 use super::{shown_cell_text, DetailsView};
 use crate::folder_view::column_widths;
+#[cfg(test)]
 use crate::folder_view::item::FileItem;
 use crate::folder_view::sorting::SortColumn;
 
@@ -320,7 +321,7 @@ impl DetailsView {
         let Some(model) = view.model() else { return 0.0 };
         let shown = model.n_items().min(FIT_ITEM_LIMIT);
         let widths = (0..shown)
-            .filter_map(|position| model.item(position).and_downcast::<FileItem>())
+            .filter_map(|position| crate::folder_view::row_reuse::file_of(model.item(position)))
             .map(|item| {
                 let text = shown_cell_text(column, &item, self.date_style(), self.counts_items());
                 let layout = view.create_pango_layout(Some(&text));

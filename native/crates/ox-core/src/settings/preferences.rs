@@ -446,6 +446,12 @@ pub struct Preferences {
     /// previous folder windows at logon"); off, as in Explorer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub restore_session: bool,
+    /// Keep the desktop process ready for the next window.
+    #[serde(skip_serializing_if = "is_true")]
+    pub stay_ready: bool,
+    /// Read one batch of the pointed folder ahead of navigation.
+    #[serde(skip_serializing_if = "is_true")]
+    pub preload_folders: bool,
     /// Where new windows open, as a canonical location or a landing page
     /// such as This PC. An explicit Home choice is stored as an empty string.
     #[serde(serialize_with = "serialize_startup_folder")]
@@ -670,6 +676,8 @@ impl Default for Preferences {
             favorites: Vec::new(),
             home_folded: Vec::new(),
             restore_session: false,
+            stay_ready: true,
+            preload_folders: true,
             startup_folder: Some(location::PC_URI.to_owned()),
             begin_in_split_view: false,
             tab_switches_split_panes: false,
@@ -918,6 +926,8 @@ impl Preferences {
         replace_if_some(&mut self.open_tabs_at_end, update.open_tabs_at_end);
         replace_if_some(&mut self.home_quick_access, update.home_quick_access);
         replace_if_some(&mut self.restore_session, update.restore_session);
+        replace_if_some(&mut self.stay_ready, update.stay_ready);
+        replace_if_some(&mut self.preload_folders, update.preload_folders);
         replace_if_some(&mut self.begin_in_split_view, update.begin_in_split_view);
         replace_if_some(
             &mut self.tab_switches_split_panes,
@@ -1127,6 +1137,10 @@ pub struct PreferencesUpdate {
     pub home_folded: Option<Vec<String>>,
     /// Reopen the last window's tabs on a start without locations.
     pub restore_session: Option<bool>,
+    /// See [`Preferences::stay_ready`].
+    pub stay_ready: Option<bool>,
+    /// See [`Preferences::preload_folders`].
+    pub preload_folders: Option<bool>,
     /// Where new windows open; empty for Home. A location the location
     /// rules refuse is ignored.
     pub startup_folder: Option<String>,
@@ -1281,6 +1295,8 @@ impl PreferencesUpdate {
             favorites: values.get("favorites").and_then(read_keys),
             home_folded: values.get("homeFolded").and_then(read_keys),
             restore_session: flag("restoreSession"),
+            stay_ready: flag("stayReady"),
+            preload_folders: flag("preloadFolders"),
             startup_folder: text("startupFolder").map(str::to_owned),
             begin_in_split_view: flag("beginInSplitView"),
             tab_switches_split_panes: flag("tabSwitchesSplitPanes"),
@@ -1554,7 +1570,7 @@ mod tests {
         let expected = json!({
             "theme": "system", "view": "details", "details": false, "showHidden": false,
             "autoIndex": true, "contextMenu": "win11", "networkInterval": 60, "textSize": 100,
-            "startupFolder": location::PC_URI
+            "startupFolder": location::PC_URI, "viewZoomMs": 100, "animateViewZoom": true, "animateWindowResize": false
         });
         assert_eq!(stored, expected);
     }

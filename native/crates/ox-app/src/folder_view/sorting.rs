@@ -205,6 +205,9 @@ pub(crate) struct SortKey(String);
 impl SortKey {
     /// The key of `text`.
     pub(crate) fn new(text: &str) -> Self {
+        if text.is_ascii() {
+            return Self(text.to_ascii_lowercase());
+        }
         let decomposed = glib::normalize(text, glib::NormalizeMode::Default);
         let folded = decomposed
             .chars()
@@ -257,6 +260,11 @@ fn natural_cmp(mut left: &str, mut right: &str) -> Ordering {
             (Some(_), None) => return Ordering::Greater,
             (Some(left_char), Some(right_char)) => (left_char, right_char),
         };
+        if left_char == right_char && !left_char.is_ascii_digit() {
+            left = &left[left_char.len_utf8()..];
+            right = &right[right_char.len_utf8()..];
+            continue;
+        }
         let order = if left_char.is_ascii_digit() && right_char.is_ascii_digit() {
             let left_number = take_digits(&mut left);
             let right_number = take_digits(&mut right);

@@ -16,21 +16,27 @@ use super::cancellation::Cancellation;
 use super::commit::commit_replace;
 use super::conflicts::Placement;
 use super::containment::guard_destination;
+use super::deletion_progress::delete_counting;
 use super::error::TransferError;
+use super::gone_drive::DestinationDrive;
 use super::guard::{check_write_tree, check_write_tree_reading, SourceChange, Unreadable};
 use super::item_failure::{FailedItem, FailureAnswer, FailureCause, ItemFailures};
+use super::journal::{ResumePoint, TransferJournal};
 use super::labels::{completed_label, item_label, CHECKING_SPACE_LABEL};
 use super::limits::{FreeSpace, Incoming, StorageRules, TreeTotals};
 use super::move_by_copying::{MoveByCopying, MoveByCopyingItem};
 use super::names::child_node;
 use super::node::{Node, NodeFactory, NodeInfo, NodeKind, WriteGuard};
+use super::options::{CopyOptions, Copying};
 use super::relisting::SourceFolders;
 use super::request::{destination_folder, distinct_items};
+use super::share_listing::{FreeNames, ListedFiles};
 use super::source_removal::{remove_copied_source, CopiedItem};
 use super::staged_copy::{ItemStaging, StagedCopy};
 use super::staging::{discard_stage, leftover_report};
 use super::types::{
-    ConflictPolicy, ItemCount, Landed, Operation, Progress, ProgressScope, TransferMode, TransferResult,
+    progress_fraction, ConflictPolicy, ItemCount, Landed, Operation, Progress, ProgressScope, TransferMode,
+    TransferResult,
 };
 use super::unstorable::{Fix, Unstorable, UnstorableAnswer, UnstorableItem};
 
@@ -51,7 +57,7 @@ pub struct TransferEngine {
     emit: ProgressCallback,
     /// Accounting is shared with the report closure and reset per engine run.
     byte_counts: Arc<Mutex<Accounting>>,
-    write_guard: Option<Box<WriteGuard>>,
+    write_guard: Option<Arc<WriteGuard>>,
     sleep: SleepCallback,
     /// What the run's destination cannot store (XFER-028).
     unstorable: Unstorable,
@@ -68,6 +74,18 @@ pub struct TransferEngine {
     /// The `admin://` URI an item of a Recycle Bin or delete run is
     /// deleted under after Continue, or why it may not be.
     elevated_item: Option<Box<ElevatedDestination>>,
+    /// The items counted inside the folders this delete run has handled
+    /// so far, which the items it counts add to (OPS-021).
+    deleted_below: u64,
+    /// How files are copied and checked, and the speed limit every run
+    /// of this engine shares.
+    copying: Copying,
+    /// Records what the copies and moves of this engine do, so one the
+    /// app never finished can be resumed.
+    journal: Option<TransferJournal>,
+    /// The item an interrupted run was copying, which this engine's runs
+    /// continue.
+    resume: Option<ResumePoint>,
 }
 
 impl fmt::Debug for TransferEngine {
@@ -89,6 +107,13 @@ pub(crate) type SharedAccounting = Arc<Mutex<Accounting>>;
 pub(crate) struct Checkpoint {
     written: u64,
     files: u64,
+}
+
+impl Checkpoint {
+    /// The bytes the run had written.
+    pub(crate) fn written(self) -> u64 {
+        self.written
+    }
 }
 
 /// What a run has written and counted, for its progress reports
@@ -175,6 +200,8 @@ struct RunState {
     /// Continue for all current items was answered in a Recycle Bin or
     /// delete run: every later item is deleted as administrator (OPS-047).
     elevated_removal: bool,
+    /// The items of a permanent delete that a listing calls files.
+    listed_files: ListedFiles,
 }
 
 /// How an item that did not fail ended.
@@ -189,6 +216,8 @@ enum ItemOutcome {
 
 /// A selected item, resolved and inspected without following links.
 struct SelectedItem {
+    /// The selected URI, spelled exactly as in `result.done`.
+    uri: String,
     node: Box<dyn Node>,
     kind: NodeKind,
     /// What it was when selected, before anything changed it.
@@ -211,7 +240,52 @@ impl TransferEngine {
             elevation: None,
             elevated_merge_check: None,
             elevated_item: None,
+            deleted_below: 0,
+            copying: Copying::default(),
+            journal: None,
+            resume: None,
         }
+    }
+
+    /// Records in `journal` which items of its copies and moves ended, the
+    /// staging of the item being copied and a big file's checkpoints, so a
+    /// run the app never finished can be resumed.
+    #[must_use]
+    pub fn with_journal(mut self, journal: Option<TransferJournal>) -> Self {
+        self.journal = journal;
+        self
+    }
+
+    /// Continues the item an interrupted run was copying from `resume`:
+    /// its staging is taken over, and a big file continued from its
+    /// checkpoint, where everything still matches.
+    #[must_use]
+    pub fn with_resume(mut self, resume: Option<ResumePoint>) -> Self {
+        self.resume = resume;
+        self
+    }
+
+    /// Checks each copied file before it is published, and holds copies
+    /// to a speed, as `options` says (Settings' "Verify copied files" and
+    /// "Copy speed limit"). Without them, the default, files are copied
+    /// by the backend as Windows copies them.
+    #[must_use]
+    pub fn with_copy_options(mut self, options: CopyOptions) -> Self {
+        let workers = self.copying.workers;
+        self.copying = Copying::new(options);
+        self.copying.workers = workers;
+        self
+    }
+
+    /// Copies up to `workers` small files of a folder at once, whatever
+    /// storage they are on. Without it, the engine copies several at once
+    /// between local solid-state drives or on eligible SMB transfers
+    /// (`parallel`). Use 1 for serial copies. For tests and benchmarks.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_copy_workers(mut self, workers: usize) -> Self {
+        self.copying.workers = Some(workers);
+        self
     }
 
     /// Receives progress for the transfer panel.
@@ -234,7 +308,7 @@ impl TransferEngine {
         mut self,
         guard: impl Fn(&str) -> Result<(), TransferError> + Send + Sync + 'static,
     ) -> Self {
-        self.write_guard = Some(Box::new(guard));
+        self.write_guard = Some(Arc::new(guard));
         self
     }
 
@@ -440,12 +514,15 @@ impl TransferEngine {
                 });
             }
         };
+        // One listing of a share's folder answers for all its free names.
+        let free_names = FreeNames::of(folder.as_ref(), uris.len(), cancel);
         let measured = loop {
             let incoming = Incoming {
                 mode,
                 policy,
                 folder: folder.as_ref(),
                 filesystem: &filesystem,
+                free_names: &free_names,
             };
             let shortfall = match incoming.check_free_space(&self.factory, uris, cancel, &mut on_folder)? {
                 FreeSpace::Fits(measured) => break measured,
@@ -473,12 +550,16 @@ impl TransferEngine {
             }
         };
         self.report_batch_size(measured);
+        if let Some(journal) = &self.journal {
+            journal.run_planned(measured.map(|totals| totals.bytes));
+        }
         let placement = Placement {
             mode,
             policy,
             destination_folder: folder.as_ref(),
             requested_folder: folder.as_ref(),
             name,
+            free_names: Some(&free_names),
         };
         Ok(self.run_items(ItemAction::Transfer(placement), uris, cancel))
     }
@@ -508,12 +589,44 @@ impl TransferEngine {
             total: uris.len(),
         };
         let mut state = RunState::default();
+        self.deleted_below = 0;
+        if matches!(batch.action, ItemAction::Remove(_)) {
+            // A copy's totals are not this run's: they would replace the
+            // items it counts (`Accounting::account`).
+            self.report_batch_size(None);
+        }
+        // The drive written to, which may be pulled out while the run goes
+        // on (see `gone_drive`).
+        self.failures
+            .watch_destination(DestinationDrive::of(batch.destination_uri().as_deref()));
+        state.listed_files = self.files_to_delete(&batch, uris);
         // The destination under `admin://` once the user answered Continue
         // for all current items (OPS-047).
         let mut elevated: Option<Box<dyn Node>> = None;
+        let destination = batch.destination_uri();
+        let journal = self
+            .journal
+            .clone()
+            .filter(|_| matches!(batch.action, ItemAction::Transfer(_)));
         for (index, uri) in uris.iter().enumerate() {
+            if let Some(journal) = &journal {
+                journal.item_started(uri);
+            }
             self.run_item(&batch, index, uri, &mut state, &mut elevated);
             if state.result.cancelled {
+                break;
+            }
+            if let Some(journal) = &journal {
+                journal.item_settled(uri, Accounting::checkpoint(&self.byte_counts).written());
+            }
+            // Skipped because the drive written to went away: Windows'
+            // "Location is not available", and the run ends.
+            let more_items = index + 1 < batch.total;
+            if self
+                .failures
+                .stops_for_gone_drive(batch.mode(), destination.as_deref(), more_items)
+            {
+                state.result.cancelled = true;
                 break;
             }
         }
@@ -526,12 +639,24 @@ impl TransferEngine {
             scope: ProgressScope::Batch,
             bytes: None,
             items: Some(ItemCount {
-                done: batch.total as u64,
-                total: batch.total as u64,
+                done: batch.total as u64 + self.deleted_below,
+                total: batch.total as u64 + self.deleted_below,
             }),
             name: None,
         });
         state.result
+    }
+
+    /// Which of `uris` a permanent delete on a share need not ask about,
+    /// because a listing calls them files: deleting one inspects it again,
+    /// and an item that is a folder by then goes only while it is empty
+    /// ([`Node::delete_tree_of_kind`]).
+    fn files_to_delete(&self, batch: &Batch, uris: &[&str]) -> ListedFiles {
+        if !matches!(batch.action, ItemAction::Remove(Removal::PermanentDelete)) {
+            return ListedFiles::default();
+        }
+        let nodes: Vec<Box<dyn Node>> = uris.iter().filter_map(|uri| (self.factory)(uri).ok()).collect();
+        ListedFiles::of(nodes.iter().map(AsRef::as_ref), batch.cancel)
     }
 
     /// Runs one top-level item and records its outcome. Staging this item
@@ -672,10 +797,16 @@ impl TransferEngine {
             Ok(ItemOutcome::Skipped) => result.skipped.push(uri.to_owned()),
             Ok(ItemOutcome::Done) => {
                 result.done.push(uri.to_owned());
-                // A published copy leaves its private folder empty. Failing
-                // to remove it is told, but the copy stays done.
-                if let Err(error) = staging.remove_empty_folder() {
-                    self.record_failure(batch, uri, &error, false, result);
+                // A published copy leaves its private folder empty. When it
+                // cannot be removed, typically because a share's server
+                // stopped right after the copy, the item is still done:
+                // its copy is complete under its final name and, for a
+                // move, the original is gone. Nothing of the user's is
+                // missing or partial, so this is no failure and no
+                // "Incomplete staging folder" either: the empty, hidden
+                // folder is left alone rather than tried again.
+                if staging.remove_empty_folder().is_err() {
+                    staging.stage = None;
                 }
             }
             Err(error) => {
@@ -725,12 +856,13 @@ impl TransferEngine {
         staging: &mut ItemStaging,
     ) -> Result<ItemOutcome, TransferError> {
         let Some(elevated_batch) = elevated.and_then(|folder| batch.writing_into(folder)) else {
-            return self.process_item(batch, index, uri, state, staging);
+            let outcome = self.process_item(batch, index, uri, state, staging);
+            return outcome.map_err(|error| self.failures.explain(error));
         };
         self.move_by_copying.set_elevated(true);
         let outcome = self.process_item(&elevated_batch, index, uri, state, staging);
         self.move_by_copying.set_elevated(false);
-        outcome
+        outcome.map_err(|error| self.failures.explain(error))
     }
 
     /// Deletes the item at `uri` of the Recycle Bin or delete run `batch`
@@ -791,10 +923,10 @@ impl TransferEngine {
         state: &mut RunState,
         staging: &mut ItemStaging,
     ) -> Result<ItemOutcome, TransferError> {
-        let selected = self.start_item(batch, index, uri)?;
+        let selected = self.start_item(batch, index, uri, &state.listed_files)?;
         match &batch.action {
             ItemAction::Remove(removal) => {
-                self.remove(*removal, &selected, batch.cancel)?;
+                self.remove(*removal, batch, index, &selected)?;
                 Ok(ItemOutcome::Done)
             }
             ItemAction::Transfer(placement) => self.transfer(batch, placement, &selected, state, staging),
@@ -803,7 +935,13 @@ impl TransferEngine {
 
     /// Resolves the selected item at `uri` and announces it on the progress
     /// panel.
-    fn start_item(&mut self, batch: &Batch, index: usize, uri: &str) -> Result<SelectedItem, TransferError> {
+    fn start_item(
+        &mut self,
+        batch: &Batch,
+        index: usize,
+        uri: &str,
+        listed_files: &ListedFiles,
+    ) -> Result<SelectedItem, TransferError> {
         // OPS-021: a paused run waits before its next item.
         batch.cancel.wait_while_paused();
         batch.cancel.check()?;
@@ -814,7 +952,10 @@ impl TransferEngine {
                 "Filesystem roots cannot be copied, moved or trashed as items.",
             )));
         }
-        let info = node.info(Some(batch.cancel))?;
+        let info = match listed_files.size(node.as_ref()) {
+            Some(size) => NodeInfo::listed_file(size),
+            None => node.info(Some(batch.cancel))?,
+        };
         let name = node.display_name();
         (self.emit)(Progress {
             label: item_label(batch.mode(), &name, index + 1, batch.total),
@@ -822,25 +963,29 @@ impl TransferEngine {
             scope: ProgressScope::Batch,
             bytes: None,
             items: Some(ItemCount {
-                done: index as u64,
-                total: batch.total as u64,
+                done: index as u64 + self.deleted_below,
+                total: batch.total as u64 + self.deleted_below,
             }),
             name: Some(name),
         });
         Ok(SelectedItem {
+            uri: uri.to_owned(),
             node,
             kind: info.kind,
             info,
         })
     }
 
-    /// Trashes or permanently deletes one user-selected item.
+    /// Trashes or permanently deletes one user-selected item, the
+    /// `index`th of `batch`.
     fn remove(
-        &self,
+        &mut self,
         removal: Removal,
+        batch: &Batch,
+        index: usize,
         selected: &SelectedItem,
-        cancel: &Cancellation,
     ) -> Result<(), TransferError> {
+        let cancel = batch.cancel;
         let source = selected.node.as_ref();
         // A permanent delete of anything but a folder never looks inside
         // the item (`delete_tree_of_kind`), so the kind found when it was
@@ -869,8 +1014,55 @@ impl TransferEngine {
             // delete. The backend re-checks every item with the write guard.
             // The item is bound to what was selected, where the backend
             // can tell (`delete_selected_tree`).
-            Removal::PermanentDelete => source.delete_selected_tree(&selected.info, cancel, self.guard()),
+            Removal::PermanentDelete => self.delete_reporting(batch, index, selected),
         }
+    }
+
+    /// Permanently deletes the `index`th item of `batch`, reporting every
+    /// item inside a folder as the deletion reaches it, out of the items
+    /// counted there first, as Windows counts them down (OPS-021).
+    fn delete_reporting(
+        &mut self,
+        batch: &Batch,
+        index: usize,
+        selected: &SelectedItem,
+    ) -> Result<(), TransferError> {
+        let source = selected.node.as_ref();
+        let name = source.display_name();
+        let label = item_label(batch.mode(), &name, index + 1, batch.total);
+        let done_before = index as u64 + self.deleted_below;
+        let total_before = batch.total as u64 + self.deleted_below;
+        // The deletion reports from inside the write guard, which must own
+        // what it calls: the run's progress callback is lent to it and
+        // taken back once the deletion, and the guard with it, is over.
+        let emit = Arc::new(Mutex::new(std::mem::replace(&mut self.emit, Box::new(|_| {}))));
+        let lent = Arc::clone(&emit);
+        let report = Box::new(move |removed: u64, below: u64| {
+            let total = total_before + below;
+            let done = (done_before + removed).min(total);
+            let mut emit = lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (*emit)(Progress {
+                label: label.clone(),
+                fraction: progress_fraction(done, total),
+                scope: ProgressScope::Batch,
+                bytes: None,
+                items: Some(ItemCount { done, total }),
+                name: Some(name.clone()),
+            });
+        });
+        let guard = self.write_guard.clone();
+        let (below, result) = delete_counting(source, &selected.info, batch.cancel, guard, report);
+        if let Ok(emit) = Arc::try_unwrap(emit) {
+            self.emit = emit
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        // A folder that failed counts as the one item it was selected as,
+        // and a Retry counts what is left of it afresh.
+        if result.is_ok() {
+            self.deleted_below += below;
+        }
+        result
     }
 
     /// Copies or moves one selected item into the destination folder of
@@ -896,10 +1088,38 @@ impl TransferEngine {
         let Fix::Name(name) = self.unstorable.fix(source, Some(selected.kind), batch.cancel)? else {
             return Ok(ItemOutcome::Skipped);
         };
-        let Some(destination) = placement.destination_for(source, &name, selected.kind, batch.cancel)? else {
+        let free = placement.takes_as_free(&name);
+        let placed = placement.destination_for(source, &name, selected.kind, free, batch.cancel)?;
+        let Some(destination) = placed else {
             return Ok(ItemOutcome::Skipped);
         };
         let destination = destination.as_ref();
+        let outcome = self.transfer_to(batch, placement, selected, destination, state, staging);
+        match outcome {
+            // Taken since the folder was listed: skipped, as when it is
+            // found taken right before. Nothing was overwritten.
+            Err(TransferError::Exists(_)) if free && destination.exists(Some(batch.cancel)) => {
+                Ok(ItemOutcome::Skipped)
+            }
+            outcome => outcome,
+        }
+    }
+
+    /// [`Self::transfer`] once the item's place, `destination`, is known.
+    fn transfer_to(
+        &mut self,
+        batch: &Batch,
+        placement: &Placement,
+        selected: &SelectedItem,
+        destination: &dyn Node,
+        state: &mut RunState,
+        staging: &mut ItemStaging,
+    ) -> Result<ItemOutcome, TransferError> {
+        let source = selected.node.as_ref();
+        // What is no folder has nothing below it to check, and on a share
+        // asking again takes round trips: it was inspected just before.
+        let known_kind =
+            (selected.kind != NodeKind::Directory && source.is_on_share()).then_some(selected.kind);
         // XFER-020: check every affected path before changing this
         // top-level item, because a writable parent can contain protected
         // backup descendants. A copy writes nothing from a folder it
@@ -913,7 +1133,7 @@ impl TransferEngine {
         check_write_tree_reading(
             self.guard(),
             source,
-            Some(selected.kind),
+            known_kind,
             Some(destination),
             batch.cancel,
             source_change,
@@ -926,13 +1146,15 @@ impl TransferEngine {
             check_write_tree_reading(
                 self.guard(),
                 source,
-                Some(selected.kind),
+                None,
                 Some(requested.as_ref()),
                 batch.cancel,
                 SourceChange::Kept,
                 unreadable,
             )?;
         }
+        // Whether Replace overwrote or merged into an item that was there.
+        let replaced;
         if placement.mode == TransferMode::Move {
             state.moved_from.remember(source);
             let moved = self.move_item(
@@ -953,8 +1175,9 @@ impl TransferEngine {
                         destination: placement.destination_folder.display_name(),
                     }) =>
                 {
-                    let kept =
+                    let (kept, over) =
                         self.move_by_copying(placement, selected, destination, batch.cancel, staging)?;
+                    replaced = over;
                     // The entries the user skipped stay where they were:
                     // the user's own answer, said nothing more about.
                     if let Some(notice) = kept {
@@ -963,15 +1186,18 @@ impl TransferEngine {
                         state.result.errors.push(message);
                     }
                 }
-                moved => moved?,
+                moved => replaced = moved?,
             }
         } else {
-            self.copy_item(placement, selected, destination, batch.cancel, staging, None)?;
+            replaced = self.copy_item(placement, selected, destination, batch.cancel, staging, None)?;
         }
         state.result.landed.push(Landed {
-            source: source.uri(),
+            source: selected.uri.clone(),
             destination: destination.uri(),
         });
+        if replaced {
+            state.result.overwritten.push(destination.uri());
+        }
         Ok(ItemOutcome::Done)
     }
 
@@ -986,11 +1212,11 @@ impl TransferEngine {
         policy: ConflictPolicy,
         cancel: &Cancellation,
         merge_check: Option<&WriteGuard>,
-    ) -> Result<(), TransferError> {
+    ) -> Result<bool, TransferError> {
         if policy == ConflictPolicy::Replace {
             commit_replace(source, destination, cancel, self.guard(), None, merge_check)
         } else {
-            source.move_native(destination, Some(cancel))
+            source.move_native(destination, Some(cancel)).map(|()| false)
         }
     }
 
@@ -1009,9 +1235,9 @@ impl TransferEngine {
         destination: &dyn Node,
         cancel: &Cancellation,
         staging: &mut ItemStaging,
-    ) -> Result<Option<String>, TransferError> {
+    ) -> Result<(Option<String>, bool), TransferError> {
         let mut copied = Vec::new();
-        self.copy_item(
+        let replaced = self.copy_item(
             placement,
             selected,
             destination,
@@ -1025,12 +1251,24 @@ impl TransferEngine {
                 &[("uri", &destination.uri())],
             )));
         }
+        // XFER-013: the copy reaches its drive before an original goes, so
+        // a USB stick pulled, or the power lost, right after the move does
+        // not lose both. A drive that cannot write it out keeps them all, and
+        // so does an item at the copy's place that is not the copy published
+        // there, recorded before publication (the drive went, and its mount
+        // point leads onto the disk below).
+        destination.flush(&staging.published).map_err(|error| {
+            TransferError::RecoveryRequired(crate::i18n::format_message(
+                "The copy at {uri} could not be written to its drive, so the original was kept. {error}",
+                &[("uri", &destination.uri()), ("error", &error.to_string())],
+            ))
+        })?;
         let source = selected.node.as_ref();
         let left_out = self.failures.left_out_sources();
         let kept = remove_copied_source(source, &selected.info, &copied, left_out, self.guard()).map_err(|error| {
             TransferError::RecoveryRequired(crate::i18n::format_message("The item was copied to {uri}, but the original could not be removed. Check the copy, then delete the original. {error}", &[("uri", &destination.uri()), ("error", &(error).to_string())]))
         })?;
-        Ok(kept.notice(&source.uri()))
+        Ok((kept.notice(&source.uri()), replaced))
     }
 
     /// Copies one item into the destination folder of `placement` through
@@ -1045,10 +1283,11 @@ impl TransferEngine {
         cancel: &Cancellation,
         staging: &mut ItemStaging,
         copied: Option<&mut Vec<CopiedItem>>,
-    ) -> Result<(), TransferError> {
+    ) -> Result<bool, TransferError> {
         let copy = StagedCopy {
             source: selected.node.as_ref(),
             source_kind: selected.kind,
+            source_info: &selected.info,
             destination_folder: placement.destination_folder,
             destination,
             policy: placement.policy,
@@ -1059,7 +1298,10 @@ impl TransferEngine {
             failures: &mut self.failures,
             emit: &mut *self.emit,
             accounting: &self.byte_counts,
+            copying: &self.copying,
             copied,
+            journal: self.journal.as_ref(),
+            resume: self.resume.as_ref(),
         };
         copy.run(staging)
     }
@@ -1123,6 +1365,7 @@ impl TransferEngine {
         };
         let root = stage.root();
         if let Err(problem) = discard_stage(root, staging.created, staging.place, &*self.sleep) {
+            let problem = self.failures.explain(problem);
             let message = leftover_report(root, staging.place, &problem);
             let item = FailedItem {
                 more_items: false,
@@ -1135,7 +1378,7 @@ impl TransferEngine {
                     &TransferError::RecoveryRequired(message.clone()),
                 )
             };
-            if self.failures.tell(&item) {
+            if self.failures.tell_leftover(&item) {
                 result.presented.push(message.clone());
             }
             result.recovery.push(message.clone());

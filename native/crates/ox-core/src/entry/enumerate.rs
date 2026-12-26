@@ -80,11 +80,51 @@ async fn read_rows(
             batches.finish().await;
             return Ok(());
         }
-        let rows = infos
+        let rows: Vec<Entry> = infos
             .iter()
             .map(|info| entry_from_info(&enumerator.child(info), info))
             .collect();
+        let first = request_size == FIRST_BATCH_SIZE && rows.len() == FIRST_BATCH_SIZE as usize;
+        let sample = first.then(|| rows.clone());
         batches.push(rows, Instant::now()).await;
+        if let Some(sample) = sample {
+            let folder = enumerator.container();
+            if folder.has_uri_scheme("file") {
+                let cancel = gio::Cancellable::new();
+                struct Cancel(gio::Cancellable);
+                impl Drop for Cancel {
+                    fn drop(&mut self) {
+                        self.0.cancel();
+                    }
+                }
+                let guard = Cancel(cancel.clone());
+                // Read ahead only after handing off the first rows. A dropped
+                // listing cancels outstanding workers through the guard.
+                let read = gio::spawn_blocking(move || {
+                    let reader = super::local_rows::LocalRows::open(&folder, &sample)?;
+                    let rest = std::sync::Mutex::new(Vec::new());
+                    let result = reader.read_all(&cancel, |rows| {
+                        rest.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .extend(rows);
+                        true
+                    });
+                    Some(result.map(|()| {
+                        rest.into_inner()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    }))
+                })
+                .await;
+                drop(guard);
+                if let Ok(Some(rest)) = read {
+                    let rest = rest?;
+                    if !rest.is_empty() {
+                        (batches.deliver)(rest).await;
+                    }
+                    return Ok(());
+                }
+            }
+        }
         request_size = LATER_BATCH_SIZE;
     }
 }

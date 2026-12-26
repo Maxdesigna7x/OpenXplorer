@@ -120,6 +120,7 @@ impl SettingsTest {
 
     /// The radio button of the theme card `name`, such as "Dark".
     fn theme_radio(&self, name: &str) -> gtk::CheckButton {
+        self.page.complete_pages();
         let radios = descendants::<gtk::CheckButton>(&self.page).into_iter();
         let mut theme_radios = radios.filter(|radio| radio.has_css_class("theme-radio"));
         theme_radios

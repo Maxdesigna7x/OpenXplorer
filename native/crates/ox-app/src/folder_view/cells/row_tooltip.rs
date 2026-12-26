@@ -148,6 +148,13 @@ fn cut_short_text(cell: &gtk::Widget, shown_name: &str) -> Option<String> {
     if let Some(file_cell) = cell.downcast_ref::<super::FileCell>() {
         return file_cell.name_is_elided().then(|| shown_name.to_owned());
     }
+    if let Some(text) = cell.downcast_ref::<gtk::Inscription>() {
+        // An inscription keeps no layout to ask: its text is cut short
+        // when it is wider than the cell.
+        let shown = text.text()?.to_string();
+        let (wide, _) = text.create_pango_layout(Some(&shown)).pixel_size();
+        return (wide > text.width()).then_some(shown);
+    }
     let label = cell.downcast_ref::<gtk::Label>()?;
     label.layout().is_ellipsized().then(|| label.text().to_string())
 }

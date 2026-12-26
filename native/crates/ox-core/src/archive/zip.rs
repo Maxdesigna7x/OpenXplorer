@@ -74,6 +74,36 @@ impl<S: Read + Seek> ZipArchive<S> {
         &self.members
     }
 
+    /// Copy a bounded, independent ZIP member including its local header.
+    /// The worker still checks the original sizes, offsets, flags, name and CRC.
+    pub(super) fn independent(
+        &mut self,
+        index: usize,
+    ) -> Result<Option<ZipArchive<std::io::Cursor<Vec<u8>>>>, ArchiveError> {
+        let member = &self.members[index];
+        let span = member.data_limit.saturating_sub(member.header_offset);
+        if span > 1024 * 1024
+            || member.size > 2 * 1024 * 1024
+            || !matches!(
+                member.method,
+                CompressionMethod::Stored | CompressionMethod::Deflated
+            )
+        {
+            return Ok(None);
+        }
+        let position = u64::try_from(i128::from(member.header_offset) + self.shift)
+            .map_err(|_| ZipFormatError::BadHeaderSignature)?;
+        self.source.seek(std::io::SeekFrom::Start(position))?;
+        let mut bytes = Vec::new();
+        self.source.by_ref().take(span).read_to_end(&mut bytes)?;
+        Ok(Some(ZipArchive {
+            source: std::io::Cursor::new(bytes),
+            members: vec![member.clone()],
+            shift: -i128::from(member.header_offset),
+            cancel: self.cancel.clone(),
+        }))
+    }
+
     /// Starts reading the data of the member at `index` in
     /// [`Self::members`].
     ///

@@ -68,6 +68,15 @@ pub fn is_conventional_snapshot(uri: &str) -> bool {
     has_snapshot_folder || is_in_zfs_snapshots
 }
 
+/// False only for a canonical `file:` URI ([`normalise_item`]) that
+/// [`is_conventional_snapshot`] would find no marker in: it holds the text
+/// of none of them. For a rule asked about every item of a tree.
+///
+/// [`normalise_item`]: crate::location::normalise_item
+pub(crate) fn may_be_conventional_snapshot(canonical: &str) -> bool {
+    !canonical.starts_with("file:///") || canonical.contains("snapshot") || canonical.contains("%40GMT-")
+}
+
 /// `.snapshot`, `.snapshots`, `#snapshot` or a Windows `@GMT-…` version.
 pub(crate) fn is_snapshot_folder_name(name: &str) -> bool {
     SNAPSHOT_FOLDER_NAMES.contains(&name) || name.starts_with(SMB_VERSION_PREFIX)

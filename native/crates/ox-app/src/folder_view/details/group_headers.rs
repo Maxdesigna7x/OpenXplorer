@@ -14,6 +14,7 @@
 
 use std::rc::Rc;
 
+use gtk::prelude::Cast;
 use gtk::subclass::prelude::*;
 
 use super::DetailsView;
@@ -30,7 +31,7 @@ impl DetailsView {
     /// Shows the folder's `items`, or nothing.
     pub(crate) fn set_model(&self, items: Option<&gtk::MultiSelection>) {
         let imp = self.imp();
-        let shown = self.column_view().model().is_some();
+        let shown = self.row_model().shows_items();
         if imp.items.borrow().as_ref() == items && shown == items.is_some() {
             return;
         }
@@ -82,6 +83,7 @@ impl DetailsView {
             None => Some(position),
         };
         if let Some(row) = row {
+            self.row_model().reach(row);
             self.column_view().scroll_to(row, None, flags, scroll);
         }
     }
@@ -104,9 +106,13 @@ impl DetailsView {
         // The stylesheet spaces a grouped list's headings evenly from the
         // column titles down.
         crate::window::widget_tree::toggle_class(column_view, GROUPED_CLASS, grouped.is_some());
-        match (grouped, items) {
-            (Some(grouped), _) => column_view.set_model(Some(&grouped)),
-            (None, items) => column_view.set_model(items.as_ref()),
+        let shown = grouped
+            .map(Cast::upcast::<gtk::SelectionModel>)
+            .or_else(|| items.map(Cast::upcast));
+        let rows = self.row_model();
+        rows.show(shown.as_ref());
+        if shown.is_some() && column_view.model().is_none() {
+            column_view.set_model(Some(rows));
         }
     }
 }

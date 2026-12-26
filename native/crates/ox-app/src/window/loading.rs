@@ -60,7 +60,8 @@ use super::BrowserWindow;
 use mount_retry::MountRetry;
 
 /// Bound how many rows GTK builds and sorts in one turn of the main loop.
-const ROWS_PER_TURN: usize = 256;
+const DETAILS_BATCH: usize = 16_384;
+const TILE_BATCH: usize = 512;
 
 /// Whether a change to the folder of a tab waits until the tab is shown:
 /// a background tab on a network share is not listed again, and so never
@@ -458,13 +459,31 @@ impl BrowserWindow {
             );
         }
         let window = self.downgrade();
-        loader::list_folder_async(
+        self.list_prepared(
+            id,
             &start.uri,
+            mode == LoadMode::Navigate && mount_retry == MountRetry::Allowed,
             async move |entries| {
                 let mut remaining = entries.into_iter();
-                while remaining.len() > ROWS_PER_TURN && !batch_run.holds_rows() {
+                // Always offer a chance to switch tabs after the first
+                // screenful. Only a foreground Details view benefits from
+                // sorting large runs. Keep tile and background work small.
+                let mut first = true;
+                while remaining.len() > TILE_BATCH && !batch_run.holds_rows() {
                     let Some(window) = window.upgrade() else { return };
-                    if !window.append_listing_rows(&batch_run, remaining.by_ref().take(ROWS_PER_TURN)) {
+                    let limit = if !first
+                        && window.imp().session.borrow().is_active(batch_run.tab)
+                        && window.folder_pane().view() == super::folder_pane::FolderView::Details
+                    {
+                        DETAILS_BATCH
+                    } else {
+                        TILE_BATCH
+                    };
+                    first = false;
+                    if remaining.len() <= limit {
+                        break;
+                    }
+                    if !window.append_listing_rows(&batch_run, remaining.by_ref().take(limit)) {
                         return;
                     }
                     drop(window);
@@ -502,7 +521,17 @@ impl BrowserWindow {
         let Some(store) = self.tab_store(run.tab) else {
             return false;
         };
-        let items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
+        let mut items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
+        // Give GTK a sorted run for the default order. The actual column,
+        // grouping and per-folder options stay with the existing sorter.
+        if items.len() >= 1024 {
+            items.sort_by(|a, b| {
+                b.entry()
+                    .is_dir
+                    .cmp(&a.entry().is_dir)
+                    .then_with(|| a.sort_name().key.natural_cmp(b.sort_name().key))
+            });
+        }
         store.splice(store.n_items(), 0, &items);
         true
     }

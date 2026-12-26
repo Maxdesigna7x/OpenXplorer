@@ -7,12 +7,12 @@
 //! Rules enforced here:
 //! - XFER-011: no move ever falls back to copy-then-delete
 //!   (`NO_FALLBACK_FOR_MOVE`).
-//! - A move without Replace never overwrites. For the user's own items GIO
-//!   checks the target and then renames, which leaves a tiny window for
-//!   another program to create the name in between; the Python app has the
-//!   same window. GIO's local move is kept anyway, because it also moves
-//!   the item's `GVfs` metadata (Nautilus emblems, custom icons), which a
-//!   plain kernel rename leaves behind.
+//! - A move without Replace never overwrites. A local item is renamed by
+//!   the kernel, which refuses a taken name in the same step. One that may
+//!   have `GVfs` metadata (Nautilus emblems, custom icons), which a plain
+//!   rename leaves behind, is moved by GIO, which moves that too. GIO checks the target and then renames, which leaves
+//!   a tiny window for another program to create the name in between; the
+//!   Python app has the same window.
 //! - XFER-007: publishing a local staged copy closes that window: the
 //!   kernel's atomic no-replace rename refuses a taken name. A staged copy
 //!   has no metadata to carry (GIO copies without `ALL_METADATA`), so
@@ -27,7 +27,7 @@ use gio::prelude::*;
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use rustix::io::Errno;
 
-use super::{gio_cancellable, GioNode};
+use super::{gio_cancellable, local, local_path_of, GioNode};
 use crate::transfer::{check_cancelled, verify_installation, Cancellation, Node, TransferError};
 
 /// Whether a move may overwrite an existing item at the target.
@@ -63,6 +63,12 @@ impl GioNode {
         check_cancelled(cancel)?;
         self.require_item()?;
         let target_file = gio::File::for_uri(&target.uri());
+        if overwrite == Overwrite::Never {
+            let paths = self.local_path().zip(local_path_of(&target_file));
+            if paths.is_some_and(|(source, target)| local::rename(&source, &target)) {
+                return Ok(());
+            }
+        }
         if !self.is_mtp() {
             return self.move_with_gio(&target_file, cancel, overwrite);
         }
@@ -130,6 +136,11 @@ impl GioNode {
         check_cancelled(cancel)?;
         let target_path = GioNode::new(&target.uri()).local_path();
         let (Some(staged_path), Some(target_path)) = (self.local_path(), target_path) else {
+            if let Some(name) = self.share_rename(target) {
+                self.require_item()?;
+                self.file.set_display_name(&name, gio_cancellable(cancel))?;
+                return Ok(());
+            }
             return self.move_item(target, cancel, Overwrite::Never);
         };
         self.require_item()?;
@@ -146,6 +157,16 @@ impl GioNode {
             }
             Err(errno) => Err(errno.into()),
         }
+    }
+
+    /// The new name when publishing under `target` renames an item within
+    /// its folder on a share. `GVfs` renames it with the check its move
+    /// makes, that the name is free right before it is taken, but without
+    /// first asking about the item itself, which costs three round trips.
+    fn share_rename(&self, target: &dyn Node) -> Option<String> {
+        let target_file = gio::File::for_uri(&target.uri());
+        let renames = self.file.has_uri_scheme("smb") && self.has_same_parent(&target_file);
+        renames.then(|| target.name().into_string().ok()).flatten()
     }
 
     /// True when `target_file` is in this item's folder: an MTP rename
@@ -199,9 +220,9 @@ impl GioNode {
 
 /// The refusal of a move or publication onto a name that is taken.
 fn name_taken(target: &dyn Node) -> TransferError {
-    TransferError::Exists(format!(
-        "An item named “{}” already exists. Nothing was overwritten.",
-        target.display_name()
+    TransferError::Exists(crate::i18n::format_message(
+        "An item named “{name}” already exists. Nothing was overwritten.",
+        &[("name", &target.display_name())],
     ))
 }
 
@@ -233,9 +254,8 @@ fn move_error(error: glib::Error, overwrite: Overwrite) -> TransferError {
 /// as `v2.0.0:desktop/gio_backend.py` reports it. The user sees it when they
 /// declined to finish the move by copying, or nobody could be asked.
 fn native_move_unsupported() -> TransferError {
-    TransferError::NotSupported(
+    TransferError::NotSupported(crate::i18n::gettext(
         "A native move is not supported here. Cross-filesystem/cross-share moves are \
-         deliberately disabled. Copy, verify, then trash the source separately."
-            .into(),
-    )
+         deliberately disabled. Copy, verify, then trash the source separately.",
+    ))
 }

@@ -590,7 +590,12 @@ impl BrowserWindow {
             async move {
                 #[cfg(test)]
                 let _answered = answered;
-                let result = query_entry(&folder).await;
+                let opened = window.open_share(&folder).await;
+                let result = if opened.is_none() {
+                    Some(query_entry(&folder).await)
+                } else {
+                    None
+                };
                 // The user may have looked at another tab meanwhile, which
                 // drops the lookup's right to open a file (SAFE-013).
                 let is_current = window.ends_activation(pending);
@@ -603,10 +608,21 @@ impl BrowserWindow {
                     place: place.as_deref(),
                     source,
                 };
-                if is_current {
-                    window.open_typed_location(&request, result);
-                } else {
-                    window.open_typed_folder_only(tab, &request, result);
+                if let Some(share) = opened {
+                    window.with_share(share, || {
+                        if window.imp().session.borrow().is_active(tab) {
+                            window.accept_address(request.typed, request.source);
+                            window.navigate_or_report(&folder);
+                        } else {
+                            window.navigate_background_tab(tab, &folder);
+                        }
+                    });
+                } else if let Some(result) = result {
+                    if is_current {
+                        window.open_typed_location(&request, result);
+                    } else {
+                        window.open_typed_folder_only(tab, &request, result);
+                    }
                 }
                 window.after_opening(tab);
             }
@@ -743,8 +759,12 @@ impl BrowserWindow {
                     } else {
                         IncomingTab::New
                     };
-                    let result = query_entry(uri).await;
-                    window.open_incoming(uri, tab, result);
+                    if let Some(share) = window.open_share(uri).await {
+                        window.with_share(share, || window.open_incoming_folder(uri, tab));
+                    } else {
+                        let result = query_entry(uri).await;
+                        window.open_incoming(uri, tab, result);
+                    }
                 }
             }
         ));

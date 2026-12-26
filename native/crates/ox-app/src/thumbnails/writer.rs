@@ -131,6 +131,7 @@ pub(super) fn save_thumbnail(
         ("tEXt::Thumb::URI", source.uri.as_str()),
         ("tEXt::Thumb::MTime", modified.as_str()),
         ("tEXt::Software", "OpenXplorer"),
+        ("compression", "2"),
     ];
     let saved = pixbuf.savev(&temporary, "png", &options).is_ok()
         && fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600)).is_ok()

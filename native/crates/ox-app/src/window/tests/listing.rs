@@ -390,9 +390,9 @@ fn only_the_visible_view_holds_the_model() {
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri());
     let pane = test.window.folder_pane();
-    assert!(pane.details().column_view().model().is_some());
+    assert!(pane.details().shows_items());
     assert!(
-        pane.icon_view().grid().model().is_none(),
+        !pane.icon_view().shows_items(),
         "the hidden icon view builds no tiles"
     );
     test.activate("view", Some("large"));
@@ -401,18 +401,18 @@ fn only_the_visible_view_holds_the_model() {
         FolderView::Icons(crate::folder_view::grid::IconSize::LARGE)
     );
     assert!(
-        pane.details().column_view().model().is_none(),
+        !pane.details().shows_items(),
         "the hidden details view builds no rows"
     );
-    assert!(pane.icon_view().grid().model().is_some());
+    assert!(pane.icon_view().shows_items());
     assert!(
         pane.icon_view().grid().max_columns() < 64,
         "the tile budget follows the width"
     );
     test.activate("view", Some("details"));
-    assert!(pane.details().column_view().model().is_some());
+    assert!(pane.details().shows_items());
     assert!(
-        pane.icon_view().grid().model().is_none(),
+        !pane.icon_view().shows_items(),
         "switching back detaches the icon view"
     );
 }

@@ -177,7 +177,61 @@ pub fn require_item_uri(uri: &str) -> Result<String, LocationError> {
 ///
 /// As [`normalise`].
 pub fn normalise_item(uri: &str) -> Result<String, LocationError> {
+    if let Some(canonical) = plain_file_uri(uri) {
+        return Ok(canonical);
+    }
     normalise(uri).or_else(|refusal| listed_item_uri(uri).ok_or(refusal))
+}
+
+/// [`normalise`] for the `file:` URI of an ordinary item, which only needs
+/// its escapes made canonical: every operation asks for each item it
+/// touches. `None` leaves every URI that needs more to [`normalise`]: one
+/// with a host, a query, a segment that is empty, `.` or `..`, or
+/// an escape of anything but a printable ASCII character.
+fn plain_file_uri(uri: &str) -> Option<String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let path = uri.strip_prefix("file://")?.as_bytes();
+    if path.first() != Some(&b'/') {
+        return None;
+    }
+    let mut canonical = String::with_capacity(uri.len() + 16);
+    canonical.push_str("file://");
+    // The bytes of the segment so far, and whether all of them are dots.
+    let (mut length, mut only_dots) = (1, false);
+    let mut bytes = path.iter();
+    while let Some(&byte) = bytes.next() {
+        let byte = match byte {
+            b'/' => {
+                if length == 0 || (only_dots && length <= 2) {
+                    return None;
+                }
+                (length, only_dots) = (0, true);
+                canonical.push('/');
+                continue;
+            }
+            b'%' => {
+                let mut digit = || char::from(*bytes.next()?).to_digit(16);
+                let value = u8::try_from(digit()? * 16 + digit()?).ok()?;
+                // A slash or a dot changes what the segments are.
+                if !matches!(value, b' '..=b'~') || matches!(value, b'/' | b'.') {
+                    return None;
+                }
+                value
+            }
+            b'!'..=b'~' if !matches!(byte, b'?' | b'#') => byte,
+            _ => return None,
+        };
+        length += 1;
+        only_dots &= byte == b'.';
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'~') {
+            canonical.push(char::from(byte));
+        } else {
+            canonical.push('%');
+            canonical.push(char::from(HEX[usize::from(byte >> 4)]));
+            canonical.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    (length > 0 && !(only_dots && length <= 2)).then_some(canonical)
 }
 
 /// The canonical URI of an item another program named with a control
@@ -513,6 +567,41 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// The short way to a canonical item URI gives what the full rules give,
+    /// for every escape and character in every place, or leaves it to them.
+    #[test]
+    fn a_plain_file_uri_is_what_the_full_rules_make_of_it() {
+        let mut pieces: Vec<String> = (0..=255_u8).map(|byte| format!("%{byte:02x}")).collect();
+        pieces.extend((0..=255_u8).map(|byte| format!("%{byte:02X}")));
+        pieces.extend((1..=127_u8).map(|byte| char::from(byte).to_string()));
+        pieces.extend(
+            [
+                "", ".", "..", "...", ".a", "a.", "%", "%z", "%4", "é", "//", "a/../b",
+            ]
+            .map(String::from),
+        );
+        let mut taken = 0;
+        for piece in &pieces {
+            for uri in [
+                format!("file:///home/a{piece}b/c"),
+                format!("file:///home/{piece}/c"),
+                format!("file:///home/{piece}"),
+                format!("file:///{piece}"),
+                format!("file://{piece}/home"),
+            ] {
+                if let Some(plain) = plain_file_uri(&uri) {
+                    assert_eq!(normalise(&uri), Ok(plain), "{uri}");
+                    taken += 1;
+                }
+            }
+        }
+        assert!(taken > 1000, "most are ordinary: {taken}");
+        assert_eq!(
+            plain_file_uri("file:///home/a%20(b)").as_deref(),
+            Some("file:///home/a%20%28b%29")
+        );
+    }
 
     fn home() -> PathBuf {
         PathBuf::from("/home/test")

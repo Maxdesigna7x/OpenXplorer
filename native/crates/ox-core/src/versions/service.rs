@@ -9,7 +9,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::paths::{is_conventional_snapshot, is_within};
+use super::paths::{is_conventional_snapshot, is_within, may_be_conventional_snapshot};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+const SOURCES_FRESH: Duration = Duration::from_millis(100);
+struct ReadSources {
+    at: Instant,
+    changes: u64,
+    sources: Vec<SnapshotSource>,
+}
 use super::source_file::{SourceFile, MAX_SOURCES};
 use super::{SnapshotLayout, SnapshotSource, VersionsError};
 use crate::location::normalise;
@@ -24,6 +32,8 @@ use crate::transfer::TransferError;
 pub struct PreviousVersions {
     /// The configured sources, saved in the settings directory.
     source_file: SourceFile,
+    /// How often this app changed the sources.
+    changes: AtomicU64,
     /// Snapshot collections a lookup could read. They are read-only for
     /// the rest of the session, like configured ones.
     discovered_collections: Mutex<BTreeSet<String>>,
@@ -35,6 +45,7 @@ impl PreviousVersions {
     pub fn new(settings_directory: &Path) -> Self {
         Self {
             source_file: SourceFile::new(settings_directory),
+            changes: AtomicU64::new(0),
             discovered_collections: Mutex::new(BTreeSet::new()),
         }
     }
@@ -62,7 +73,7 @@ impl PreviousVersions {
         layout: SnapshotLayout,
     ) -> Result<Vec<SnapshotSource>, VersionsError> {
         let source = SnapshotSource::new(live, collection, layout)?;
-        self.source_file.update(|sources| {
+        self.update_sources(|sources| {
             sources.retain(|saved| saved.live() != source.live());
             if sources.len() >= MAX_SOURCES {
                 return Err(VersionsError::TooManySources);
@@ -85,10 +96,21 @@ impl PreviousVersions {
     /// the sources cannot be saved.
     pub fn remove_source(&self, live: &str) -> Result<Vec<SnapshotSource>, VersionsError> {
         let live = normalise(live)?;
-        self.source_file.update(|sources| {
+        self.update_sources(|sources| {
             sources.retain(|saved| saved.live() != live);
             Ok(())
         })
+    }
+
+    /// Lets `change` edit the saved sources, and has write guards read them
+    /// again.
+    fn update_sources(
+        &self,
+        change: impl FnOnce(&mut Vec<SnapshotSource>) -> Result<(), VersionsError>,
+    ) -> Result<Vec<SnapshotSource>, VersionsError> {
+        let saved = self.source_file.update(change);
+        self.changes.fetch_add(1, Ordering::AcqRel);
+        saved
     }
 
     /// Every known snapshot root, sorted: the configured collections and
@@ -161,11 +183,46 @@ impl PreviousVersions {
         self: &Arc<Self>,
     ) -> impl Fn(&str) -> Result<(), TransferError> + Send + Sync + 'static {
         let versions = Arc::clone(self);
+        let read: Mutex<Option<ReadSources>> = Mutex::new(None);
         move |uri: &str| {
             versions
-                .check_writable(uri)
+                .check_writable_lately(uri, &read)
                 .map_err(|refusal| TransferError::failed(refusal.to_string()))
         }
+    }
+
+    /// [`check_writable`](Self::check_writable) with the sources kept in
+    /// `read`, read again once they are [`SOURCES_FRESH`] old or this app
+    /// changed them. An operation asks about every item of its tree, and
+    /// reading the file for each took longer than deleting the item.
+    fn check_writable_lately(
+        &self,
+        uri: &str,
+        read: &Mutex<Option<ReadSources>>,
+    ) -> Result<(), VersionsError> {
+        let uri = crate::location::normalise_item(uri)?;
+        let is_protected = (may_be_conventional_snapshot(&uri) && is_conventional_snapshot(&uri))
+            || self.discovered().iter().any(|root| is_within(&uri, root))
+            || {
+                let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+                let changes = self.changes.load(Ordering::Acquire);
+                let fresh = read
+                    .take()
+                    .filter(|read| read.changes == changes && read.at.elapsed() < SOURCES_FRESH);
+                let sources = read.insert(fresh.unwrap_or_else(|| ReadSources {
+                    at: Instant::now(),
+                    changes,
+                    sources: self.sources(),
+                }));
+                sources
+                    .sources
+                    .iter()
+                    .any(|source| is_within(&uri, source.collection()))
+            };
+        if is_protected {
+            return Err(VersionsError::ReadOnly);
+        }
+        Ok(())
     }
 
     /// Remembers a snapshot collection a lookup could read, which makes it

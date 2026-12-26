@@ -36,7 +36,8 @@
 //!
 //! [`scan_name_conflicts`]: super::scan_name_conflicts
 
-use std::collections::HashSet;
+use crate::location::require_item_uri;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -571,23 +572,40 @@ impl<'a> Run<'a> {
     /// each selected item that arrived, and each merged folder.
     fn finish(mut self) -> TransferOutcome {
         let destination = GioNode::new(&self.scan.destination_folder);
+        // The engine records the validated source URI. Borrow those
+        // strings and keep the first destination for a repeated source.
+        let mut landed = HashMap::with_capacity(self.landed.len());
+        for item in &self.landed {
+            landed.entry(item.source.as_str()).or_insert(&item.destination);
+        }
+        let merged = folder_keys(&self.scan.merged_folders);
+        let mut removed = folder_keys(&self.removed_folders);
+        if !removed.is_empty() {
+            for uri in &self.total.result.done {
+                removed.remove(uri);
+            }
+        }
         let mut created = Vec::new();
         for uri in &self.scan.selection {
-            if let Some(landed) = self.landed.iter().find(|landed| &landed.source == uri) {
-                created.push(landed.destination.clone());
-            } else if self.scan.merged_folders.contains(uri) {
+            // Most selections are already canonical. Only parse misses,
+            // including merged folders and raw GIO addresses.
+            if let Some(&target) = landed.get(uri.as_str()) {
+                created.push(target.clone());
+                continue;
+            }
+            let key = canonical_item(uri);
+            if let Some(&target) = landed.get(key.as_str()) {
+                created.push(target.clone());
+            } else if merged.contains(&key) {
                 created.push(destination.child(&GioNode::new(uri).name()).uri());
+            }
+            // A cut paste must also consume each emptied top-level folder.
+            if removed.remove(&key) {
+                self.total.result.done.push(key);
             }
         }
         self.total.created = created;
-        // A selected folder that a move merged and then removed has moved
-        // whole, so a cut paste takes it off the clipboard.
-        for uri in &self.scan.selection {
-            let removed = self.removed_folders.contains(&GioNode::new(uri).uri());
-            if removed && !self.total.result.done.contains(uri) {
-                self.total.result.done.push(uri.clone());
-            }
-        }
+        drop(landed);
         self.total.undo = self.undo_record();
         self.total
     }
@@ -741,4 +759,13 @@ pub(super) fn failed(name: &str, error: &OpsError) -> TransferOutcome {
         result,
         ..TransferOutcome::default()
     }
+}
+
+fn canonical_item(uri: &str) -> String {
+    require_item_uri(uri).unwrap_or_else(|_| uri.to_owned())
+}
+
+/// Index folder membership once per pass over the selection.
+fn folder_keys(folders: &[String]) -> HashSet<String> {
+    folders.iter().map(|uri| canonical_item(uri)).collect()
 }

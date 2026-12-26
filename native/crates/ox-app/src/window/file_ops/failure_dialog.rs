@@ -623,9 +623,10 @@ impl BrowserWindow {
             FailureCause::InUse => (Question::InUse, item.uri.clone()),
             FailureCause::NotFound => (Question::NotFound, item.uri.clone()),
             FailureCause::InsideSource => (Question::InsideSource, item.uri.clone()),
-            FailureCause::NoSpace | FailureCause::Other | FailureCause::NeedsAttention => {
-                (Question::Unexpected, item.uri.clone())
-            }
+            FailureCause::LocationUnavailable
+            | FailureCause::NoSpace
+            | FailureCause::Other
+            | FailureCause::NeedsAttention => (Question::Unexpected, item.uri.clone()),
         }
     }
 

@@ -49,6 +49,34 @@ pub(super) fn delete_tree(
     RemoteDeletion { cancel, guard }.delete(file, kind, 0)
 }
 
+/// How many items are inside `folder` at nesting `depth`, counting every
+/// item of the folders below it. Only items the listing reports as real
+/// folders are entered: links, and items whose kind the backend does not
+/// report, count as one.
+///
+/// # Errors
+///
+/// The first listing that fails, the nesting limit or
+/// [`TransferError::Cancelled`].
+pub(super) fn count_below(
+    folder: &gio::File,
+    cancel: &Cancellation,
+    depth: usize,
+) -> Result<u64, TransferError> {
+    cancel.check()?;
+    if depth > MAX_DEPTH {
+        return Err(nesting_error());
+    }
+    let mut count: u64 = 0;
+    for (child, kind) in enumerate_kinds(folder, Some(cancel))? {
+        count = count.saturating_add(1);
+        if kind == Some(NodeKind::Directory) {
+            count = count.saturating_add(count_below(&child, cancel, depth + 1)?);
+        }
+    }
+    Ok(count)
+}
+
 /// One user-confirmed permanent deletion.
 struct RemoteDeletion<'a> {
     cancel: &'a Cancellation,

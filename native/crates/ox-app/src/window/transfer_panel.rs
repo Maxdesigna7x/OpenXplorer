@@ -764,6 +764,8 @@ mod tests {
                 batch_written: written,
                 batch_size: Some(size),
                 file_started: false,
+                verifying: false,
+                speed_limit_mib: 0,
             }),
             items: Some(ItemCount { done, total }),
             name: Some(name.to_owned()),

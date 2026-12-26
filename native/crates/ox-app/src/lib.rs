@@ -50,6 +50,7 @@ mod theme;
 mod thumbnails;
 mod typeahead;
 mod update;
+mod volume_monitor;
 mod volumes;
 mod window;
 mod write_inhibitor;

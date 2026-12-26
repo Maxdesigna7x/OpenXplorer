@@ -245,6 +245,9 @@ fn unknown_keys_are_dropped_and_whitelisted_ones_survive_a_rust_write() {
         .unwrap()
         .remove("futureSetting");
     expected_preferences["startupFolder"] = json!(crate::location::PC_URI);
+    expected_preferences["animateWindowResize"] = json!(false);
+    expected_preferences["animateViewZoom"] = json!(true);
+    expected_preferences["viewZoomMs"] = json!(100);
     assert_eq!(written["preferences"], expected_preferences);
     assert!(written.get("futureSection").is_none());
     assert_eq!(

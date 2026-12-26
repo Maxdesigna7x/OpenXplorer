@@ -198,6 +198,13 @@ pub struct ByteProgress {
     /// True on the report that starts a file, before any of its bytes,
     /// so the engine can count the files copied.
     pub file_started: bool,
+    /// True while the file just written is read back from the destination
+    /// to verify it (Settings' "Verify copied files", Full);
+    /// `file_written` then stays at what was written.
+    pub verifying: bool,
+    /// The copy speed limit the run keeps to, in MiB per second; 0 when
+    /// there is none.
+    pub speed_limit_mib: u32,
 }
 
 /// `part / whole` as a [`Progress::fraction`], at most 1; 0 when `whole` is
@@ -242,6 +249,11 @@ pub struct TransferResult {
     /// name or a name with unstorable characters replaced). Undo and the
     /// selection after a paste use it (OPS-029, SEL-016).
     pub landed: Vec<Landed>,
+    /// The destinations of `landed` where Replace overwrote or merged into
+    /// an item that was there when the item was committed; a name found
+    /// free by then, as when another program removed the item after the
+    /// conflict was found, is not here.
+    pub overwritten: Vec<String>,
 }
 
 /// One copied or moved item and where it is now.

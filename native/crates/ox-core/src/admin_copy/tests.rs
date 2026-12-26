@@ -32,6 +32,7 @@ fn me() -> u32 {
 /// partition `sda2`.
 fn mount(mount_point: &Path, filesystem: &str) -> Mount {
     Mount {
+        root: "/".into(),
         id: 22,
         device: (8, 2),
         point: mount_point.to_owned(),

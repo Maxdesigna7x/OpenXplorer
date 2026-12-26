@@ -85,6 +85,9 @@ impl MenuPopover {
 
     /// The rows, for tests.
     pub(crate) fn rows(&self) -> Vec<gtk::ListBoxRow> {
+        if self.imp().stale.get() {
+            self.redraw();
+        }
         crate::window::widget_tree::children(self.list())
             .filter_map(|child| child.downcast::<gtk::ListBoxRow>().ok())
             .collect()
@@ -157,6 +160,9 @@ impl MenuPopover {
 
     /// The labels of the rows showing a check mark, for tests.
     pub(crate) fn checked_labels(&self) -> Vec<String> {
+        if self.imp().stale.get() {
+            self.redraw();
+        }
         let checked = self.rows().into_iter().filter(|row| row.has_css_class("checked"));
         checked.filter_map(|row| row_label(&row)).collect()
     }
@@ -164,6 +170,9 @@ impl MenuPopover {
     /// The labels of the strip's buttons while it shows (the first line of
     /// their tooltips; a second says why one is disabled), for tests.
     pub(crate) fn strip_labels(&self) -> Vec<String> {
+        if self.imp().stale.get() {
+            self.redraw();
+        }
         if !self.strip().is_visible() {
             return Vec::new();
         }

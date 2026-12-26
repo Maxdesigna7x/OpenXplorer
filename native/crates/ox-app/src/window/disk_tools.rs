@@ -191,7 +191,7 @@ impl BrowserWindow {
             self.show_message(refusal);
             return;
         }
-        let mounts = self.volume_monitor().mounts();
+        let mounts = crate::volume_monitor::mounts();
         let (Some(mount), Some(device)) = (mount_at(&mounts, uri), block_device_of(&mounts, uri)) else {
             self.show_message(ox_core::i18n::gettext_static(NOT_FORMATTABLE));
             return;
@@ -209,7 +209,7 @@ impl BrowserWindow {
             let Some(window) = window.upgrade() else {
                 return;
             };
-            let mounted = window.volume_monitor().mounts().contains(&mount);
+            let mounted = crate::volume_monitor::mounts().contains(&mount);
             let target = target.and_then(|target| {
                 if is_chosen_drive(mounted, uuid.as_deref(), &target.facts) {
                     Ok(target)
@@ -340,7 +340,7 @@ impl BrowserWindow {
 
     /// Opens Disks for the drive mounted at `uri`.
     fn open_drive_in_disks(&self, uri: &str, tool: DiskTool) {
-        match block_device_of(&self.volume_monitor().mounts(), uri) {
+        match block_device_of(&crate::volume_monitor::mounts(), uri) {
             Some(device) => self.run_disk_tool(tool, PathBuf::from(device)),
             None => self.show_message(ox_core::i18n::gettext_static(NO_BLOCK_DEVICE)),
         }

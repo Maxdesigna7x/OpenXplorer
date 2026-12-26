@@ -128,6 +128,23 @@ pub(crate) fn wait_for(duration: Duration) {
 
 pub(crate) use crate::window::widget_tree::descendants;
 
+/// The texts `widget` shows in labels and inscriptions, each with the
+/// widget that shows it, in tree order: a Details row's Name is a label,
+/// its date, type and size are inscriptions.
+pub(crate) fn shown_texts(widget: &impl IsA<gtk::Widget>) -> Vec<(gtk::Widget, String)> {
+    descendants::<gtk::Widget>(widget)
+        .into_iter()
+        .filter_map(|shown| {
+            let text = if let Some(label) = shown.downcast_ref::<gtk::Label>() {
+                label.text().to_string()
+            } else {
+                shown.downcast_ref::<gtk::Inscription>()?.text()?.to_string()
+            };
+            Some((shown, text))
+        })
+        .collect()
+}
+
 /// A folder tree in a temporary directory, deleted when dropped.
 #[derive(Debug)]
 pub(crate) struct Fixture {

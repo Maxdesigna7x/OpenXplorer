@@ -121,6 +121,7 @@ impl AppState {
     /// Installs the skin on the default display and starts watching the
     /// desktop's colour scheme. `None` without a display.
     pub(super) fn new(app: &gtk::Application, settings: Settings) -> Option<Self> {
+        crate::volume_monitor::start();
         let display = gtk::gdk::Display::default()?;
         // Installing the skin forces GTK's dark preference off, so it is
         // read first.

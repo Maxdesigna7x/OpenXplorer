@@ -11,17 +11,18 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use super::cancellation::Cancellation;
 use super::error::TransferError;
 use super::guard::MAX_DEPTH;
 use super::names::child_node;
 use super::node::{Node, NodeFactory, NodeKind};
+use super::share_listing::{FreeNames, ListedFiles};
 use super::types::{ConflictPolicy, TransferMode};
 use super::unstorable::UnstorableReason;
 use crate::format::pretty_bytes;
-use crate::location::{ends_like_windows_drops, is_reserved_device_name};
+use crate::location::{ends_like_windows_drops, is_reserved_device_name, split_location};
 
 /// The largest file FAT can store: 4 GiB less one byte.
 pub const FAT_MAX_FILE_SIZE: u64 = 4 * 1024 * 1024 * 1024 - 1;
@@ -76,6 +77,34 @@ pub fn stores_symbolic_links(kind: Option<&str>) -> bool {
         )
     });
     StorageRules::of(kind).stores_links && !is_smb_mount
+}
+
+/// The type of the file system that holds `path`, for its storage rules:
+/// GIO's `filesystem::type` (`gio_kind`), except that GIO names every FUSE
+/// file system `fuse` from the kernel's magic number. For those the mount
+/// table in `mounts` tells a disk apart: `fuseblk` (NTFS through ntfs-3g
+/// or exFAT through exfat-fuse, on a device) and the FUSE subtypes of
+/// Windows' file systems (`fuse.exfat`, `fuse.ntfs-3g`, `fuse.fusefat`).
+pub(crate) fn mounted_kind(
+    gio_kind: Option<&str>,
+    path: Option<&Path>,
+    mounts: &[crate::search::Mount],
+) -> Option<String> {
+    let (Some("fuse"), Some(path)) = (gio_kind, path) else {
+        return gio_kind.map(String::from);
+    };
+    let mount_type = crate::search::mount_holding(path, mounts).map(|mount| mount.filesystem_type.as_str());
+    let subtype = mount_type
+        .and_then(|kind| kind.split_once('.'))
+        .map(|(_, subtype)| subtype);
+    let kind = match (mount_type, subtype) {
+        (Some("fuseblk"), None) => "fuseblk",
+        (_, Some("ntfs" | "ntfs-3g" | "ntfs3")) => "ntfs",
+        (_, Some("exfat" | "exfat-fuse")) => "exfat",
+        (_, Some("fusefat" | "vfat" | "msdos")) => "vfat",
+        _ => "fuse",
+    };
+    Some(kind.to_owned())
 }
 
 impl StorageRules {
@@ -179,6 +208,8 @@ pub(crate) struct Incoming<'a> {
     pub(crate) folder: &'a dyn Node,
     /// Its file system.
     pub(crate) filesystem: &'a FilesystemInfo,
+    /// The names a listing of the folder found free.
+    pub(crate) free_names: &'a FreeNames,
 }
 
 impl Incoming<'_> {
@@ -206,16 +237,22 @@ impl Incoming<'_> {
         };
         let mut needed = 0_u64;
         let mut files = 0_u64;
-        let mut fs_ids_by_dev: HashMap<u64, Option<String>> = HashMap::new();
-        for uri in uris {
-            cancel.check()?;
-            let Ok(source) = factory(uri) else {
-                continue;
-            };
-            if !self.writes(source.as_ref(), cancel, &mut fs_ids_by_dev) {
+        let sources: Vec<Box<dyn Node>> = uris.iter().filter_map(|uri| factory(uri).ok()).collect();
+        // A move within one file system measures nothing.
+        let listed = if self.mode == TransferMode::Copy {
+            ListedFiles::of(sources.iter().map(AsRef::as_ref), cancel)
+        } else {
+            ListedFiles::default()
+        };
+        let mut shares = HashMap::new();
+        for source in &sources {
+            if !self.writes(source.as_ref(), &mut shares, cancel) {
                 continue;
             }
-            let tree = tree_size(source.as_ref(), cancel, 0, on_folder)?;
+            let tree = match listed.size(source.as_ref()) {
+                Some(bytes) => TreeTotals { bytes, files: 1 },
+                None => measure(source.as_ref(), cancel, on_folder)?,
+            };
             needed = needed.saturating_add(tree.bytes);
             files = files.saturating_add(tree.files);
         }
@@ -230,27 +267,30 @@ impl Incoming<'_> {
     /// True when the run will write `source`'s bytes into the folder. A
     /// move counts only when both file systems are known to differ: one
     /// that turns out to need a copy still stops at a full disk, item by
-    /// item, without publishing anything partial.
+    /// item, without publishing anything partial. `shares` keeps the file
+    /// system of each share: its mount's, whichever item is asked.
     fn writes(
         &self,
         source: &dyn Node,
+        shares: &mut HashMap<String, Option<String>>,
         cancel: &Cancellation,
-        fs_ids_by_dev: &mut HashMap<u64, Option<String>>,
     ) -> bool {
-        if self.mode == TransferMode::Move {
-            let Some(destination_id) = self.filesystem.id.as_deref() else {
-                return false;
-            };
-            let source_id = cached_filesystem_id(source, cancel, fs_ids_by_dev);
-            let crosses_filesystems = source_id.as_deref().is_some_and(|id| id != destination_id);
-            if !crosses_filesystems {
-                return false;
+        let written = match share_of(source).filter(|_| self.mode == TransferMode::Move) {
+            Some(share) => {
+                let id = shares
+                    .entry(share)
+                    .or_insert_with(|| source.filesystem_id(Some(cancel)));
+                differ(id.as_ref(), self.filesystem)
             }
+            None => writes_bytes(self.mode, source, self.filesystem, cancel),
+        };
+        if !written {
+            return false;
         }
         // Checked under the source's own name. A name the destination
         // forbids is never taken there, so an item that will be renamed
         // always counts: the check is conservative.
-        if self.policy == ConflictPolicy::Skip {
+        if self.policy == ConflictPolicy::Skip && !self.free_names.is_free(&source.name()) {
             let is_taken = child_node(self.folder, source.name())
                 .is_ok_and(|destination| destination.exists(Some(cancel)));
             return !is_taken;
@@ -259,25 +299,39 @@ impl Incoming<'_> {
     }
 }
 
-/// Queries `source.filesystem_id()` once per local `st_dev` (via raw `lstat`)
-/// so moving thousands of files on the same local file system avoids thousands
-/// of GIO `query_info` calls while still handling mount points accurately.
-fn cached_filesystem_id(
+/// True when copying or moving (`mode`) `source` into a folder on the
+/// file system `destination` writes its bytes: always for a copy; for a
+/// move only when both file systems are known to differ, as a move
+/// within one renames.
+fn writes_bytes(
+    mode: TransferMode,
     source: &dyn Node,
+    destination: &FilesystemInfo,
     cancel: &Cancellation,
-    by_dev: &mut HashMap<u64, Option<String>>,
-) -> Option<String> {
-    if source.uri().starts_with("file://") {
-        if let Some(path) = source.path() {
-            if let Ok(meta) = std::fs::symlink_metadata(&path) {
-                return by_dev
-                    .entry(meta.dev())
-                    .or_insert_with(|| source.filesystem_id(Some(cancel)))
-                    .clone();
-            }
-        }
+) -> bool {
+    if mode != TransferMode::Move {
+        return true;
     }
-    source.filesystem_id(Some(cancel))
+    differ(source.filesystem_id(Some(cancel)).as_ref(), destination)
+}
+
+/// True when the file system `source_id` and `destination` are both known
+/// and not the same.
+fn differ(source_id: Option<&String>, destination: &FilesystemInfo) -> bool {
+    matches!(
+        (source_id, &destination.id),
+        (Some(source_id), Some(destination_id)) if source_id != destination_id
+    )
+}
+
+/// The server and share of an item on a share, as its address spells them.
+fn share_of(item: &dyn Node) -> Option<String> {
+    if !item.is_on_share() {
+        return None;
+    }
+    let parts = split_location(&item.uri()).ok()?;
+    let share = parts.path.trim_start_matches('/').split('/').next()?;
+    Some(format!("{}/{share}", parts.authority))
 }
 
 /// What the free-space check found.
@@ -341,33 +395,64 @@ pub(crate) struct TreeTotals {
     pub(crate) files: u64,
 }
 
+impl TreeTotals {
+    /// These totals and `other`'s together.
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_add(other.bytes),
+            files: self.files.saturating_add(other.files),
+        }
+    }
+}
+
+/// [`tree_size`] of the item `node`, walked by path where it is local.
+fn measure(
+    node: &dyn Node,
+    cancel: &Cancellation,
+    on_folder: &mut dyn FnMut(),
+) -> Result<TreeTotals, TransferError> {
+    match node.walks_by_path() {
+        Some(path) => crate::gio_node::measure_tree(&path, cancel, on_folder),
+        None => tree_size(node, None, cancel, 0, on_folder),
+    }
+}
+
 /// The bytes and the number of the files in `node`'s tree, links not
 /// followed. `on_folder` is called before each folder is listed.
 fn tree_size(
     node: &dyn Node,
+    listed: Option<(NodeKind, u64)>,
     cancel: &Cancellation,
     depth: usize,
     on_folder: &mut dyn FnMut(),
 ) -> Result<TreeTotals, TransferError> {
     cancel.check()?;
-    let Ok(info) = node.info(Some(cancel)) else {
+    let Some((kind, size)) =
+        listed.or_else(|| node.info(Some(cancel)).ok().map(|info| (info.kind, info.size)))
+    else {
+        cancel.check()?;
         return Ok(TreeTotals::default());
     };
-    match info.kind {
+    match kind {
         NodeKind::File => Ok(TreeTotals {
-            bytes: info.size,
+            bytes: size,
             files: 1,
         }),
         NodeKind::Directory if depth < MAX_DEPTH => {
             on_folder();
-            let Ok(children) = node.children(Some(cancel)) else {
+            let Ok(children) = node.planning_children(cancel) else {
+                cancel.check()?;
                 return Ok(TreeTotals::default());
             };
             let mut total = TreeTotals::default();
             for child in children {
-                let tree = tree_size(child.as_ref(), cancel, depth + 1, on_folder)?;
-                total.bytes = total.bytes.saturating_add(tree.bytes);
-                total.files = total.files.saturating_add(tree.files);
+                total = total.plus(tree_size(
+                    child.node.as_ref(),
+                    child.facts,
+                    cancel,
+                    depth + 1,
+                    on_folder,
+                )?);
             }
             Ok(total)
         }
@@ -443,5 +528,35 @@ mod tests {
             assert_eq!(fixed, OsStr::new(storable), "{name}");
             assert_eq!(ntfs.name_problem(&fixed), None, "{name} becomes storable");
         }
+    }
+
+    /// GIO names every FUSE file system `fuse`, from the kernel's magic
+    /// number, so a USB stick in NTFS through ntfs-3g (`fuseblk` in the
+    /// mount table) or in exFAT through exfat-fuse took no Windows name
+    /// rules, and `a:b.txt` was written where Windows cannot open it. The
+    /// mount table's type tells them apart.
+    /// parity: XFER-028
+    #[test]
+    fn a_fuse_drive_takes_the_rules_of_the_file_system_in_the_mount_table() {
+        let table = b"36 25 0:41 / /media/oxtest/USB\\040STICK rw,relatime - fuseblk /dev/sdb1 rw\n\
+            37 25 0:42 / /media/oxtest/CARD rw - fuse.exfat /dev/sdc1 rw\n\
+            38 25 0:43 / /media/oxtest/OLD rw - fuse.fusefat /dev/sdd1 rw\n\
+            39 25 0:44 / /home/oxtest/Phone rw - fuse.jmtpfs jmtpfs rw\n";
+        let mounts = crate::search::parse_mounts(table);
+        let kind = |path: &str| mounted_kind(Some("fuse"), Some(Path::new(path)), &mounts);
+        assert_eq!(kind("/media/oxtest/USB STICK/Photos").as_deref(), Some("fuseblk"));
+        assert_eq!(kind("/media/oxtest/CARD").as_deref(), Some("exfat"));
+        assert_eq!(kind("/media/oxtest/OLD/a").as_deref(), Some("vfat"));
+        assert_eq!(kind("/home/oxtest/Phone/DCIM").as_deref(), Some("fuse"));
+        assert_eq!(
+            mounted_kind(Some("ext4"), Some(Path::new("/media/oxtest/CARD")), &mounts).as_deref(),
+            Some("ext4"),
+            "only GIO's fuse is looked up"
+        );
+        assert_eq!(mounted_kind(Some("fuse"), None, &mounts).as_deref(), Some("fuse"));
+        let rules = |path: &str| StorageRules::of(kind(path).as_deref());
+        assert!(rules("/media/oxtest/USB STICK").forbids_name(OsStr::new("a:b.txt")));
+        assert!(!rules("/media/oxtest/CARD").stores_links);
+        assert!(!rules("/home/oxtest/Phone").forbids_name(OsStr::new("a:b.txt")));
     }
 }

@@ -231,6 +231,48 @@ impl<W: Write> ZipWriter<W> {
         cancel: &Cancellation,
         progress: &mut dyn FnMut(u64),
     ) -> Result<Deflated, ArchiveError> {
+        use super::chunks::{deflate, read_part, Packing, Parts, DEFLATE_PART};
+        // Report each source block once, independently of worker scheduling.
+        let mut read = 0;
+        let mut report = |count| {
+            read += count;
+            progress(read);
+        };
+        let first = read_part(content, DEFLATE_PART, cancel, &mut report)?;
+        if first.len() == DEFLATE_PART {
+            let packing = Packing::new(cancel);
+            let mut parts = Parts::new(packing, usize::MAX);
+            let mut checksum = crc32fast::Hasher::new();
+            let mut size = 0;
+            let mut data = first;
+            let level = self.level;
+            let mut finished = false;
+            loop {
+                while !finished && !parts.is_full() {
+                    finished = data.len() < DEFLATE_PART;
+                    let last = finished;
+                    parts.submit(std::mem::take(&mut data), move |p, bytes| {
+                        deflate(p, bytes, level, last)
+                    });
+                    if !finished {
+                        data = read_part(content, DEFLATE_PART, cancel, &mut report)?;
+                    }
+                }
+                let Some(part) = parts.next(&mut || {}) else {
+                    break;
+                };
+                let part = part?;
+                cancel.check()?;
+                self.output.write_all(&part.bytes)?;
+                checksum.combine(&part.checksum);
+                size += part.size;
+            }
+            return Ok(Deflated {
+                crc: checksum.finalize(),
+                size,
+            });
+        }
+        let content = &mut first.as_slice();
         let mut encoder = DeflateEncoder::new(&mut self.output, self.level);
         let mut hasher = crc32fast::Hasher::new();
         let mut buffer = vec![0u8; CHUNK_BYTES];
@@ -245,7 +287,6 @@ impl<W: Write> ZipWriter<W> {
             hasher.update(chunk);
             encoder.write_all(chunk)?;
             size += count as u64;
-            progress(size);
         }
         encoder.finish()?;
         Ok(Deflated {

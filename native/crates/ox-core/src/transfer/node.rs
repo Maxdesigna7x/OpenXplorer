@@ -7,6 +7,7 @@
 //! `v2.0.0:desktop/tests/local_provider.py`, in `tests/transfer_support/`).
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -15,6 +16,7 @@ use super::cancellation::Cancellation;
 use super::error::TransferError;
 use super::limits::FilesystemInfo;
 use super::staging::clean_staging;
+use super::stream_copy::{ReadStream, WriteStream};
 
 /// What an item is, queried without following symbolic links.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,17 @@ pub struct NodeInfo {
 }
 
 impl NodeInfo {
+    /// What a listing says of a regular file of `size` bytes.
+    pub(crate) fn listed_file(size: u64) -> Self {
+        Self {
+            kind: NodeKind::File,
+            size,
+            mode: None,
+            modified: None,
+            identity: None,
+        }
+    }
+
     /// True when `current`, queried later, still describes the item this
     /// info describes: the same object and kind, and for anything but a
     /// folder the same size and modification time. A value either query
@@ -79,6 +92,15 @@ pub struct ItemIdentity {
     pub inode: u64,
 }
 
+/// A child and the facts already available from a no-follow listing.
+/// Only for planning. A copy or removal must inspect the item afresh.
+pub struct ListedChild {
+    /// The listed item.
+    pub node: Box<dyn Node>,
+    /// Its kind and size, if the listing supplied both.
+    pub facts: Option<(NodeKind, u64)>,
+}
+
 /// One file or folder in some backend. Mirrors the Python `Node` protocol in
 /// `v2.0.0:desktop/operations.py`, plus the device capabilities added for MTP.
 ///
@@ -106,7 +128,9 @@ pub trait Node: Send + Sync {
     fn uri(&self) -> String;
 
     /// The last path component, byte for byte. Linux file names need not be
-    /// UTF-8, and a copy must publish exactly the name it read.
+    /// UTF-8, and a copy must publish exactly the name it read. An item
+    /// whose address names it by ID (Google Drive) gives the name its
+    /// copy takes instead, as its backend reports it.
     fn name(&self) -> OsString;
 
     /// The name for labels and messages, with invalid UTF-8 replaced. Never
@@ -152,6 +176,29 @@ pub trait Node: Send + Sync {
     /// The backend's error when the folder cannot be listed completely.
     fn children(&self, cancel: Option<&Cancellation>) -> Result<Vec<Box<dyn Node>>, TransferError>;
 
+    /// Children for read-only planning walks. Backends that already
+    /// have type and size in their directory listing can avoid a separate
+    /// query for every file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::children`].
+    fn planning_children(&self, cancel: &Cancellation) -> Result<Vec<ListedChild>, TransferError> {
+        Ok(self
+            .children(Some(cancel))?
+            .into_iter()
+            .map(|node| ListedChild { node, facts: None })
+            .collect())
+    }
+
+    /// The path of a real local item, whose tree is walked by path before
+    /// it is copied, moved or deleted: the listing of a local folder is as
+    /// fresh as asking about each item in it. `None`, the default, has the
+    /// tree walked node by node.
+    fn walks_by_path(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// Creates this folder. Exclusive: it never reuses an existing item.
     ///
     /// # Errors
@@ -176,6 +223,123 @@ pub trait Node: Send + Sync {
         cancel: &Cancellation,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), TransferError>;
+
+    /// [`Node::info`] and [`Node::copy_file`] in one step, for a regular
+    /// file of at most `limit` bytes, where asking about the open file
+    /// saves round trips to a server. The info returned is what the file
+    /// was when it was opened to be copied. `None`, with nothing created,
+    /// when it is not such a file or the backend gains nothing, which is
+    /// the default: the caller then takes the two steps.
+    ///
+    /// # Errors
+    ///
+    /// As [`Node::copy_file`].
+    fn inspect_and_copy(
+        &self,
+        _target: &dyn Node,
+        _limit: u64,
+        cancel: &Cancellation,
+        _progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Option<NodeInfo>, TransferError> {
+        cancel.check()?;
+        Ok(None)
+    }
+
+    /// Opens this regular file to read its bytes, without following a
+    /// symbolic link: for a copy the engine streams itself
+    /// ([`CopyOptions`](super::CopyOptions)), and to read a copy back to
+    /// verify it.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError::NotSupported`] where the backend does not stream,
+    /// which is the default: such a copy uses [`Node::copy_file`].
+    fn read_stream(&self, cancel: &Cancellation) -> Result<ReadStream, TransferError> {
+        cancel.check()?;
+        Err(no_streams())
+    }
+
+    /// Creates this file, owner-only, to write a streamed copy into. Like
+    /// [`Node::copy_file`], it never overwrites.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError::Exists`] when the name is taken;
+    /// [`TransferError::NotSupported`] where the backend does not stream,
+    /// which is the default.
+    fn create_stream(&self, cancel: &Cancellation) -> Result<Box<dyn WriteStream>, TransferError> {
+        cancel.check()?;
+        Err(no_streams())
+    }
+
+    /// [`Node::read_stream`] from `offset` on: for a copy the transfer
+    /// journal resumes part way, and to compare the block before its
+    /// checkpoint. The default reads the first `offset` bytes and drops
+    /// them; backends that can seek override it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Node::read_stream`], and the error of reading up to `offset`.
+    fn read_stream_at(&self, offset: u64, cancel: &Cancellation) -> Result<ReadStream, TransferError> {
+        let mut reader = self.read_stream(cancel)?;
+        let skipped = std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink())?;
+        cancel.check()?;
+        if skipped != offset {
+            return Err(TransferError::failed(crate::i18n::gettext(
+                "The file ended before the place to continue from.",
+            )));
+        }
+        Ok(reader)
+    }
+
+    /// True when a partial copy the engine wrote here can be continued in
+    /// place ([`Node::append_stream`]): local files. Elsewhere an
+    /// interrupted file is copied again whole.
+    fn resumes_partial_files(&self) -> bool {
+        false
+    }
+
+    /// Reopens this file, a partial copy the engine wrote into its own
+    /// staging, keeps its first `offset` bytes and writes on from there,
+    /// for a copy the transfer journal resumes. It never creates a file
+    /// or follows a link.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError::NotSupported`] where the backend cannot, which is
+    /// the default; the backend's error otherwise.
+    fn append_stream(
+        &self,
+        _offset: u64,
+        cancel: &Cancellation,
+    ) -> Result<Box<dyn WriteStream>, TransferError> {
+        cancel.check()?;
+        Err(no_streams())
+    }
+
+    /// Gives `target`, a streamed copy of this file, the metadata
+    /// [`Node::copy_file`] gives a copy: its permissions and times.
+    /// Returns whether `target` now has this file's modification time; a
+    /// backend that cannot set it is no error, as for its own copy.
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError::Cancelled`]; the default copies nothing.
+    fn copy_metadata_to(&self, _target: &dyn Node, cancel: &Cancellation) -> Result<bool, TransferError> {
+        cancel.check()?;
+        Ok(false)
+    }
+
+    /// Writes this file out to its drive and forgets what memory still
+    /// holds of it, so that reading it back reads the drive (a full check
+    /// of a copy). Backends that cannot do either do nothing.
+    ///
+    /// # Errors
+    ///
+    /// The drive's error when it cannot write the file out.
+    fn drop_cached_pages(&self, cancel: &Cancellation) -> Result<(), TransferError> {
+        cancel.check()
+    }
 
     /// A native move or rename with no copy/delete fallback.
     ///
@@ -297,6 +461,15 @@ pub trait Node: Send + Sync {
         self.delete_tree_of_kind(selected.kind, cancel, guard)
     }
 
+    /// How many items a permanent delete of this folder removes below it,
+    /// links not followed and never entered, so the progress window counts
+    /// them down as Windows' "Discovering items" lets it (OPS-021). `None`
+    /// where the backend does not count, or could not finish counting: the
+    /// run then counts only the selected items.
+    fn count_tree(&self, _cancel: &Cancellation) -> Option<u64> {
+        None
+    }
+
     /// Removes this staging tree, which the engine created. `created` is
     /// the identity recorded right after the engine made it, when the
     /// backend has one.
@@ -324,6 +497,14 @@ pub trait Node: Send + Sync {
         false
     }
 
+    /// True for an item on an SMB share, where every question about a path
+    /// takes round trips to the server and waits for the one before it: the
+    /// engine then asks no more than it needs, and stages a single file
+    /// beside its final name instead of in a private folder.
+    fn is_on_share(&self) -> bool {
+        false
+    }
+
     /// True when a native copy into `target_folder` keeps this item's own
     /// name whatever target name is asked for (MTP `CopyObject` within one
     /// device).
@@ -348,12 +529,36 @@ pub trait Node: Send + Sync {
         None
     }
 
-    /// Only the filesystem identifier (`id::filesystem`), avoiding expensive
-    /// `statvfs` / mount-table queries when callers only check whether two
-    /// items share a filesystem.
+    /// The id of [`Self::filesystem`], for a caller that needs no more.
     fn filesystem_id(&self, cancel: Option<&Cancellation>) -> Option<String> {
         self.filesystem(cancel).and_then(|info| info.id)
     }
+
+    /// Writes out to its drive what the file system holding this item
+    /// still keeps in memory, so the item survives the drive being pulled
+    /// or the power lost (XFER-013). Backends that write through, or
+    /// cannot be told to, do nothing.
+    ///
+    /// `published` is who the item published here is, by device and inode,
+    /// recorded before it was published: the item at this place must
+    /// still be one of them, or what would be written out is some other
+    /// item, as when the drive went and its mount point now leads onto the
+    /// disk below, which may hold an item of the same name.
+    ///
+    /// # Errors
+    ///
+    /// The drive's error when it cannot write the item out, or the item
+    /// here is not the one published.
+    fn flush(&self, _published: &[ItemIdentity]) -> Result<(), TransferError> {
+        Ok(())
+    }
+}
+
+/// The refusal of a backend that does not stream files.
+fn no_streams() -> TransferError {
+    TransferError::NotSupported(crate::i18n::gettext(
+        "This location cannot be read or written in blocks.",
+    ))
 }
 
 /// Rejects writes into protected locations such as snapshot folders.

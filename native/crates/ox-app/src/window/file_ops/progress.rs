@@ -128,6 +128,8 @@ mod tests {
                 batch_written: number * 10 + 5,
                 batch_size: None,
                 file_started: false,
+                verifying: false,
+                speed_limit_mib: 0,
             }),
             items: None,
             name: None,

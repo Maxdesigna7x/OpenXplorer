@@ -44,13 +44,19 @@ impl BrowserWindow {
             return;
         }
         let pane = self.details_pane();
-        if !pane.options().follow_hover {
-            return;
-        }
         let pane_model = self.folder_pane();
         let item = point
             .and_then(|(x, y)| pane_model.owners().position_at(view, x, y))
             .and_then(|position| pane_model.model().item(position));
+        self.prepare_folder(
+            item.as_ref()
+                .map(|i| i.entry())
+                .filter(|e| e.is_dir && !e.is_symlink && !e.is_virtual)
+                .map(|e| e.uri.as_str()),
+        );
+        if !pane.options().follow_hover {
+            return;
+        }
         if pane.set_hovered(item) {
             self.update_details_pane();
         }

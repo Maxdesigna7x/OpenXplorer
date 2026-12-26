@@ -201,6 +201,18 @@ fn folder_views_group(page: &SettingsPage) -> SettingsGroup {
     };
     row.add_control(&page.preference_switch(binding), ControlName::RowTitle);
     group.add_row(&row);
+    let preload = SettingRow::new(RowText {title:"Preload folders", description:"Start reading a folder when the pointer rests on it. This also applies to selected folders on the current network share.",keywords:"speed hover network preload"});
+    preload.add_control(
+        &page.preference_switch(PreferenceBinding {
+            read: |p| p.preload_folders,
+            write: |on| PreferencesUpdate {
+                preload_folders: Some(on),
+                ..PreferencesUpdate::default()
+            },
+        }),
+        ControlName::RowTitle,
+    );
+    group.add_row(&preload);
     group
 }
 

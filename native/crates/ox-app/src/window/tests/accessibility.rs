@@ -534,7 +534,7 @@ fn menus_open_their_items_from_the_keyboard() {
     let test = TestWindow::open(&fixture.uri());
     let sort = super::support::menu_button_with_class(&test, "sort-command");
     let menu = app_menu(&sort);
-    let rows = descendants::<gtk::ListBoxRow>(&menu);
+    let rows = menu.rows();
     assert!(!rows.is_empty());
     assert!(rows.iter().all(gtk::ListBoxRow::is_activatable));
 }

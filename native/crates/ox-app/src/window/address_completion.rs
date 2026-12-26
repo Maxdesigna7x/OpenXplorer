@@ -111,6 +111,13 @@ impl BrowserWindow {
         };
         let state = &self.imp().completion_listing;
         if let Some(names) = state.names_of(&folder) {
+            if ox_core::location::is_smb_location(&folder)
+                && names.iter().any(|(name, dir)| *dir && name == prefix)
+            {
+                if let Ok(uri) = self.resolve_address(typed) {
+                    self.prepare_folder(Some(&uri));
+                }
+            }
             bar.show_completions(typed, &completions(base, prefix, &names));
             return;
         }

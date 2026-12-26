@@ -158,7 +158,7 @@ pub(crate) fn permissions_text(mode: u32) -> String {
 /// measured. The count shows once known, if the cell still shows the
 /// folder; a cell that shows another item by the time a count could
 /// start is skipped, as a row scrolled away is.
-pub(super) fn request_item_count(label: &gtk::Label, item: &FileItem, owners: &Rc<CellOwners>) {
+pub(super) fn request_item_count(label: &gtk::Inscription, item: &FileItem, owners: &Rc<CellOwners>) {
     let entry = item.entry();
     let wanted = owners.counts_items()
         && entry.is_dir
@@ -194,12 +194,12 @@ pub(super) fn request_item_count(label: &gtk::Label, item: &FileItem, owners: &R
         };
         if let Some(label) = shows_item() {
             let counts_items = owners.counts_items();
-            label.set_text(&shown_cell_text(
+            label.set_text(Some(&shown_cell_text(
                 SortColumn::Size,
                 &item,
                 DateStyle::Absolute,
                 counts_items,
-            ));
+            )));
         }
     });
 }

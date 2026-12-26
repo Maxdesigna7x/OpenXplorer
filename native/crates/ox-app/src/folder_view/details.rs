@@ -52,13 +52,14 @@ use ox_core::settings::{ColumnWidth, ColumnWidths};
 pub(crate) use column_choice::{chosen_from_keys, without_leading_name, FOLLOWING_NAME};
 pub(crate) use column_text::shown_cell_text;
 
-use crate::folder_view::cells::{self, CellLayout, CellOwners, PositionMap};
+use crate::folder_view::cells::{self, CellLayout, CellOwners, ViewRows};
 use crate::folder_view::column_keys;
 use crate::folder_view::column_titles;
 use crate::folder_view::column_widths;
 use crate::folder_view::grid::{CollapsedGroups, GroupSlot, GroupedSelection};
 use crate::folder_view::item::FileItem;
 use crate::folder_view::model::{self, FolderModel};
+use crate::folder_view::row_reuse::{file_of, RowModel};
 use crate::folder_view::sorting::{SortColumn, SortDirection, SortOrder};
 use crate::folder_view::tree::FolderTree;
 use crate::window::widget_tree::toggle_class;
@@ -81,14 +82,9 @@ const COLUMNS_CHOSEN: &str = "columns-chosen";
 
 /// The Name column's cells: the item's icon beside its name, after the
 /// arrow of a folder that expands in `tree`, or a group's heading.
-fn name_factory(
-    owners: &Rc<CellOwners>,
-    tree: &FolderTree,
-    positions: &PositionMap,
-) -> gtk::SignalListItemFactory {
+fn name_factory(owners: &Rc<CellOwners>, tree: &FolderTree, rows: &ViewRows) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    let positions = Some(Rc::clone(positions));
-    cells::connect_mapped_file_cells(&factory, CellLayout::DetailsRow, ROW_ICON_SIZE, owners, positions);
+    cells::connect_mapped_file_cells(&factory, CellLayout::DetailsRow, ROW_ICON_SIZE, owners, rows);
     cells::connect_expanders(&factory, tree);
     factory
 }
@@ -104,20 +100,20 @@ fn text_factory(
     column: SortColumn,
     owners: &Rc<CellOwners>,
     dates: &Rc<Cell<DateStyle>>,
-    positions: &PositionMap,
+    rows: &ViewRows,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let setup_owners = Rc::clone(owners);
-    let positions = Rc::clone(positions);
-    factory.connect_setup(move |_, object| {
-        let label = cells::dim_cell_label();
+    let rows = rows.clone();
+    factory.connect_setup(move |factory, object| {
+        let label = cells::dim_cell_text();
         if column == SortColumn::Size {
             // `.file-row .size-cell{text-align:right}`
             label.set_xalign(1.0);
         }
         let list_item = cells::as_list_item(object);
         list_item.set_child(Some(&label));
-        setup_owners.register_mapped(&label, list_item, Some(Rc::clone(&positions)));
+        setup_owners.register_mapped(&label, list_item, factory, &rows);
         cells::show_row_tooltip(
             &label,
             &setup_owners,
@@ -129,7 +125,7 @@ fn text_factory(
     let dates = Rc::clone(dates);
     factory.connect_bind(move |_, object| {
         let list_item = cells::as_list_item(object);
-        let label = list_item.child().and_downcast::<gtk::Label>();
+        let label = list_item.child().and_downcast::<gtk::Inscription>();
         let is_heading = list_item.item().is_some_and(|item| item.is::<GroupSlot>());
         if let Some(label) = label.as_ref() {
             if !label.is_visible() {
@@ -137,8 +133,8 @@ fn text_factory(
             }
             if is_heading {
                 // A heading's row: the line goes on across the column.
-                if !label.text().is_empty() {
-                    label.set_text("");
+                if label.text().is_some() {
+                    label.set_text(None);
                 }
                 CellOwners::unstyle_cell(label);
                 if list_item.is_selectable() {
@@ -159,8 +155,8 @@ fn text_factory(
         }
         if let (Some(item), Some(label)) = (cells::bound_item(list_item), label) {
             let text = shown_cell_text(column, &item, dates.get(), bind_owners.counts_items());
-            if label.text().as_str() != text {
-                label.set_text(&text);
+            if label.text().as_deref() != Some(text.as_str()) {
+                label.set_text(Some(&text));
             }
             bind_owners.style_cell(&label, &item);
             if column == SortColumn::Size {
@@ -178,7 +174,7 @@ struct CellContext {
     owners: Rc<CellOwners>,
     dates: Rc<Cell<DateStyle>>,
     tree: FolderTree,
-    positions: PositionMap,
+    positions: ViewRows,
 }
 
 impl std::fmt::Debug for CellContext {
@@ -330,6 +326,8 @@ mod imp {
         pub(super) cells: OnceCell<super::CellContext>,
         /// The folder's selection model, while the view shows it.
         pub(super) items: RefCell<Option<gtk::MultiSelection>>,
+        /// The model the rows show, over the folder's own.
+        pub(super) row_model: OnceCell<crate::folder_view::row_reuse::RowModel>,
         /// Names each item's group while the folder is grouped.
         pub(super) group_title: RefCell<Option<super::GroupTitle>>,
         /// The rows' model while the folder is grouped, shared with the
@@ -440,6 +438,17 @@ glib::wrapper! {
 }
 
 impl DetailsView {
+    fn row_model(&self) -> &RowModel {
+        self.imp().row_model.get().expect("view initialized")
+    }
+
+    /// Whether the view is connected to the current selection. The
+    /// reusable adapter can remain attached to GTK while it is empty.
+    #[cfg(test)]
+    pub(crate) fn shows_items(&self) -> bool {
+        self.row_model().shows_items()
+    }
+
     /// A details view over `model` whose cells are registered in
     /// `owners`. It completes the model's sorter and sorts by Name
     /// ascending, but shows no model until the window makes it the visible
@@ -453,11 +462,32 @@ impl DetailsView {
             owners: Rc::clone(owners),
             dates: Rc::default(),
             tree: model.tree().clone(),
-            positions: Rc::new(move |row| match grouping.borrow().as_ref() {
+            positions: ViewRows::new(Rc::new(move |row| match grouping.borrow().as_ref() {
                 Some(grouped) => grouped.item_at(row),
                 None => Some(row),
-            }),
+            })),
         };
+        let grid = column_view;
+        view.imp()
+            .row_model
+            .set(RowModel::new(
+                grid,
+                owners,
+                &cells.positions,
+                glib::clone!(
+                    #[weak]
+                    grid,
+                    #[upgrade_or_default]
+                    move || {
+                        let height = grid.height();
+                        if height <= 0 {
+                            return None;
+                        }
+                        u32::try_from(height / 18 + 2).ok()
+                    }
+                ),
+            ))
+            .expect("row model initialized once");
         for column in SortColumn::ALL {
             column_view.append_column(&new_view_column(column, &cells));
         }
@@ -495,12 +525,14 @@ impl DetailsView {
         // does not bind the row again for the same object.
         let titles: HeadingTitles = Rc::default();
         let unbind_titles = Rc::clone(&titles);
+        self.cells().owners.set_detail_row_factory(&rows);
+        let owners = Rc::clone(&self.cells().owners);
         rows.connect_bind(move |_, object| {
             if let Some(row) = object.downcast_ref::<gtk::ColumnViewRow>() {
                 forget_heading_title(&titles, row);
                 let item = row.item();
-                if let Some(item) = item.and_downcast_ref::<FileItem>() {
-                    row.set_accessible_label(&item.entry().name);
+                if let Some(item) = file_of(item.clone()) {
+                    owners.name_detail_row(row, &item);
                     row.set_selectable(true);
                     row.set_activatable(true);
                 } else if let Some(heading) = item.and_downcast_ref::<GroupSlot>() {
@@ -554,7 +586,7 @@ impl DetailsView {
 
     /// What `column` shows for the first `limit` items the view lists.
     pub(crate) fn cell_texts(&self, column: SortColumn, limit: u32) -> Vec<String> {
-        let Some(items) = self.column_view().model() else {
+        let Some(items) = self.row_model().items() else {
             return Vec::new();
         };
         (0..items.n_items().min(limit))

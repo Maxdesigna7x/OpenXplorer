@@ -175,6 +175,9 @@ impl SettingsPage {
     /// the results, and no category is highlighted.
     pub(super) fn show_view(&self, view: SettingsView) {
         let imp = self.imp();
+        if view != SettingsView::default() {
+            self.complete_pages();
+        }
         imp.view.set(view);
         match view {
             SettingsView::Category(category) if self.is_searching() => {
@@ -247,6 +250,9 @@ impl SettingsPage {
     /// Before the pages are built, the first time Settings is shown or
     /// opened ([`SettingsPage::build_pages_once`]).
     pub(super) fn category_section(&self, category: Category) -> SettingsSection {
+        if category != Category::General {
+            self.complete_pages();
+        }
         self.imp()
             .category_sections
             .borrow()
@@ -270,6 +276,7 @@ impl SettingsPage {
     /// with matches, their counts and the first page that has any.
     fn apply_search(&self, typed: &str) {
         let imp = self.imp();
+        self.complete_pages();
         let query = SearchQuery::parse(typed);
         self.gather_results(!query.is_empty());
         let mut total = 0;

@@ -20,6 +20,14 @@ use crate::icons::{self, Icon};
 use crate::locations::{self, Page};
 use crate::window::ButtonStyle;
 
+const STAY_READY: RowText = RowText {
+    title: "Keep OpenXplorer ready",
+    description: "After you close the last window, OpenXplorer stays in memory for 30 minutes so the \
+                  next window opens faster. Off, it closes with its last window.",
+    keywords: "fast start faster startup quick launch background preload memory ram resident running \
+               close last window quit speed performance",
+};
+
 const STARTUP_FOLDER: RowText = RowText {
     title: "New windows open at",
     description: "Where new windows, new tabs (Ctrl+T), and Ctrl+E open.",
@@ -132,6 +140,16 @@ pub(super) fn startup_group(page: &SettingsPage) -> SettingsGroup {
     };
     restore.add_control(&page.preference_switch(binding), ControlName::RowTitle);
     group.add_row(&restore);
+    let ready = SettingRow::new(STAY_READY);
+    let stay_ready = PreferenceBinding {
+        read: |preferences| preferences.stay_ready,
+        write: |on| PreferencesUpdate {
+            stay_ready: Some(on),
+            ..PreferencesUpdate::default()
+        },
+    };
+    ready.add_control(&page.preference_switch(stay_ready), ControlName::RowTitle);
+    group.add_row(&ready);
     group
 }
 

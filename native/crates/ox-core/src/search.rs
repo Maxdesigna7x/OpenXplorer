@@ -107,6 +107,9 @@ pub use live::{
     matches_by_contents, walk_search, walk_search_page, walks_subfolders, LiveSearch, LiveSearchEnd,
     LiveSearchPage,
 };
+#[cfg(test)]
+pub(crate) use mounts::parse_mounts;
+pub(crate) use mounts::{mount_for_path as mount_holding, read_mounts, Mount};
 pub use pattern::{is_wildcard, NamePattern};
 pub use pins::PinIndexing;
 pub use query::{

@@ -1232,6 +1232,17 @@ fn search_one_root(
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut folder_hits = 0usize;
 
+    // Most queries have one plain word. Classify it once per root,
+    // instead of searching the pattern for separators on every row.
+    let plain = match words {
+        [word] if !has_path_word && !is_wildcard(word) => Some(word.as_str()),
+        _ => None,
+    };
+    let name_matches = |name: &str, parent: u32| match plain {
+        Some(word) if is_page_mode => name.contains(word),
+        Some(word) => word_in_name(word, name),
+        None => matches_words(words, name, parent, is_page_mode, compact, &root_folded_display),
+    };
     // 1. Scan folders (already sorted by folded name).
     for idx in 0..compact.folders.len() {
         if idx % CANCEL_CHECK_INTERVAL == 0 {
@@ -1256,14 +1267,7 @@ fn search_one_root(
             continue;
         }
         let folded_name = compact.folders.folded(idx);
-        if !matches_words(
-            words,
-            folded_name,
-            row.parent,
-            is_page_mode,
-            compact,
-            &root_folded_display,
-        ) {
+        if !name_matches(folded_name, row.parent) {
             continue;
         }
         let Some((uri, parent_uri)) = compact.entry_uris(name, row.parent) else {
@@ -1293,10 +1297,29 @@ fn search_one_root(
     // 2. Scan files (already sorted by folded name).
     let file_budget = needed.saturating_sub(folder_hits);
     let mut file_hits = 0usize;
+    // A block without the literal in the contiguous arena cannot have
+    // any hits. Matches spanning adjacent names only cause extra checks.
+    let mut skip_to = 0;
     for idx in 0..compact.files.len() {
         if idx % CANCEL_CHECK_INTERVAL == 0 {
             if let Some(c) = cancellable {
                 check_cancelled(c)?;
+            }
+        }
+        if idx < skip_to {
+            continue;
+        }
+        if let Some(word) = plain {
+            if idx % 64 == 0 {
+                let end = (idx + 64).min(compact.files.len());
+                let lo = idx
+                    .checked_sub(1)
+                    .map_or(0, |i| compact.files.rows[i].folded_end as usize);
+                let hi = compact.files.rows[end - 1].folded_end as usize;
+                if !compact.files.folded[lo..hi].contains(word) {
+                    skip_to = end;
+                    continue;
+                }
             }
         }
         let row = compact.files.rows[idx];
@@ -1319,14 +1342,7 @@ fn search_one_root(
             continue;
         }
         let folded_name = compact.files.folded(idx);
-        if !matches_words(
-            words,
-            folded_name,
-            row.parent,
-            is_page_mode,
-            compact,
-            &root_folded_display,
-        ) {
+        if !name_matches(folded_name, row.parent) {
             continue;
         }
         let Some((uri, parent_uri)) = compact.entry_uris(name, row.parent) else {

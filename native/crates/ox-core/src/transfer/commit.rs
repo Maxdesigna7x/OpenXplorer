@@ -151,6 +151,11 @@ fn move_with_owner_access(
 /// [`TransferError::Cancelled`] before the uninterruptible steps, or a
 /// failure to install; [`TransferError::RecoveryRequired`] names the backup
 /// that holds the old file when it could not be put back or removed.
+///
+/// Returns whether an item of that name was there when the commit ran,
+/// and was overwritten or merged into; `false` when the name was free,
+/// as when another program removed the item after the conflict was
+/// found, and the item was published as for any copy.
 pub(crate) fn commit_replace(
     source: &dyn Node,
     destination: &dyn Node,
@@ -158,7 +163,7 @@ pub(crate) fn commit_replace(
     guard: Option<&WriteGuard>,
     modes: Option<&mut DirectoryModes>,
     merge_check: Option<&WriteGuard>,
-) -> Result<(), TransferError> {
+) -> Result<bool, TransferError> {
     Replacement {
         cancel,
         guard,
@@ -178,14 +183,15 @@ struct Replacement<'a> {
 }
 
 impl Replacement<'_> {
-    /// Commits `source` over `destination`, at nesting `depth`.
+    /// Commits `source` over `destination`, at nesting `depth`; true when
+    /// `destination` was there and was overwritten or merged into.
     fn replace(
         &self,
         source: &dyn Node,
         destination: &dyn Node,
         modes: Option<&mut DirectoryModes>,
         depth: usize,
-    ) -> Result<(), TransferError> {
+    ) -> Result<bool, TransferError> {
         self.cancel.check()?;
         if depth > MAX_DEPTH {
             return Err(nesting_error());
@@ -193,16 +199,19 @@ impl Replacement<'_> {
         if let Some(guard) = self.guard {
             guard(&destination.uri())?;
         }
-        if !destination.exists(Some(self.cancel)) {
+        // Asked once: what is there says that the name is taken too.
+        let Ok(existing) = destination.info(Some(self.cancel)) else {
             return match modes {
                 Some(modes) => publish_staged(source, destination, modes, self.cancel),
                 None => source.move_native(destination, Some(self.cancel)),
-            };
-        }
-        let incoming = source.info(Some(self.cancel))?.kind;
-        let existing = destination.info(Some(self.cancel))?.kind;
-        match (incoming, existing) {
-            (NodeKind::Directory, NodeKind::Directory) => self.merge(source, destination, modes, depth),
+            }
+            .map(|()| false);
+        };
+        let incoming = source.info(Some(self.cancel))?;
+        match (incoming.kind, existing.kind) {
+            (NodeKind::Directory, NodeKind::Directory) => {
+                self.merge(source, destination, modes, depth).map(|()| true)
+            }
             // XFER-009: never delete a tree as a side effect of Replace.
             (NodeKind::Directory, _) | (_, NodeKind::Directory) => {
                 Err(TransferError::failed(crate::i18n::gettext(
@@ -210,7 +219,15 @@ impl Replacement<'_> {
                 )))
             }
             (NodeKind::File | NodeKind::Symlink, NodeKind::File | NodeKind::Symlink) => {
-                self.overwrite(source, destination)
+                // Two names of one file (hard links): a rename between them
+                // changes nothing and still reports success, which would
+                // leave the source in place. The destination already holds
+                // the file, so only the source name goes, as the move asked.
+                let same_file = incoming.identity.is_some() && incoming.identity == existing.identity;
+                if same_file {
+                    return source.delete().map(|()| true);
+                }
+                self.overwrite(source, destination).map(|()| true)
             }
             _ => Err(TransferError::failed(crate::i18n::gettext(
                 "This item type cannot be replaced automatically.",
@@ -249,13 +266,6 @@ impl Replacement<'_> {
     /// move, or reversibly (XFER-010) where the backend cannot do it in one
     /// step.
     fn overwrite(&self, source: &dyn Node, destination: &dyn Node) -> Result<(), TransferError> {
-        // Two names of one file (hard links): a rename between them changes
-        // nothing and still reports success, which would leave the source
-        // in place. The destination already holds the file, so only the
-        // source name goes, as the move asked.
-        if is_same_file(source, destination, self.cancel)? {
-            return source.delete();
-        }
         match source.replace_native(destination, Some(self.cancel)) {
             Err(TransferError::ReplaceUnsupported(_)) => replace_via_backup(source, destination, self.cancel),
             other => other,

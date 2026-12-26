@@ -61,6 +61,8 @@ impl<'a> Batch<'a> {
                 destination_folder: folder,
                 requested_folder: placement.requested_folder,
                 name: placement.name,
+                // They are of the folder the user chose.
+                free_names: None,
             }),
             cancel: self.cancel,
             total: self.total,
@@ -136,6 +138,7 @@ mod tests {
             destination_folder: &folder,
             requested_folder: &folder,
             name: None,
+            free_names: None,
         };
         let cases = [
             ActionCase {

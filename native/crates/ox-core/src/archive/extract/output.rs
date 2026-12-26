@@ -65,6 +65,16 @@ pub struct GioExtractionOutput;
 
 impl ExtractionOutput for GioExtractionOutput {
     fn create(&self, file: &dyn Node, cancel: &Cancellation) -> Result<Box<dyn OutputFile>, TransferError> {
+        cancel.check()?;
+        if let Some(path) = file.path().filter(|_| file.uri().starts_with("file:")) {
+            use std::os::unix::fs::OpenOptionsExt;
+            let out = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?;
+            return Ok(Box::new(LocalFile(out)));
+        }
         // `create` fails on an existing name, links included, and `PRIVATE`
         // makes a local file 0600 whatever mode the archive records.
         let stream = gio::File::for_uri(&file.uri())
@@ -92,6 +102,21 @@ impl OutputFile for GioOutputFile {
         // Closed without the cancellable, as in the Python app, so the
         // handle is flushed and released however the extraction ends.
         self.stream.close(gio::Cancellable::NONE)?;
+        Ok(())
+    }
+}
+
+/// Preserve private file modes and exclusive creation in local staging.
+struct LocalFile(std::fs::File);
+impl OutputFile for LocalFile {
+    fn write_block(&mut self, block: &[u8], cancel: &Cancellation) -> Result<usize, TransferError> {
+        use std::io::Write;
+        cancel.check()?;
+        self.0.write_all(block)?;
+        Ok(block.len())
+    }
+    fn close(self: Box<Self>) -> Result<(), TransferError> {
+        crate::gio_node::confirm_written(&self.0)?;
         Ok(())
     }
 }

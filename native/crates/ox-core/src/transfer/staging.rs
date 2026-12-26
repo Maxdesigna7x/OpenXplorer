@@ -48,6 +48,9 @@ pub(crate) enum StagingPlace {
     /// staging "folder".
     #[default]
     LocalOrNetwork,
+    /// A file staged beside its final name on a share: one cleanup
+    /// attempt; a leftover is a staging "item".
+    BesideOnShare,
     /// A device (MTP): cleanup is retried; a leftover is a staging "item".
     Device,
 }
@@ -65,7 +68,7 @@ impl StagingPlace {
     /// The waits before each cleanup attempt.
     fn cleanup_delays(self) -> &'static [Duration] {
         match self {
-            StagingPlace::LocalOrNetwork => &LOCAL_CLEANUP_DELAYS,
+            StagingPlace::LocalOrNetwork | StagingPlace::BesideOnShare => &LOCAL_CLEANUP_DELAYS,
             StagingPlace::Device => &DEVICE_CLEANUP_DELAYS,
         }
     }
@@ -78,7 +81,7 @@ pub(crate) fn leftover_report(stage: &dyn Node, place: StagingPlace, problem: &T
         StagingPlace::LocalOrNetwork => crate::i18n::message_id(
             "Incomplete staging folder left at {uri}. Inspect it before removing it. {problem}",
         ),
-        StagingPlace::Device => crate::i18n::message_id(
+        StagingPlace::BesideOnShare | StagingPlace::Device => crate::i18n::message_id(
             "Incomplete staging item left at {uri}. Inspect it before removing it. {problem}",
         ),
     };
@@ -161,6 +164,9 @@ fn remove_stage(
 ) -> Result<(), TransferError> {
     match stage.info(None) {
         Ok(_) => stage.delete_staging(created),
+        // The share refused to create the file, so there is none: its server
+        // says for certain what is not there.
+        Err(error) if place == StagingPlace::BesideOnShare && error.is_not_found() => Ok(()),
         Err(error) if is_discarded_device_stage(stage, place, &error) => Ok(()),
         Err(error) => Err(error),
     }

@@ -37,7 +37,8 @@ mod locale_pattern;
 mod relative_date;
 
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use glib::DateTime;
 
@@ -45,6 +46,45 @@ pub use explorer_text::{contents_text, exact_size_text, grouped, short_size};
 pub use locale_pattern::ClockFormat;
 use locale_pattern::LocalePatterns;
 pub use relative_date::DateStyle;
+
+/// How long [`local_zone`] keeps the local time zone before it looks it
+/// up again, so a time zone the user changes shows within a second.
+const LOCAL_ZONE_KEPT: Duration = Duration::from_secs(1);
+
+/// The local time zone. `GLib` looks it up again on every
+/// `g_time_zone_new_local` while `TZ` is unset, reading `/etc/localtime`
+/// each time, which a Details view did for every date cell it drew.
+pub fn local_zone() -> glib::TimeZone {
+    static KEPT: Mutex<Option<(Instant, glib::TimeZone)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    match kept.as_ref() {
+        Some((at, zone)) if now.duration_since(*at) < LOCAL_ZONE_KEPT => zone.clone(),
+        _ => {
+            let zone = glib::TimeZone::local();
+            *kept = Some((now, zone.clone()));
+            zone
+        }
+    }
+}
+
+/// `DateTime::now_local`, in the time zone [`local_zone`] keeps.
+///
+/// # Errors
+///
+/// The clock cannot be read.
+pub fn now_local() -> Result<DateTime, glib::BoolError> {
+    DateTime::now(&local_zone())
+}
+
+/// `DateTime::from_unix_local`, in the time zone [`local_zone`] keeps.
+///
+/// # Errors
+///
+/// A `DateTime` cannot hold the time.
+pub fn from_unix_local(seconds: i64) -> Result<DateTime, glib::BoolError> {
+    DateTime::from_unix_utc(seconds)?.to_timezone(&local_zone())
+}
 
 /// The [`ClockFormat`] times are shown on, as its position in
 /// [`CLOCK_FORMATS`]; set by [`set_clock_format`].
@@ -323,7 +363,7 @@ pub fn date_short_time_text(unix_seconds: Option<u64>) -> String {
 pub fn column_date_text(unix_seconds: Option<u64>, style: DateStyle) -> String {
     let relative = || {
         let time = local_time(unix_seconds?)?;
-        let now = DateTime::now_local().ok()?;
+        let now = now_local().ok()?;
         relative_date::relative_text(&time, &now, locale_pattern::current(), clock_format())
     };
     let text = match style {
@@ -340,7 +380,9 @@ pub fn long_date_time_text(unix_seconds: Option<u64>) -> String {
     unix_seconds
         .and_then(local_time)
         .and_then(|time| {
-            let now = DateTime::now_local().ok()?;
+            // The same zone the file's time was read in, so "Today" and
+            // "Yesterday" never compare two zones.
+            let now = now_local().ok()?;
             explorer_text::long_date_time_with(&time, &now, locale_pattern::current(), clock_format())
         })
         .unwrap_or_else(|| crate::i18n::gettext(UNKNOWN_TIMESTAMP))
@@ -415,7 +457,7 @@ fn without_seconds(pattern: &str) -> String {
 /// cannot hold.
 fn local_time(unix_seconds: u64) -> Option<DateTime> {
     let seconds = i64::try_from(unix_seconds).ok()?;
-    DateTime::from_unix_local(seconds).ok()
+    from_unix_local(seconds).ok()
 }
 
 #[cfg(test)]

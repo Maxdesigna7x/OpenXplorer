@@ -28,7 +28,7 @@ use gtk::subclass::prelude::*;
 
 pub(crate) use grouped::{CollapsedGroups, GroupSlot, GroupedSelection, SlotKind};
 
-use crate::folder_view::cells::{self, CellLayout, CellOwners, PositionMap};
+use crate::folder_view::cells::{self, CellLayout, CellOwners, ViewRows};
 use crate::folder_view::details::GroupTitle;
 use crate::folder_view::group_slots::RowHeights;
 pub(crate) use crate::folder_view::icon_size::{cell_size, IconSize};
@@ -36,6 +36,7 @@ use crate::folder_view::icon_size::{
     compact_density_heading_row, compact_density_tiles_row, compact_row, content_row, group_heading_row,
     tiles_cell, CONTENT_ICON, TILES_ICON,
 };
+use crate::folder_view::row_reuse::RowModel;
 use crate::text_size::TextSize;
 
 /// The icon edge of the compact layout (Explorer's List uses small icons).
@@ -74,7 +75,7 @@ impl GridLayout {
 }
 
 /// The grouped model the grid shows, if any, shared with the cells'
-/// [`PositionMap`].
+/// [`ViewRows`].
 type SharedGrouping = Rc<RefCell<Option<GroupedSelection>>>;
 
 /// The registry the views' cells share, which every factory the icon view
@@ -82,7 +83,7 @@ type SharedGrouping = Rc<RefCell<Option<GroupedSelection>>>;
 struct TileRegistries {
     owners: Rc<CellOwners>,
     /// Maps the grid's positions to the listing's.
-    positions: PositionMap,
+    positions: ViewRows,
     /// Shared icon edge for `CellLayout::IconTile`, updated in place on zoom.
     tile_icon_pixels: Rc<std::cell::Cell<i32>>,
 }
@@ -97,7 +98,7 @@ impl TileRegistries {
     /// Cells for `layout`.
     fn factory(&self, layout: GridLayout) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
-        let positions = Some(Rc::clone(&self.positions));
+        let positions = &self.positions;
         match layout {
             GridLayout::Icons(size) => {
                 self.tile_icon_pixels.set(size.pixels());
@@ -166,6 +167,8 @@ mod imp {
         pub(super) tile_padding: Cell<Option<u8>>,
         /// The folder's selection model, while the view shows it.
         pub(super) items: RefCell<Option<gtk::MultiSelection>>,
+        /// The model the grid shows, over the folder's own.
+        pub(super) row_model: OnceCell<crate::folder_view::row_reuse::RowModel>,
         /// Names each item's group while the folder is grouped.
         pub(super) group_title: RefCell<Option<GroupTitle>>,
         /// The grid's model while it shows grouped Tiles or Content.
@@ -191,6 +194,7 @@ mod imp {
         /// Large icons at the default text size, as a new window starts.
         fn default() -> Self {
             Self {
+                row_model: OnceCell::new(),
                 scroller: gtk::ScrolledWindow::default(),
                 grid: gtk::GridView::default(),
                 registries: OnceCell::new(),
@@ -248,6 +252,17 @@ glib::wrapper! {
 }
 
 impl IconView {
+    fn row_model(&self) -> &RowModel {
+        self.imp().row_model.get().expect("view initialized")
+    }
+
+    /// Whether the view is connected to the current selection. The
+    /// reusable adapter can remain attached to GTK while it is empty.
+    #[cfg(test)]
+    pub(crate) fn shows_items(&self) -> bool {
+        self.row_model().shows_items()
+    }
+
     /// An icon view of Large icons whose tiles are registered in
     /// `owners`. It shows no model until the window makes it the visible
     /// view.
@@ -256,12 +271,36 @@ impl IconView {
         let grouping = Rc::clone(&view.imp().grouping);
         let registries = TileRegistries {
             owners: Rc::clone(owners),
-            positions: Rc::new(move |slot| match grouping.borrow().as_ref() {
+            positions: ViewRows::new(Rc::new(move |slot| match grouping.borrow().as_ref() {
                 Some(grouped) => grouped.item_at(slot),
                 None => Some(slot),
-            }),
+            })),
             tile_icon_pixels: Rc::new(std::cell::Cell::new(IconSize::LARGE.pixels())),
         };
+        let grid = view.grid();
+        view.imp()
+            .row_model
+            .set(RowModel::new(
+                grid,
+                owners,
+                &registries.positions,
+                glib::clone!(
+                    #[weak]
+                    grid,
+                    #[upgrade_or_default]
+                    move || {
+                        let height = grid.height();
+                        if height <= 0 {
+                            return None;
+                        }
+                        u32::try_from(
+                            ((height / 20 + 2) * i32::try_from(grid.max_columns().min(32)).ok()?).min(512),
+                        )
+                        .ok()
+                    }
+                ),
+            ))
+            .expect("row model initialized once");
         view.imp()
             .registries
             .set(registries)
@@ -285,7 +324,7 @@ impl IconView {
     /// Shows the folder's `items`, or nothing.
     pub(crate) fn set_model(&self, items: Option<&gtk::MultiSelection>) {
         let imp = self.imp();
-        if imp.items.borrow().as_ref() == items && imp.grid.model().is_some() == items.is_some() {
+        if imp.items.borrow().as_ref() == items && self.row_model().shows_items() == items.is_some() {
             return;
         }
         imp.items.replace(items.cloned());
@@ -332,6 +371,7 @@ impl IconView {
             None => Some(position),
         };
         if let Some(slot) = slot {
+            self.row_model().reach(slot);
             self.imp().grid.scroll_to(slot, flags, scroll);
         }
     }
@@ -393,9 +433,13 @@ impl IconView {
             crate::folder_view::details::GROUPED_CLASS,
             grouped.is_some(),
         );
-        match (grouped, items) {
-            (Some(grouped), _) => imp.grid.set_model(Some(&grouped)),
-            (None, items) => imp.grid.set_model(items.as_ref()),
+        let shown = grouped
+            .map(Cast::upcast::<gtk::SelectionModel>)
+            .or_else(|| items.map(Cast::upcast));
+        let rows = self.row_model();
+        rows.show(shown.as_ref());
+        if shown.is_some() && imp.grid.model().is_none() {
+            imp.grid.set_model(Some(rows));
         }
         self.fit_lines();
     }
@@ -534,6 +578,7 @@ impl IconView {
                 return;
             }
         }
+        self.row_model().drop_kept_rows();
         imp.grid.set_factory(Some(&registries.factory(layout)));
         if regroups && imp.group_title.borrow().is_some() && imp.items.borrow().is_some() {
             self.show_model();

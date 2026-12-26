@@ -118,3 +118,12 @@ mod tests {
         assert_eq!(Sandbox::Flatpak.host_root(), Path::new("/run/host"));
     }
 }
+pub(crate) fn host_data_home() -> PathBuf {
+    if !Sandbox::detect().is_flatpak() {
+        return glib::user_data_dir();
+    }
+    env::var_os("HOST_XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .unwrap_or_else(|| glib::home_dir().join(".local/share"))
+}

@@ -20,6 +20,10 @@ pub(crate) const MOUNT_TABLE: &str = "/proc/self/mountinfo";
 /// filesystem type, source and options.
 const FIELD_GROUP_SEPARATOR: &[u8] = b" - ";
 
+/// The position of the folder of the filesystem that is mounted (`/` for
+/// the whole filesystem) among the fields before the separator.
+const ROOT_FIELD: usize = 3;
+
 /// The position of the mount point among the fields before the separator:
 /// mount id, parent id, `major:minor`, root, mount point.
 const MOUNT_POINT_FIELD: usize = 4;
@@ -41,6 +45,9 @@ pub(crate) struct Mount {
     /// for a filesystem on one, an anonymous number for others (Btrfs,
     /// overlays, memory filesystems).
     pub(crate) device: (u32, u32),
+    /// The folder of the filesystem that is mounted: `/` for the whole
+    /// filesystem, another folder for a bind mount of one.
+    pub(crate) root: PathBuf,
     /// Where it is mounted, with the kernel's escapes decoded.
     pub(crate) point: PathBuf,
     /// The filesystem type, such as `ext4` or `fuse.sshfs`.
@@ -107,6 +114,7 @@ fn mount_of_line(line: &[u8]) -> Option<Mount> {
     Some(Mount {
         id,
         device: (major.parse().ok()?, minor.parse().ok()?),
+        root: PathBuf::from(OsString::from_vec(unescape_octal(leading.get(ROOT_FIELD)?))),
         point: PathBuf::from(OsString::from_vec(unescape_octal(escaped))),
         filesystem: String::from_utf8_lossy(&unescape_octal(filesystem)).into_owned(),
         source: unescape_octal(source),
@@ -185,6 +193,7 @@ not a mount line
             Mount {
                 id: 61,
                 device: (0, 52),
+                root: PathBuf::from("/"),
                 point: PathBuf::from("/mnt/nas share"),
                 filesystem: "cifs".into(),
                 source: b"//nas/share".to_vec(),

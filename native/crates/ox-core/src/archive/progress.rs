@@ -44,6 +44,8 @@ impl JobProgress {
                 batch_written: self.bytes_done,
                 batch_size: Some(self.bytes_total),
                 file_started: written == 0,
+                verifying: false,
+                speed_limit_mib: 0,
             }),
             items: self.items(),
             name: Some(last_segment(path).to_owned()),

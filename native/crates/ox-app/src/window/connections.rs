@@ -88,8 +88,10 @@ impl BrowserWindow {
         if let Some(handler) = handlers.clipboard {
             self.clipboard().disconnect(handler);
         }
-        for handler in handlers.volumes {
-            self.volume_monitor().disconnect(handler);
+        if let Some(monitor) = crate::volume_monitor::ready() {
+            for handler in handlers.volumes {
+                monitor.disconnect(handler);
+            }
         }
         for handler in handlers.search_cache {
             self.context().search_cache().disconnect(handler);

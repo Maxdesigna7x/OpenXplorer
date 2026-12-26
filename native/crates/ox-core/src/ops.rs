@@ -91,6 +91,7 @@ mod pasted_file;
 mod progress;
 mod recycle_bin;
 mod recycle_bin_drag;
+mod recycle_bin_storage;
 mod rename;
 mod report;
 mod resolved_transfer;

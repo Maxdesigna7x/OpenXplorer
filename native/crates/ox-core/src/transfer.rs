@@ -30,8 +30,14 @@
 //! | `request` | Validating a run's request: its operation, items and destination folder |
 //! | `batch` | What a run does with each item, and the settings its items share |
 //! | `conflicts` | Skip, Keep both and Replace: the destination name |
+//! | `share_listing` | One listing in place of a question per item on an SMB share |
 //! | `staged_copy` | Staging, publishing and device checks for one copy |
 //! | `copy` | The recursive copy into staging (`_copy`) |
+//! | `options` | [`CopyOptions`]: verifying copies and the copy speed limit |
+//! | `stream_copy` | Copying a file through the engine's own streams, and checking the copy |
+//! | `throttle` | The copy speed limit's token bucket |
+//! | `parallel` | Copying a folder's small files several at a time between local solid-state drives |
+//! | `journal` | The transfer journal that lets a copy the app never finished resume |
 //! | `commit` | Publishing, Replace and reversible replacement |
 //! | `staging` | Removing the engine's own staging (`_discard_stage`) |
 //! | `containment` | Refusing to place a folder inside itself |
@@ -69,22 +75,31 @@ mod commit;
 mod conflicts;
 mod containment;
 mod copy;
+mod deletion_progress;
 mod engine;
 mod error;
+mod gone_drive;
 mod guard;
 mod item_failure;
+mod journal;
 mod labels;
+
 mod limits;
 mod modes;
 mod move_by_copying;
 mod names;
 mod node;
+mod options;
+mod parallel;
 mod relisting;
 mod request;
+mod share_listing;
 mod source_removal;
 mod staged_copy;
 mod staged_name;
 mod staging;
+mod stream_copy;
+mod throttle;
 mod types;
 mod unstorable;
 
@@ -95,17 +110,27 @@ pub(crate) use commit::verify_installation;
 pub use engine::{ElevatedDestination, TransferEngine};
 pub use error::TransferError;
 pub use guard::MAX_DEPTH;
-pub(crate) use guard::{check_write_tree, check_write_tree_reading, nesting_error, SourceChange, Unreadable};
+pub(crate) use guard::{
+    check_write_tree, check_write_tree_reading, nesting_error, SourceChange, Unreadable, WritePreflight,
+};
 pub use item_failure::{FailedItem, FailureAnswer, FailureCause, FailureQuestion};
-pub(crate) use limits::payload_refusal;
+pub use journal::{
+    JournalFolder, JournalRun, ResumePoint, TransferJournal, UnfinishedTransfer, CHECKPOINT_BYTES,
+    MAX_ENTRIES, RESUMABLE_SIZE, SAVE_INTERVAL, TAIL_BLOCK,
+};
+pub(crate) use limits::{mounted_kind, payload_refusal, TreeTotals};
 pub use limits::{storable_name, stores_symbolic_links, FilesystemInfo, FAT_MAX_FILE_SIZE};
 pub(crate) use modes::{secure_local_staging, PRIVATE_DIRECTORY_MODE};
 pub use move_by_copying::{MoveByCopyingItem, MoveByCopyingQuestion};
+
 pub use names::{is_own_backup_name, is_own_staging_name};
-pub use node::{ItemIdentity, Node, NodeFactory, NodeInfo, NodeKind, WriteGuard};
+pub use node::{ItemIdentity, ListedChild, Node, NodeFactory, NodeInfo, NodeKind, WriteGuard};
+pub use options::{CopyOptions, CopyVerify, COPY_SPEED_LIMITS, QUICK_TIME_TOLERANCE};
 pub use request::MAX_ITEMS;
+
 pub(crate) use staged_name::StagedName;
 pub(crate) use staging::{already_removed, clean_staging, STAGING_LEVELS};
+pub use stream_copy::{ReadStream, WriteStream, CHUNK_SIZE};
 pub(crate) use types::progress_fraction;
 pub use types::{
     ByteProgress, ConflictPolicy, ItemCount, Landed, Operation, Progress, ProgressScope, TransferMode,

@@ -23,6 +23,7 @@ mod command_line;
 mod file_dialogs;
 mod requests;
 mod state;
+mod stay_ready;
 pub(crate) use state::startup_location;
 
 use gtk::prelude::*;
@@ -112,7 +113,7 @@ mod imp {
     use ox_core::settings::Settings;
 
     use super::file_dialogs::{self, ChooserRoute};
-    use super::{AppState, Launch};
+    use super::{stay_ready, AppState, Launch};
 
     /// Private state of [`super::Application`].
     #[derive(Debug, Default)]
@@ -183,6 +184,7 @@ mod imp {
                 super::sweep_archive_copies_at_start();
                 super::auto_mount::schedule_cloud_mounts();
                 if let Some(state) = self.state.get() {
+                    stay_ready::follow(app.upcast_ref(), state.context());
                     state.check_for_updates_soon(app.upcast_ref());
                 }
             }

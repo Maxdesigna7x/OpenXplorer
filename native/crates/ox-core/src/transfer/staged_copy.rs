@@ -10,6 +10,10 @@
 //!   Local and network destinations get a private staging folder (created
 //!   exclusively with `create_directory`, owner-only when local) holding
 //!   `payload`.
+//! - XFER-001: a single file going to an SMB share is itself built under
+//!   that hidden name beside its final one, then renamed: the private
+//!   folder would cost twice the round trips of the file. The name is
+//!   created exclusively, so it is the engine's own from then on.
 //! - XFER-021: device destinations (MTP) build the item itself under a
 //!   hidden sibling name and publish it with a same-folder rename (MTP
 //!   `SetObjectPropValue`). Uploads therefore never need MTP `MoveObject`,
@@ -26,6 +30,12 @@
 //!   name exists, grants no right to delete anything.
 //! - XFER-001: the staging stays private in messages too. An error names
 //!   the final item, never the staging it was built in.
+//! - A run that resumes an interrupted one takes the interrupted item's
+//!   private folder back ([`ResumePoint`]) only while it is a folder under
+//!   the same staging name and, locally, the very folder the engine made;
+//!   from then on it is this item's staging, removed like any other on a
+//!   failure. Every new private folder is recorded in the run's transfer
+//!   journal, so a crash leaves it to resume or discard.
 
 use std::ffi::{OsStr, OsString};
 
@@ -35,19 +45,22 @@ use super::copy::Copier;
 use super::engine::SharedAccounting;
 use super::error::TransferError;
 use super::item_failure::ItemFailures;
+use super::journal::{ResumePoint, TransferJournal};
 use super::modes::{secure_local_staging, DirectoryModes};
 use super::names::{child_node, staging_name, PAYLOAD_NAME};
-use super::node::{ItemIdentity, Node, NodeKind, WriteGuard};
+use super::node::{ItemIdentity, Node, NodeInfo, NodeKind, WriteGuard};
+use super::options::Copying;
+use super::parallel::{copy_workers, Workers};
 use super::source_removal::CopiedItem;
 use super::staged_name::StagedName;
-use super::staging::StagingPlace;
+use super::staging::{clean_staging, StagingPlace};
 use super::types::{ConflictPolicy, Progress};
 use super::unstorable::Unstorable;
 
 /// Staging the engine created for one item.
 pub(crate) enum Stage {
     /// The item itself under a hidden name beside its final name (device
-    /// uploads).
+    /// uploads, and single files on a share).
     Sibling(Box<dyn Node>),
     /// A private folder holding the item: `payload`, or the source's own
     /// name for a copy within one device.
@@ -86,6 +99,13 @@ pub(crate) struct ItemStaging {
     /// The local staging folder the engine created, recorded when it was
     /// made private; `None` for remote and device staging.
     pub(crate) created: Option<ItemIdentity>,
+    /// Who the published item is, by device and inode, recorded before it
+    /// was published and carried across publication: the staged item,
+    /// which a rename keeps, and with Replace the folder it was merged
+    /// into. A move by copying writes out only that item before it removes
+    /// the original ([`Node::flush`]). Empty where the backend reports no
+    /// identity.
+    pub(crate) published: Vec<ItemIdentity>,
 }
 
 impl ItemStaging {
@@ -113,6 +133,8 @@ enum Layout {
     Payload,
     /// The item itself under a hidden sibling name: device uploads.
     Sibling,
+    /// The file itself under a hidden sibling name, on a share.
+    FileOnShare,
     /// The source's own name inside a private folder: a file copy within
     /// one device, where MTP `CopyObject` keeps the source name.
     SameDeviceCopy,
@@ -125,6 +147,8 @@ pub(crate) struct StagedCopy<'a> {
     pub(crate) source: &'a dyn Node,
     /// What `source` is, inspected without following links.
     pub(crate) source_kind: NodeKind,
+    /// What else that inspection, made just before, said of `source`.
+    pub(crate) source_info: &'a NodeInfo,
     /// The folder the copy is published in.
     pub(crate) destination_folder: &'a dyn Node,
     /// The final name, chosen by the conflict policy.
@@ -150,9 +174,16 @@ pub(crate) struct StagedCopy<'a> {
     /// The run's accounting, which a retried entry takes its bytes back
     /// from.
     pub(crate) accounting: &'a SharedAccounting,
+    /// How files are copied and checked, and the run's speed limit.
+    pub(crate) copying: &'a Copying,
     /// Receives every copied source item below `source` when the copy
     /// finishes a move (XFER-013); `None` for a plain copy.
     pub(crate) copied: Option<&'a mut Vec<CopiedItem>>,
+    /// Records the staging, and a big file's checkpoints, when the run
+    /// keeps a transfer journal.
+    pub(crate) journal: Option<&'a TransferJournal>,
+    /// The item an interrupted run was copying, when this run resumes it.
+    pub(crate) resume: Option<&'a ResumePoint>,
 }
 
 impl StagedCopy<'_> {
@@ -164,8 +195,15 @@ impl StagedCopy<'_> {
     ///
     /// Any failure while staging, publishing or verifying. Nothing is
     /// visible under the final name unless publishing succeeded.
-    pub(crate) fn run(mut self, staging: &mut ItemStaging) -> Result<(), TransferError> {
-        let stage_name = staging_name()?;
+    ///
+    /// Returns whether Replace overwrote or merged into an item that was
+    /// there when the copy was published.
+    pub(crate) fn run(mut self, staging: &mut ItemStaging) -> Result<bool, TransferError> {
+        let resumed = self.resumable_staging()?;
+        let stage_name = match &resumed {
+            Some(folder) => folder.display_name(),
+            None => staging_name()?,
+        };
         let folder = self.destination_folder.child(OsStr::new(&stage_name));
         // Only a private folder holds the item under a name of its own; a
         // device builds the item itself as the staging, so its first
@@ -173,29 +211,60 @@ impl StagedCopy<'_> {
         let inner_names = match self.layout() {
             Layout::Payload => vec![OsString::from(PAYLOAD_NAME)],
             Layout::SameDeviceCopy => vec![self.source.name(), self.destination.name()],
-            Layout::Sibling => Vec::new(),
+            Layout::Sibling | Layout::FileOnShare => Vec::new(),
         };
         let inner: Vec<String> = inner_names
             .iter()
             .flat_map(|inner| spellings(folder.as_ref(), inner))
             .collect();
         let name = StagedName::new(&stage_name, &inner, &self.destination.display_name());
-        self.build_and_publish(&name, staging)
+        self.build_and_publish(&name, staging, resumed)
             .map_err(|error| name.apply(error))
     }
 
-    /// [`Self::run`] with the staging named `name`.
+    /// The private folder an interrupted run left for this item, when
+    /// this run resumes it and may take it over: a payload copy into the
+    /// same folder, and the folder is still a folder under its staging
+    /// name and, where its identity was recorded, the very folder the
+    /// engine made. Anything else is copied into new staging, and the old
+    /// one is left for the resumed run's caller to clean up.
+    fn resumable_staging(&self) -> Result<Option<Box<dyn Node>>, TransferError> {
+        let Some(point) = self.resume.filter(|_| self.layout() == Layout::Payload) else {
+            return Ok(None);
+        };
+        let Some(folder) = point.staging_for(self.source, self.destination_folder) else {
+            return Ok(None);
+        };
+        let info = match folder.info(Some(self.cancel)) {
+            Ok(info) => info,
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(_) => return Ok(None),
+        };
+        let same_folder = match point.staging_identity() {
+            Some(recorded) => info.identity == Some(recorded),
+            None => true,
+        };
+        Ok((info.kind == NodeKind::Directory && same_folder).then_some(folder))
+    }
+
+    /// [`Self::run`] with the staging named `name`, taking over the
+    /// `resumed` private folder of an interrupted run when there is one.
     fn build_and_publish(
         &mut self,
         name: &StagedName,
         staging: &mut ItemStaging,
-    ) -> Result<(), TransferError> {
+        resumed: Option<Box<dyn Node>>,
+    ) -> Result<bool, TransferError> {
         let mut modes = DirectoryModes::default();
         staging.place = StagingPlace::of(self.destination_folder);
         let layout = self.layout();
-        match layout {
-            Layout::Sibling => self.build_sibling(name, &mut modes, staging)?,
-            Layout::Payload | Layout::SameDeviceCopy => {
+        if layout == Layout::FileOnShare {
+            staging.place = StagingPlace::BesideOnShare;
+        }
+        match (layout, resumed) {
+            (Layout::Payload, Some(folder)) => self.build_resumed(folder, name, &mut modes, staging)?,
+            (Layout::Sibling | Layout::FileOnShare, _) => self.build_sibling(name, &mut modes, staging)?,
+            (Layout::Payload | Layout::SameDeviceCopy, _) => {
                 self.build_in_folder(name, layout, &mut modes, staging)?;
             }
         }
@@ -207,29 +276,34 @@ impl StagedCopy<'_> {
                 "The copy was not staged. Nothing was published.",
             ))
         })?;
-        self.publish(stage, &mut modes)
+        let published = self.identities_to_publish(stage);
+        let replaced = self
+            .publish(stage, &mut modes)
             .map_err(|error| explain_publish_error(error, layout))?;
+        staging.published = published;
         if staging.place == StagingPlace::Device {
             // XFER-021: a device's success report is not proof.
             verify_device_publication(stage, self.destination)?;
-            if matches!(stage, Stage::Sibling(_)) {
-                // The staged item now is the published item: nothing is
-                // left to clean up.
-                staging.stage = None;
-            }
         }
-        Ok(())
+        if matches!(stage, Stage::Sibling(_)) {
+            // The staged item now is the published item: nothing is left
+            // to clean up.
+            staging.stage = None;
+        }
+        Ok(replaced)
     }
 
     /// Where this copy is built: a same-device file copy must follow MTP
-    /// `CopyObject`, other device copies stage beside the final name, and
-    /// everything else uses a private folder.
+    /// `CopyObject`, other device copies and single files on a share stage
+    /// beside the final name, and everything else uses a private folder.
     fn layout(&self) -> Layout {
         let is_file = self.source_kind != NodeKind::Directory;
         if is_file && self.source.native_copy_keeps_name(self.destination_folder) {
             Layout::SameDeviceCopy
         } else if self.destination_folder.has_sibling_staging() {
             Layout::Sibling
+        } else if self.source_kind == NodeKind::File && self.destination_folder.is_on_share() {
+            Layout::FileOnShare
         } else {
             Layout::Payload
         }
@@ -245,17 +319,25 @@ impl StagedCopy<'_> {
     ) -> Result<(), TransferError> {
         let staged_item = child_node(self.destination_folder, name.stage())?;
         // Nothing can exist under a fresh random name unless another program
-        // created it, and then it is not ours to use or remove.
-        if staged_item.exists(Some(self.cancel)) {
+        // created it, and then it is not ours to use or remove. A share
+        // refuses to create a taken name in the same step.
+        if !self.destination_folder.is_on_share() && staged_item.exists(Some(self.cancel)) {
             return Err(TransferError::failed(crate::i18n::gettext(
                 "Could not reserve a private staging name. Nothing was changed.",
             )));
         }
-        let mut copier = Copier::new(self.cancel, name, modes, &mut *self.unstorable, &mut *self.emit)
-            .accounting(self.accounting)
-            .recording(self.copied.as_deref_mut())
-            .asking(&mut *self.failures)
-            .guarded(self.guard, staged_item.as_ref(), self.destination);
+        let mut copier = Copier::new(
+            self.cancel,
+            name,
+            modes,
+            &mut *self.unstorable,
+            &mut *self.emit,
+            self.copying,
+        )
+        .accounting(self.accounting)
+        .recording(self.copied.as_deref_mut())
+        .asking(&mut *self.failures)
+        .guarded(self.guard, staged_item.as_ref(), self.destination);
         if self.source_kind == NodeKind::Directory {
             // XFER-002: a failed exclusive folder creation grants no right to
             // clean up this path.
@@ -265,7 +347,13 @@ impl StagedCopy<'_> {
         }
         // Recorded before copying, so a failed or cancelled upload is removed.
         let stage = staging.stage.insert(Stage::Sibling(staged_item));
-        let uploaded = copier.copy(self.source, stage.item(), 0);
+        if let Some(journal) = self
+            .journal
+            .filter(|_| staging.place == StagingPlace::BesideOnShare)
+        {
+            journal.staging_created(stage.root(), None);
+        }
+        let uploaded = copier.copy_selected(self.source, self.source_info, stage.item());
         if matches!(uploaded, Err(TransferError::Exists(_))) {
             // XFER-002: the copy never overwrites, so another program took
             // the name after the check above, and its item must survive
@@ -300,16 +388,100 @@ impl StagedCopy<'_> {
         // XFER-004: the folder that was made private is the only one cleanup
         // may empty.
         staging.created = secure_local_staging(stage.root())?;
-        let mut copier = Copier::new(self.cancel, name, modes, &mut *self.unstorable, &mut *self.emit)
-            .accounting(self.accounting)
-            .recording(self.copied.as_deref_mut())
-            .asking(&mut *self.failures)
-            .guarded(self.guard, stage.item(), self.destination);
-        copier.copy(self.source, stage.item(), 0)?;
+        let workers = self.workers(layout);
+        if let Some(journal) = self.journal {
+            journal.staging_created(stage.root(), staging.created);
+        }
+        let mut copier = Copier::new(
+            self.cancel,
+            name,
+            modes,
+            &mut *self.unstorable,
+            &mut *self.emit,
+            self.copying,
+        )
+        .accounting(self.accounting)
+        .recording(self.copied.as_deref_mut())
+        .asking(&mut *self.failures)
+        .guarded(self.guard, stage.item(), self.destination)
+        .parallel(workers)
+        .journaled(self.journal);
+        copier.copy_selected(self.source, self.source_info, stage.item())?;
         if layout == Layout::SameDeviceCopy {
             self.rename_device_copy(stage)?;
         }
         Ok(())
+    }
+
+    /// Takes over `folder`, the private folder an interrupted run left for
+    /// this item, and builds the item in it: a big file continues from its
+    /// checkpoint where everything still matches, anything else is copied
+    /// again from its start.
+    fn build_resumed(
+        &mut self,
+        folder: Box<dyn Node>,
+        name: &StagedName,
+        modes: &mut DirectoryModes,
+        staging: &mut ItemStaging,
+    ) -> Result<(), TransferError> {
+        let item = child_node(folder.as_ref(), OsStr::new(PAYLOAD_NAME))?;
+        let Some(point) = self.resume else {
+            return Err(TransferError::failed(crate::i18n::gettext(
+                "The copy was not staged. Nothing was published.",
+            )));
+        };
+        let identity = secure_local_staging(folder.as_ref())?;
+        // XFER-002: only the folder the engine made is ever taken over, and
+        // so removed on a failure.
+        if point
+            .staging_identity()
+            .is_some_and(|recorded| identity != Some(recorded))
+        {
+            return Err(TransferError::failed(crate::i18n::gettext(
+                "The staging folder of the interrupted copy was replaced, so it was not used. Nothing \
+                 was published.",
+            )));
+        }
+        point.adopt();
+        let stage = staging.stage.insert(Stage::Folder { folder, item });
+        staging.created = identity;
+        if let Some(journal) = self.journal {
+            journal.staging_created(stage.root(), staging.created);
+        }
+        let resume = point.file().filter(|_| self.source_kind == NodeKind::File);
+        // A folder copied again from its start is copied as a new one is.
+        let workers = self.workers(Layout::Payload);
+        let mut copier = Copier::new(
+            self.cancel,
+            name,
+            modes,
+            &mut *self.unstorable,
+            &mut *self.emit,
+            self.copying,
+        )
+        .accounting(self.accounting)
+        .recording(self.copied.as_deref_mut())
+        .asking(&mut *self.failures)
+        .guarded(self.guard, stage.item(), self.destination)
+        .parallel(workers)
+        .journaled(self.journal)
+        .resuming(resume);
+        if resume.is_none() {
+            // Nothing to continue: what the interrupted run copied goes.
+            remove_partial_payload(stage.item())?;
+        }
+        copier.copy(self.source, stage.item(), 0)
+    }
+
+    /// Keep device staging and moves over SMB on the serial path.
+    fn workers(&self, layout: Layout) -> Workers {
+        if layout == Layout::Payload && self.source_kind == NodeKind::Directory {
+            let workers = copy_workers(self.copying, self.source, self.destination_folder);
+            if workers != Workers::Smb || self.copied.is_none() {
+                return workers;
+            }
+        }
+        Workers::Fixed(1)
     }
 
     /// Checks where a same-device copy landed and gives it its final name
@@ -335,11 +507,35 @@ impl StagedCopy<'_> {
         Ok(())
     }
 
+    /// Who the item at the final name will be once `stage` is published,
+    /// read before it is: the staged item, which the rename keeps, and
+    /// with Replace a folder already there, which a staged folder is
+    /// merged into ([`ItemStaging::published`]).
+    fn identities_to_publish(&self, stage: &Stage) -> Vec<ItemIdentity> {
+        // Only a local item is written out by who it is (`Node::flush`).
+        if self.destination_folder.is_on_share() {
+            return Vec::new();
+        }
+        let staged = stage.item().info(Some(self.cancel)).ok();
+        let merged_into = (self.policy == ConflictPolicy::Replace)
+            .then(|| self.destination.info(Some(self.cancel)).ok())
+            .flatten()
+            .filter(|info| info.kind == NodeKind::Directory);
+        staged
+            .into_iter()
+            .chain(merged_into)
+            .filter_map(|info| info.identity)
+            .collect()
+    }
+
     /// XFER-001: installs the completed item under its final name with a
     /// native rename in the destination folder. Replace is only reached
     /// after the user explicitly chose it; every other policy keeps the
     /// no-overwrite race guard (XFER-007).
-    fn publish(&self, stage: &Stage, modes: &mut DirectoryModes) -> Result<(), TransferError> {
+    ///
+    /// Returns whether Replace overwrote or merged into an item that was
+    /// there ([`commit_replace`]).
+    fn publish(&self, stage: &Stage, modes: &mut DirectoryModes) -> Result<bool, TransferError> {
         if self.policy == ConflictPolicy::Replace {
             commit_replace(
                 stage.item(),
@@ -350,8 +546,18 @@ impl StagedCopy<'_> {
                 self.merge_check,
             )
         } else {
-            publish_staged(stage.item(), self.destination, modes, self.cancel)
+            publish_staged(stage.item(), self.destination, modes, self.cancel).map(|()| false)
         }
+    }
+}
+
+/// Removes what an interrupted run copied to `payload` in the staging
+/// this run took over; nothing to do when there is none.
+fn remove_partial_payload(payload: &dyn Node) -> Result<(), TransferError> {
+    match payload.info(None) {
+        Ok(_) => clean_staging(payload),
+        Err(error) if error.is_not_found() => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

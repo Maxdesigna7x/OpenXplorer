@@ -253,6 +253,8 @@ fn the_progress_windows_details_are_captured_light_and_dark() {
                     batch_written: step * size / 100,
                     batch_size: Some(size),
                     file_started: false,
+                    verifying: false,
+                    speed_limit_mib: 0,
                 }),
                 items: Some(ox_core::transfer::ItemCount { done: 0, total: 1 }),
                 name: Some("Notes 2.txt".to_owned()),

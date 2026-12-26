@@ -7,11 +7,16 @@
 //! while cloud drives connect in the background and become ready before the
 //! user clicks them.
 
+#[cfg(not(test))]
 use std::cell::RefCell;
+#[cfg(not(test))]
 use std::collections::HashSet;
+#[cfg(not(test))]
 use std::rc::Rc;
 
+#[cfg(not(test))]
 use gtk::prelude::*;
+#[cfg(not(test))]
 use gtk::{gio, glib};
 
 /// Returns `true` when `uri` belongs to a cloud volume that should be mounted
@@ -38,19 +43,20 @@ pub(super) fn schedule_cloud_mounts() {
             return;
         }
         glib::idle_add_local_once(|| {
-            let monitor = gio::VolumeMonitor::get();
-            let attempted: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
+            crate::volume_monitor::when_ready(|monitor| {
+                let attempted: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
 
-            for volume in monitor.volumes() {
-                try_mount_cloud_volume(&volume, &attempted);
-            }
+                for volume in monitor.volumes() {
+                    try_mount_cloud_volume(&volume, &attempted);
+                }
 
-            // GOA may announce cloud volumes asynchronously shortly after the
-            // volume monitor initializes; catch those once as well.
-            let attempted_added = Rc::clone(&attempted);
-            monitor.connect_volume_added(move |_monitor, volume| {
-                try_mount_cloud_volume(volume, &attempted_added);
-            });
+                // GOA may announce cloud volumes asynchronously shortly after the
+                // volume monitor initializes; catch those once as well.
+                let attempted_added = Rc::clone(&attempted);
+                monitor.connect_volume_added(move |_monitor, volume| {
+                    try_mount_cloud_volume(volume, &attempted_added);
+                });
+            })
         });
     }
 }
@@ -86,6 +92,7 @@ fn try_mount_cloud_volume(volume: &gio::Volume, attempted: &Rc<RefCell<HashSet<S
 
 /// A mount operation that aborts any interactive prompt instead of blocking or
 /// displaying a modal authentication dialog during background startup mount.
+#[cfg(not(test))]
 fn silent_mount_operation() -> gio::MountOperation {
     let operation = gio::MountOperation::new();
     operation.connect_ask_password(|op, _, _, _, _| {

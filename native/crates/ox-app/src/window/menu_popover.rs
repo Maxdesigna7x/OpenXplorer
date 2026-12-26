@@ -124,6 +124,7 @@ mod imp {
         pub(super) list: OnceCell<gtk::ListBox>,
         /// What the rows show, dividers included.
         pub(super) entries: RefCell<Vec<MenuEntry>>,
+        pub(super) stale: Cell<bool>,
         /// What the strip's buttons run; the strip shows only in the
         /// compact style.
         pub(super) strip_items: RefCell<Vec<MenuItem>>,
@@ -204,7 +205,6 @@ mod imp {
             // A submenu gets the keyboard from the row that opened it,
             // and only when the keyboard opened it.
             popover.connect_show(|popover| {
-                popover.redraw();
                 // GTK moves the keyboard into a menu that holds the
                 // pointer (autohide) itself; a top-level menu without that
                 // grab, as the command bar's (command_bar/menu_group.rs),
@@ -230,6 +230,7 @@ mod imp {
 
     impl WidgetImpl for MenuPopover {
         fn show(&self) {
+            self.obj().redraw();
             // Before GTK places the menu, so it is placed at its full size.
             self.obj().open_below_button_again();
             self.obj().fit_to_monitor();
@@ -521,6 +522,10 @@ impl MenuPopover {
     /// it again, so it takes it back here: on the row at the same place,
     /// else the first item that can be chosen.
     fn redraw_keeping_the_keyboard(&self) {
+        if !self.is_visible() {
+            self.imp().stale.set(true);
+            return;
+        }
         let focus = self.root().and_then(|root| root.focus());
         let had_keyboard = self.is_mapped() && focus.as_ref().is_some_and(|focus| focus.is_ancestor(self));
         let place = focus
@@ -664,6 +669,7 @@ impl MenuPopover {
     /// Rebuilds the strip and the rows, reading each action's state for
     /// its check mark and whether it is enabled.
     fn redraw(&self) {
+        self.imp().stale.set(false);
         // A submenu opens from a row, which is about to go.
         self.close_submenu();
         self.redraw_strip();
