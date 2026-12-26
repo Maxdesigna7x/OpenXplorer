@@ -238,10 +238,28 @@ fn show_infotip_below(cell: &gtk::Widget, raw_text: &str) {
         .autohide(false)
         .has_arrow(false)
         .can_focus(false)
-        .can_target(false)
+        .can_target(true)
         .position(position)
         .css_classes(["ox-infotip"])
         .build();
+    // Forward wheel scroll over the popover directly to the enclosing
+    // ScrolledWindow and dismiss the infotip so scrolling never stalls.
+    let scroller = enclosing_viewport(cell)
+        .and_then(|v| v.downcast::<gtk::ScrolledWindow>().ok())
+        .map(|sw| sw.downgrade());
+    let pop_scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    pop_scroll.connect_scroll(move |_, _, dy| {
+        hide_infotip();
+        if let Some(sw) = scroller.as_ref().and_then(gtk::glib::WeakRef::upgrade) {
+            let adj = sw.vadjustment();
+            let step = (adj.step_increment().max(48.0)) * 2.0;
+            let next = (adj.value() + dy * step)
+                .clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower()));
+            adj.set_value(next);
+        }
+        gtk::glib::Propagation::Stop
+    });
+    popover.add_controller(pop_scroll);
     popover.set_parent(cell);
     popover.set_pointing_to(Some(&point));
     popover.popup();
@@ -277,6 +295,15 @@ pub(crate) fn show_row_tooltip(
             .build();
         click.connect_pressed(|_, _, _, _| hide_infotip());
         cell.add_controller(click);
+        let cell_scroll = gtk::EventControllerScroll::builder()
+            .flags(gtk::EventControllerScrollFlags::BOTH_AXES)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        cell_scroll.connect_scroll(|_, _, _| {
+            hide_infotip();
+            gtk::glib::Propagation::Proceed
+        });
+        cell.add_controller(cell_scroll);
         cell.connect_unmap(|cell| {
             ACTIVE_INFOTIP.with(|slot| {
                 let matches = slot

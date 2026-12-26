@@ -209,6 +209,9 @@ impl FileCell {
             if imp.custom_icon.is_visible() {
                 imp.custom_icon.set_visible(false);
             }
+            if !imp.image.is_visible() {
+                imp.image.set_visible(true);
+            }
             if (imp.image.opacity() - 1.0).abs() > f64::EPSILON {
                 imp.image.set_opacity(1.0);
             }

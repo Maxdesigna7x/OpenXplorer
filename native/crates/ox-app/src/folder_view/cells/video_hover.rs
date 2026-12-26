@@ -113,8 +113,13 @@ fn teardown(mut active: ActivePreview) {
         let imp = cell.imp();
         imp.icon_frame.remove_overlay(&frame);
         imp.custom_icon.set_opacity(1.0);
-        imp.image
-            .set_opacity(if imp.custom_icon.is_visible() { 0.0 } else { 1.0 });
+        if imp.is_tile.get() {
+            imp.image.set_visible(!imp.custom_icon.is_visible());
+            imp.image.set_opacity(1.0);
+        } else {
+            imp.image
+                .set_opacity(if imp.custom_icon.is_visible() { 0.0 } else { 1.0 });
+        }
     }
     // Defer GStreamer pipeline teardown until the current GTK/GStreamer
     // callback stack has unwound so rapid pointer leave/enter never races
@@ -178,13 +183,22 @@ fn preview_frame(stream: &gtk::MediaFile, aspect: f64, edge: i32) -> gtk::Aspect
     // Keep the shorter side at least one pixel wide.
     #[allow(clippy::cast_possible_truncation)]
     let ratio = aspect.clamp(1.0 / f64::from(edge), f64::from(edge)) as f32;
+    let (fw, fh) = if aspect >= 1.0 {
+        #[allow(clippy::cast_possible_truncation)]
+        let h = (f64::from(edge) / aspect).round() as i32;
+        (edge, h.clamp(1, edge))
+    } else {
+        #[allow(clippy::cast_possible_truncation)]
+        let w = (f64::from(edge) * aspect).round() as i32;
+        (w.clamp(1, edge), edge)
+    };
     gtk::AspectFrame::builder()
         .obey_child(false)
         .ratio(ratio)
         .xalign(0.5)
         .yalign(1.0)
-        .width_request(edge)
-        .height_request(edge)
+        .width_request(fw)
+        .height_request(fh)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::End)
         .can_target(false)

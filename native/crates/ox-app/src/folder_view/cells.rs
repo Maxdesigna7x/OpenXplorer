@@ -333,6 +333,7 @@ mod imp {
             self.custom_icon.set_content_fit(gtk::ContentFit::Contain);
             self.custom_icon.set_visible(false);
             self.icon_frame.add_overlay(&self.custom_icon);
+            self.icon_frame.set_measure_overlay(&self.custom_icon, true);
             cell.append(&self.icon_frame);
             cell.append(&self.label);
         }
@@ -401,13 +402,14 @@ impl FileCell {
         let imp = self.imp();
         if imp.is_tile.get() {
             self.fit_custom_icon_for_tile(paintable.upcast_ref());
+            imp.image.set_visible(false);
         } else {
             let size = imp.icon_size.get();
             imp.custom_icon.set_size_request(size, size);
+            imp.image.set_opacity(0.0);
         }
         imp.custom_icon.set_paintable(Some(paintable));
         imp.custom_icon.set_visible(true);
-        imp.image.set_opacity(0.0);
     }
 
     /// Sizes `custom_icon` to the fitted `(w, h)` of `paintable` within the
@@ -819,7 +821,7 @@ impl FileCell {
     fn lay_out_as_tile(&self) {
         self.set_orientation(gtk::Orientation::Vertical);
         self.set_spacing(TILE_ICON_GAP);
-        self.set_valign(gtk::Align::Start);
+        self.set_valign(gtk::Align::End);
         // The check box sits in the tile's top left corner, as Explorer's:
         // the frame spans the tile, and the icon stays centred in it at its
         // own size, so nothing moves.

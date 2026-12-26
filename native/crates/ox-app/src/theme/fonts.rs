@@ -454,17 +454,14 @@ fn menu_rules(scale: f64) -> String {
 /// next row, a 1-pixel margin on each side (style.css).
 const TILE_VERTICAL_CHROME: i32 = 12 + 12 + 1 + 1;
 
-/// A tile's size for icons of `icon_size` at `text_size`. Its height fills
-/// the cell less the padding and the gap. Its width comes from the column
+/// A tile's size for icons of `icon_size`. Its width comes from the column
 /// the window sets (`CellSize::columns_in` in `folder_view/grid.rs`), so the
-/// minimum is only the icon, which lets GTK use every column the window
-/// asks for.
-fn tile_rule(icon_size: IconSize, text_size: TextSize) -> String {
-    let cell = grid::cell_size(icon_size, text_size);
-    let height = cell.height - TILE_VERTICAL_CHROME;
+/// minimum is only the icon; height is left natural so rows of widescreen
+/// thumbnails shrink cleanly to their fitted height + label.
+fn tile_rule(icon_size: IconSize, _text_size: TextSize) -> String {
     let width = icon_size.pixels();
     let class = icon_size.css_class();
-    format!("gridview.files.{class} > child {{ min-width: {width}px; min-height: {height}px; }}")
+    format!("gridview.files.{class} > child {{ min-width: {width}px; }}")
 }
 
 /// The height of the List layout's items at `text_size`
@@ -596,8 +593,8 @@ mod tests {
         assert!(css.contains("window.ox { font-size: 13px; }"));
         assert!(css.contains(".statusbar { font-size: 11px; }"));
         assert!(css.contains("columnview.files > listview > row { min-height: 30px; }"));
-        assert!(css.contains("gridview.files.icons-large > child { min-width: 96px; min-height: 144px; }"));
-        assert!(css.contains("gridview.files.icons-56 > child { min-width: 56px; min-height: 104px; }"));
+        assert!(css.contains("gridview.files.icons-large > child { min-width: 96px; }"));
+        assert!(css.contains("gridview.files.icons-56 > child { min-width: 56px; }"));
         assert!(
             css.contains("gridview.files.tiles > child > .item-cell:not(.group-slot) { min-height: 53px; }")
         );
