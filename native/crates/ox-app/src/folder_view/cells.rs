@@ -31,7 +31,7 @@ pub(crate) use cell_owners::{CellOwners, ShownRow, ViewRows};
 pub(crate) use custom_icon::{forget_own_pictures, icon_texture, CustomIcon, CUSTOM_ICON, CUSTOM_ICON_NAME};
 pub(crate) use expander::connect_expanders;
 pub(crate) use folder_picture::{folder_picture_of, FolderPicture, FOLDER_PICTURE};
-pub(crate) use row_tooltip::{show_row_tooltip, CellTooltip, RowTooltip, TooltipCell};
+pub(crate) use row_tooltip::{hide_infotip, show_row_tooltip, CellTooltip, RowTooltip, TooltipCell};
 pub(crate) use video_hover::stop_active_video_preview;
 
 use crate::folder_view::grid::{GroupSlot, SlotKind};

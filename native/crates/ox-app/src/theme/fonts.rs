@@ -6,7 +6,7 @@
 //! no variables, so this module generates those rules for the chosen size
 //! from one table of base sizes (the values in `v2.0.0:desktop/ui/style.css`).
 
-use crate::folder_view::grid::{self, IconSize};
+use crate::folder_view::grid::IconSize;
 use crate::folder_view::icon_size::{
     compact_density_details_row, compact_density_heading_row, compact_density_line,
     compact_density_tiles_row, compact_row, content_row, group_heading_row, tiles_cell,
@@ -448,11 +448,6 @@ fn menu_rules(scale: f64) -> String {
          popover.ox-menu list.address-suggestions > row {{ min-height: {suggestion_row:.0}px; }}"
     )
 }
-
-/// Vertical pixels of a tile's cell outside its content box: 12 pixels
-/// of padding above and below (`.file-tile`) and the 2-pixel gap to the
-/// next row, a 1-pixel margin on each side (style.css).
-const TILE_VERTICAL_CHROME: i32 = 12 + 12 + 1 + 1;
 
 /// A tile's size for icons of `icon_size`. Its width comes from the column
 /// the window sets (`CellSize::columns_in` in `folder_view/grid.rs`), so the

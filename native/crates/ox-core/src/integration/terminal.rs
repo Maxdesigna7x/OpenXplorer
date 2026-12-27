@@ -33,7 +33,7 @@ pub use emulator::{find_terminal, ExecutableSearch, Terminal, TerminalKind, SYST
 pub use error::TerminalError;
 pub(crate) use launch::INHERITED_TERMINAL_VARIABLES;
 pub use launch::{launch_terminal, terminal_arguments, LaunchedTerminal};
-pub use preference::{desktop_terminal, DesktopTerminalConfig};
+pub use preference::{preferred_terminal, DesktopTerminalConfig, PreferredTerminal};
 
 use super::sandbox::Sandbox;
 use super::worker::on_worker;
@@ -68,8 +68,18 @@ where
             }
             return launch::open_local(&prepared, std::path::Path::new(path));
         }
-        let preferred = desktop_terminal(&DesktopTerminalConfig::of_session());
-        let terminal = find_terminal(&ExecutableSearch::for_sandbox(sandbox).preferring(preferred))?;
+        let preferred = preferred_terminal(&DesktopTerminalConfig::of_session());
+        if let (Sandbox::Host, Some(PreferredTerminal::Custom(path))) = (sandbox, &preferred) {
+            if cancel.is_cancelled() {
+                return Err(TerminalError::Cancelled);
+            }
+            return launch::open_local(&prepared, path);
+        }
+        let known = match preferred {
+            Some(PreferredTerminal::Known(kind)) => Some(kind),
+            _ => None,
+        };
+        let terminal = find_terminal(&ExecutableSearch::for_sandbox(sandbox).preferring(known))?;
         if cancel.is_cancelled() {
             return Err(TerminalError::Cancelled);
         }

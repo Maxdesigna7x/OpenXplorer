@@ -12,9 +12,11 @@
 //! text is worked out when the tooltip is asked for, from the item the
 //! cell shows then and whether the window searches then.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
+use gtk::glib;
 use gtk::prelude::*;
 use ox_core::format;
 use ox_core::i18n::format_message;
@@ -96,28 +98,232 @@ pub(crate) enum TooltipCell {
 const MAX_INFOTIP_NAME_CHARS: usize = 42;
 /// Fixed display width (in characters) of the infotip popover label.
 const INFOTIP_WIDTH_CHARS: i32 = 34;
+/// How long the pointer must rest on an item before its infotip appears,
+/// preventing instant popups while sweeping across items.
+const INFOTIP_HOVER_DELAY: Duration = Duration::from_millis(650);
 
 struct ActiveInfotip {
     popover: gtk::Popover,
-    anchor: gtk::glib::WeakRef<gtk::Widget>,
+    anchor: glib::WeakRef<gtk::Widget>,
     text: String,
 }
 
+struct PendingInfotip {
+    token: u64,
+    anchor: glib::WeakRef<gtk::Widget>,
+    timer: glib::SourceId,
+}
+
 thread_local! {
+    /// Monotonic token for cancelling stale hover timers.
+    static NEXT_INFOTIP_TOKEN: Cell<u64> = const { Cell::new(1) };
+    /// Pending hover timer waiting before showing an item's infotip.
+    static PENDING_INFOTIP: RefCell<Option<PendingInfotip>> = const { RefCell::new(None) };
+    /// Currently hovered item cell (cleared on leave / focus loss).
+    static HOVERED_CELL: RefCell<Option<glib::WeakRef<gtk::Widget>>> = const { RefCell::new(None) };
     /// Active item infotip popover positioned directly below the hovered item
     /// (or flipped above when near the bottom of the app view) so it never
     /// covers the item's icon or filename and never redraws on every frame.
     static ACTIVE_INFOTIP: RefCell<Option<ActiveInfotip>> = const { RefCell::new(None) };
+    /// Windows that already have top-level infotip dismissal guards installed.
+    static GUARDED_WINDOWS: RefCell<Vec<glib::WeakRef<gtk::Window>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Dismisses any currently visible item infotip popover and detaches it from
-/// its anchor widget.
-fn hide_infotip() {
-    ACTIVE_INFOTIP.with(|slot| {
-        if let Some(active) = slot.borrow_mut().take() {
-            active.popover.popdown();
-            active.popover.unparent();
+/// Cancels any pending hover timer without touching an already-open popover.
+fn cancel_pending_infotip() {
+    let pending = PENDING_INFOTIP.with(|slot| slot.borrow_mut().take());
+    if let Some(pending) = pending {
+        pending.timer.remove();
+    }
+}
+
+/// Dismisses any pending or visible item infotip popover and detaches it from
+/// its anchor widget. Safe to call re-entrantly from GTK signal handlers.
+pub(crate) fn hide_infotip() {
+    cancel_pending_infotip();
+    let active = ACTIVE_INFOTIP.with(|slot| slot.borrow_mut().take());
+    if let Some(active) = active {
+        active.popover.popdown();
+        active.popover.unparent();
+    }
+}
+
+/// Dismisses any pending or visible infotip belonging to `cell`.
+fn hide_infotip_for(cell: &gtk::Widget) {
+    let cancel_pending = PENDING_INFOTIP.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|p| p.anchor.upgrade().as_ref() == Some(cell))
+    });
+    if cancel_pending {
+        cancel_pending_infotip();
+    }
+    let active = ACTIVE_INFOTIP.with(|slot| {
+        let matches = slot
+            .borrow()
+            .as_ref()
+            .is_some_and(|a| a.anchor.upgrade().as_ref() == Some(cell));
+        if matches {
+            slot.borrow_mut().take()
+        } else {
+            None
         }
+    });
+    if let Some(active) = active {
+        active.popover.popdown();
+        active.popover.unparent();
+    }
+}
+
+/// Ensures `window` has window-wide guards that immediately dismiss any
+/// pending or visible infotip on focus loss, pointer leaving the window,
+/// any mouse button press (left/middle/right), key press, or scroll.
+fn ensure_window_guards(window: &gtk::Window) {
+    let already_guarded = GUARDED_WINDOWS.with(|list| {
+        let mut list = list.borrow_mut();
+        list.retain(|weak| weak.upgrade().is_some());
+        if list.iter().any(|weak| weak.upgrade().as_ref() == Some(window)) {
+            true
+        } else {
+            list.push(window.downgrade());
+            false
+        }
+    });
+    if already_guarded {
+        return;
+    }
+
+    window.connect_is_active_notify(|win| {
+        if !win.is_active() {
+            HOVERED_CELL.with(|slot| *slot.borrow_mut() = None);
+            hide_infotip();
+        }
+    });
+
+    let win_leave = gtk::EventControllerMotion::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    win_leave.connect_leave(|_| {
+        HOVERED_CELL.with(|slot| *slot.borrow_mut() = None);
+        hide_infotip();
+    });
+    window.add_controller(win_leave);
+
+    let win_click = gtk::GestureClick::builder()
+        .button(0)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    win_click.connect_pressed(|_, _, _, _| hide_infotip());
+    window.add_controller(win_click);
+
+    let win_key = gtk::EventControllerKey::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    win_key.connect_key_pressed(|_, _, _, _| {
+        hide_infotip();
+        glib::Propagation::Proceed
+    });
+    window.add_controller(win_key);
+
+    let win_scroll = gtk::EventControllerScroll::builder()
+        .flags(gtk::EventControllerScrollFlags::BOTH_AXES)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    win_scroll.connect_scroll(|_, _, _| {
+        hide_infotip();
+        glib::Propagation::Proceed
+    });
+    window.add_controller(win_scroll);
+}
+
+/// Returns whether `cell` is still the active hovered cell inside an active,
+/// mapped window.
+fn cell_is_still_hovered(cell: &gtk::Widget) -> bool {
+    if !cell.is_mapped() || !cell.is_visible() || cell.width() <= 0 || cell.height() <= 0 {
+        return false;
+    }
+    let hovered = HOVERED_CELL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+            .is_some_and(|w| w == *cell)
+    });
+    if !hovered {
+        return false;
+    }
+    cell.root()
+        .and_downcast::<gtk::Window>()
+        .is_some_and(|win| win.is_active())
+}
+
+/// Schedules an infotip for `cell` after [`INFOTIP_HOVER_DELAY`] of pointer
+/// rest. Resets any previous pending timer so moving across items never
+/// flashes popups prematurely.
+fn schedule_infotip(cell: &gtk::Widget, owners: &Rc<CellOwners>, own_tooltip: CellTooltip) {
+    if let Some(window) = cell.root().and_downcast::<gtk::Window>() {
+        ensure_window_guards(&window);
+        if !window.is_active() {
+            hide_infotip();
+            return;
+        }
+    } else {
+        return;
+    }
+
+    // If an infotip is already visible for a different cell, hide it now.
+    let shown_for_this_cell = ACTIVE_INFOTIP.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|active| {
+            active.popover.is_visible() && active.anchor.upgrade().as_ref() == Some(cell)
+        })
+    });
+    if shown_for_this_cell {
+        return;
+    }
+    hide_infotip();
+
+    let token = NEXT_INFOTIP_TOKEN.with(|next| {
+        let value = next.get();
+        next.set(value.wrapping_add(1).max(1));
+        value
+    });
+    let weak_cell = cell.downgrade();
+    let owners = Rc::clone(owners);
+    let timer = glib::timeout_add_local_once(INFOTIP_HOVER_DELAY, move || {
+        // Clear pending slot if this timer is still the current one.
+        let is_current = PENDING_INFOTIP.with(|slot| {
+            let matches = slot.borrow().as_ref().is_some_and(|p| p.token == token);
+            if matches {
+                slot.borrow_mut().take();
+            }
+            matches
+        });
+        if !is_current {
+            return;
+        }
+        let Some(cell) = weak_cell.upgrade() else {
+            return;
+        };
+        if !cell_is_still_hovered(&cell) {
+            return;
+        }
+        let Some(item) = owners.item_of(&cell) else {
+            return;
+        };
+        let cut_short = cut_short_text(&cell, &owners.shown_name(&item));
+        let row = match owners.row_tooltip() {
+            RowTooltip::Name if owners.hides_infotips() => RowTooltip::NameOnly,
+            row => row,
+        };
+        let Some(text) = tooltip_text(row, TooltipCell::Item, &item, own_tooltip(&item), cut_short) else {
+            return;
+        };
+        show_infotip_below(&cell, &text);
+    });
+
+    let anchor = glib::WeakRef::new();
+    anchor.set(Some(cell));
+    PENDING_INFOTIP.with(|slot| {
+        *slot.borrow_mut() = Some(PendingInfotip { token, anchor, timer });
     });
 }
 
@@ -250,21 +456,28 @@ fn show_infotip_below(cell: &gtk::Widget, raw_text: &str) {
     let pop_scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     pop_scroll.connect_scroll(move |_, _, dy| {
         hide_infotip();
-        if let Some(sw) = scroller.as_ref().and_then(gtk::glib::WeakRef::upgrade) {
+        if let Some(sw) = scroller.as_ref().and_then(glib::WeakRef::upgrade) {
             let adj = sw.vadjustment();
             let step = (adj.step_increment().max(48.0)) * 2.0;
             let next = (adj.value() + dy * step)
                 .clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower()));
             adj.set_value(next);
         }
-        gtk::glib::Propagation::Stop
+        glib::Propagation::Stop
     });
     popover.add_controller(pop_scroll);
+    let pop_motion = gtk::EventControllerMotion::new();
+    pop_motion.connect_leave(|_| hide_infotip());
+    popover.add_controller(pop_motion);
+    let pop_click = gtk::GestureClick::builder().button(0).build();
+    pop_click.connect_pressed(|_, _, _, _| hide_infotip());
+    popover.add_controller(pop_click);
+    popover.connect_closed(|_| hide_infotip());
     popover.set_parent(cell);
     popover.set_pointing_to(Some(&point));
     popover.popup();
 
-    let anchor = gtk::glib::WeakRef::new();
+    let anchor = glib::WeakRef::new();
     anchor.set(Some(cell));
     ACTIVE_INFOTIP.with(|slot| {
         *slot.borrow_mut() = Some(ActiveInfotip {
@@ -287,7 +500,48 @@ pub(crate) fn show_row_tooltip(
     cell.set_has_tooltip(true);
     if kind == TooltipCell::Item {
         let motion = gtk::EventControllerMotion::new();
-        motion.connect_leave(|_| hide_infotip());
+        {
+            let weak_cell = cell.upcast_ref::<gtk::Widget>().downgrade();
+            let owners = Rc::clone(&owners);
+            motion.connect_enter(move |_, _, _| {
+                if let Some(cell) = weak_cell.upgrade() {
+                    let hovered = glib::WeakRef::new();
+                    hovered.set(Some(&cell));
+                    HOVERED_CELL.with(|slot| *slot.borrow_mut() = Some(hovered));
+                    schedule_infotip(&cell, &owners, own_tooltip);
+                }
+            });
+        }
+        {
+            let weak_cell = cell.upcast_ref::<gtk::Widget>().downgrade();
+            let owners = Rc::clone(&owners);
+            motion.connect_motion(move |_, _, _| {
+                if let Some(cell) = weak_cell.upgrade() {
+                    let hovered = glib::WeakRef::new();
+                    hovered.set(Some(&cell));
+                    HOVERED_CELL.with(|slot| *slot.borrow_mut() = Some(hovered));
+                    schedule_infotip(&cell, &owners, own_tooltip);
+                }
+            });
+        }
+        {
+            let weak_cell = cell.upcast_ref::<gtk::Widget>().downgrade();
+            motion.connect_leave(move |_| {
+                if let Some(cell) = weak_cell.upgrade() {
+                    HOVERED_CELL.with(|slot| {
+                        if slot
+                            .borrow()
+                            .as_ref()
+                            .and_then(glib::WeakRef::upgrade)
+                            .is_some_and(|w| w == cell)
+                        {
+                            *slot.borrow_mut() = None;
+                        }
+                    });
+                }
+                hide_infotip();
+            });
+        }
         cell.add_controller(motion);
         let click = gtk::GestureClick::builder()
             .button(0)
@@ -301,25 +555,30 @@ pub(crate) fn show_row_tooltip(
             .build();
         cell_scroll.connect_scroll(|_, _, _| {
             hide_infotip();
-            gtk::glib::Propagation::Proceed
+            glib::Propagation::Proceed
         });
         cell.add_controller(cell_scroll);
         cell.connect_unmap(|cell| {
-            ACTIVE_INFOTIP.with(|slot| {
-                let matches = slot
+            let widget: &gtk::Widget = cell.upcast_ref();
+            HOVERED_CELL.with(|slot| {
+                if slot
                     .borrow()
                     .as_ref()
-                    .is_some_and(|a| a.anchor.upgrade().as_ref() == Some(cell.upcast_ref()));
-                if matches {
-                    if let Some(active) = slot.borrow_mut().take() {
-                        active.popover.popdown();
-                        active.popover.unparent();
-                    }
+                    .and_then(glib::WeakRef::upgrade)
+                    .is_some_and(|w| w == *widget)
+                {
+                    *slot.borrow_mut() = None;
                 }
             });
+            hide_infotip_for(widget);
         });
     }
     cell.connect_query_tooltip(move |cell, _, _, keyboard_mode, tooltip| {
+        if kind == TooltipCell::Item && !keyboard_mode {
+            // Pointer infotips are driven by our own hover-delay timer above
+            // so GTK's tooltip browse mode never flashes them instantaneously.
+            return false;
+        }
         let Some(item) = owners.item_of(cell) else {
             return false;
         };
@@ -331,10 +590,6 @@ pub(crate) fn show_row_tooltip(
         let Some(text) = tooltip_text(row, kind, &item, own_tooltip(&item), cut_short) else {
             return false;
         };
-        if kind == TooltipCell::Item && !keyboard_mode {
-            show_infotip_below(cell.upcast_ref(), &text);
-            return false;
-        }
         tooltip.set_text(Some(&text));
         tooltip.set_tip_area(&gtk::gdk::Rectangle::new(0, 0, cell.width(), cell.height()));
         true

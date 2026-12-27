@@ -223,6 +223,7 @@ impl BrowserWindow {
         if style == MenuStyle::Classic {
             menu.entries = classic_look(menu.entries);
         }
+        crate::folder_view::hide_infotip();
         popover.set_entries(menu.entries);
         popover.set_style_and_strip(style, menu.strip);
         popover.set_pointing_to(Some(point));
@@ -466,6 +467,7 @@ impl BrowserWindow {
         let Some(popover) = context_menu_of(&view) else {
             return;
         };
+        crate::folder_view::hide_infotip();
         popover.set_entries(entries);
         popover.set_style_and_strip(MenuStyle::Classic, Vec::new());
         popover.popup();
