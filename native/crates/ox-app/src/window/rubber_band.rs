@@ -25,14 +25,20 @@ use super::BrowserWindow;
 /// How far the pointer moves before a press on blank space becomes a band.
 const BAND_THRESHOLD: f64 = 4.0;
 
-/// How close to the view's edge the pointer scrolls it, in pixels.
-const SCROLL_EDGE: f64 = 24.0;
+/// How close to the view's edge the pointer starts auto-scrolling, in pixels.
+const SCROLL_EDGE: f64 = 48.0;
 
-/// How far the view scrolls each tick while the pointer is at its edge.
-const SCROLL_STEP: f64 = 14.0;
+/// Gentle auto-scroll step just inside the edge zone (px per 16 ms tick).
+const SCROLL_STEP_MIN: f64 = 8.0;
 
-/// How often the view scrolls while the pointer is at its edge.
-const SCROLL_TICK: Duration = Duration::from_millis(30);
+/// Auto-scroll step right at the viewport boundary (px per 16 ms tick).
+const SCROLL_STEP_EDGE: f64 = 28.0;
+
+/// Maximum auto-scroll step when dragged well outside the viewport (px per 16 ms tick).
+const SCROLL_STEP_MAX: f64 = 72.0;
+
+/// How often the view scrolls while the pointer is at or past its edge (~60 Hz).
+const SCROLL_TICK: Duration = Duration::from_millis(16);
 
 /// The name of the view's controller that ends a band whose release was
 /// lost.
@@ -380,22 +386,34 @@ impl BrowserWindow {
     }
 }
 
+/// Pixels scrolled per tick along one axis for a pointer at `at` within `0..size`.
+/// Starts gently inside `SCROLL_EDGE` and accelerates smoothly when dragged past
+/// the viewport edge, matching GNOME Files / GTK 4 rubber-band feel.
+fn axis_step(at: f64, size: f64) -> f64 {
+    let (sign, depth) = if at < SCROLL_EDGE {
+        (-1.0, SCROLL_EDGE - at)
+    } else if at > size - SCROLL_EDGE {
+        (1.0, at - (size - SCROLL_EDGE))
+    } else {
+        return 0.0;
+    };
+    let norm = depth / SCROLL_EDGE;
+    let step = if norm <= 1.0 {
+        SCROLL_STEP_MIN + (SCROLL_STEP_EDGE - SCROLL_STEP_MIN) * norm * norm
+    } else {
+        let extra = (norm - 1.0).min(2.5);
+        SCROLL_STEP_EDGE + (SCROLL_STEP_MAX - SCROLL_STEP_EDGE) * (extra / 2.5)
+    };
+    sign * step.min(SCROLL_STEP_MAX)
+}
+
 /// How far a tick scrolls the band's view: toward the edge the pointer is
 /// near, across and down; nothing away from the edges.
 fn edge_step(band: &Band) -> (f64, f64) {
     let (x, y) = band.pointer;
     let width = f64::from(band.view.width());
     let height = f64::from(band.view.height());
-    let along = |at: f64, size: f64| {
-        if at < SCROLL_EDGE {
-            -SCROLL_STEP
-        } else if at > size - SCROLL_EDGE {
-            SCROLL_STEP
-        } else {
-            0.0
-        }
-    };
-    (along(x, width), along(y, height))
+    (axis_step(x, width), axis_step(y, height))
 }
 
 /// The band being drawn, kept by the window.
@@ -467,5 +485,19 @@ mod tests {
             set(&[1]),
             "scrolled-away rows leave a shrinking band"
         );
+    }
+
+    #[test]
+    fn edge_scroll_accelerates_past_the_viewport_boundary() {
+        assert_eq!(axis_step(300.0, 600.0), 0.0);
+        let gentle = axis_step(600.0 - SCROLL_EDGE + 4.0, 600.0);
+        let at_edge = axis_step(600.0, 600.0);
+        let outside = axis_step(660.0, 600.0);
+        let far = axis_step(900.0, 600.0);
+        assert!(gentle >= SCROLL_STEP_MIN && gentle < at_edge);
+        assert!((at_edge - SCROLL_STEP_EDGE).abs() < 1e-6);
+        assert!(outside > at_edge && outside < SCROLL_STEP_MAX);
+        assert!((far - SCROLL_STEP_MAX).abs() < 1e-6);
+        assert!((axis_step(0.0, 600.0) + at_edge).abs() < 1e-6);
     }
 }
