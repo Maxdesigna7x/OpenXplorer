@@ -48,10 +48,10 @@ pub(super) fn stylesheet(options: &AppearanceOptions, appearance: Appearance) ->
             {floating} .ox-titlebar {{ border-radius: {radius}px {radius}px 0 0; }}
             {floating} .statusbar {{ border-radius: 0 0 {radius}px {radius}px; }}
             {floating} .ox-titlebar button.caption.close {{ border-top-right-radius: {radius}px; }}
-            gridview.files > child, gridview.files.compact > child,
+            gridview.files:not(.compact) > child,
             gridview.files.tiles > child > .item-cell:not(.group-slot),
             gridview.files.content > child > .item-cell:not(.group-slot),
-            columnview.files > listview > row, .sidebar listview.places > row,
+            .sidebar listview.places > row,
             flowbox.drive-tiles > flowboxchild,
             flowbox.home-tiles > flowboxchild,
             flowbox.home-rows > flowboxchild,

@@ -355,10 +355,15 @@ impl BrowserWindow {
             move |controller, key, _, modifiers| window.folder_key(controller, &input, key, modifiers)
         ));
         view.add_controller(keys);
-        view.add_controller(self.blank_space_press(view));
+        let blank_press = self.blank_space_press(view);
+        view.add_controller(blank_press.clone());
         self.attach_slow_click_rename(view);
         // After the press, which clears the selection the band starts from.
-        self.attach_rubber_band(view);
+        let band_drag = self.attach_rubber_band(view);
+        // Group the blank-space click with the rubber-band drag so claiming
+        // a blank-margin click in Details cancels GtkColumnView's row click
+        // without preventing a rubber-band drag from starting there.
+        blank_press.group_with(&band_drag);
         view.add_controller(self.folder_middle_click(view));
         self.attach_context_menu(view);
         self.attach_file_drag(view);
@@ -731,6 +736,11 @@ impl BrowserWindow {
                     window.folder_pane().model().select_none();
                 }
                 window.folder_pane().focus_view();
+                if view.is::<gtk::ColumnView>() {
+                    // Prevent GtkColumnView's inner row click from selecting the
+                    // nearest row when clicking in the empty left/right margin.
+                    press.set_state(gtk::EventSequenceState::Claimed);
+                }
             }
         ));
         press

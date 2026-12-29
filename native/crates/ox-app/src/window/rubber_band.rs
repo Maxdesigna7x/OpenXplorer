@@ -126,8 +126,9 @@ fn rect_between(a: (f64, f64), b: (f64, f64)) -> graphene::Rect {
 }
 
 impl BrowserWindow {
-    /// Lets a drag from blank space in `view` draw a rubber band.
-    pub(super) fn attach_rubber_band(&self, view: &gtk::Widget) {
+    /// Lets a drag from blank space in `view` draw a rubber band, returning the
+    /// drag gesture so blank-space click handling can group with it.
+    pub(super) fn attach_rubber_band(&self, view: &gtk::Widget) -> gtk::GestureDrag {
         let drag = gtk::GestureDrag::new();
         drag.set_button(gdk::BUTTON_PRIMARY);
         drag.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -225,7 +226,8 @@ impl BrowserWindow {
                 }
             ));
         }
-        view.add_controller(drag);
+        view.add_controller(drag.clone());
+        drag
     }
 
     /// Starts a band at `point` in `view`, in `mode`.
@@ -280,7 +282,9 @@ impl BrowserWindow {
         // draws its band; in the details view it still takes whole rows.
         let rect = rect_between(start, band.pointer);
         let content_rect = rect_between(band.start, (band.pointer.0 + dx, band.pointer.1 + dy));
-        let full_rows = band.view.is::<gtk::ColumnView>();
+        // Always test both X and Y against each item's visual bounds so dragging
+        // in the empty margin outside Details columns never selects rows.
+        let full_rows = false;
         for (position, row) in pane.owners().shown_items(&band.view) {
             let Some(mut bounds) = row.compute_bounds(&band.view) else {
                 continue;
@@ -421,20 +425,30 @@ pub(super) type BandState = RefCell<Option<Band>>;
 
 /// Hit-tests in content coordinates, including cached bounds of rows that
 /// have scrolled outside GTK's realized viewport.
+/// Checks both X and Y (treating zero-width vertical or zero-height horizontal
+/// drags as lines that still hit items they pass through, while ignoring drags
+/// completely outside the items' horizontal bounds).
 fn touched_positions(
     bounds: &BTreeMap<u32, graphene::Rect>,
     rect: &graphene::Rect,
     full_rows: bool,
 ) -> BTreeSet<u32> {
+    let rx1 = rect.x();
+    let rx2 = rx1 + rect.width();
+    let ry1 = rect.y();
+    let ry2 = ry1 + rect.height();
     bounds
         .iter()
-        .filter_map(|(position, bounds)| {
-            let inside = if full_rows {
-                bounds.y() < rect.y() + rect.height() && rect.y() < bounds.y() + bounds.height()
-            } else {
-                bounds.intersection(rect).is_some()
-            };
-            inside.then_some(*position)
+        .filter_map(|(position, b)| {
+            let bx1 = b.x();
+            let bx2 = bx1 + b.width();
+            let by1 = b.y();
+            let by2 = by1 + b.height();
+            let y_hits = by1 < ry2 && ry1 < by2 || (ry1 == ry2 && by1 <= ry1 && ry1 <= by2);
+            let x_hits = full_rows
+                || (bx1 < rx2 && rx1 < bx2)
+                || (rx1 == rx2 && bx1 <= rx1 && rx1 <= bx2);
+            (x_hits && y_hits).then_some(*position)
         })
         .collect()
 }

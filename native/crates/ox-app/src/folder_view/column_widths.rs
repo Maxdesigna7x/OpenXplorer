@@ -113,11 +113,12 @@ pub(crate) fn saved_width(column: SortColumn, fixed_width: i32) -> Option<f64> {
 
 /// Room a fitted column keeps beside its widest text (`fitColumn` in
 /// app.js): the icon, its gap and the padding in Name, the padding
-/// elsewhere.
+/// elsewhere (including Size's wider end padding so digits are never cut).
 const fn fit_padding(column: SortColumn) -> f64 {
     match column {
-        SortColumn::Name => 64.0,
-        _ => 30.0,
+        SortColumn::Name => 80.0,
+        SortColumn::Size => 50.0,
+        _ => 42.0,
     }
 }
 
@@ -202,8 +203,8 @@ mod tests {
     /// parity: VIEW-029
     #[test]
     fn a_fitted_column_holds_its_widest_text_within_its_limits() {
-        assert_eq!(fitted_width(SortColumn::Name, 200.4), 265);
-        assert_eq!(fitted_width(SortColumn::Type, 90.0), 120);
+        assert_eq!(fitted_width(SortColumn::Name, 200.4), 281);
+        assert_eq!(fitted_width(SortColumn::Type, 90.0), 132);
         assert_eq!(
             fitted_width(SortColumn::Size, 10.0),
             70,

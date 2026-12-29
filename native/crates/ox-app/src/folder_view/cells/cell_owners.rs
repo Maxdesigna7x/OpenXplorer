@@ -586,11 +586,30 @@ impl CellOwners {
     }
 
     /// The position of the item under (`x`, `y`) in `view`'s coordinates,
-    /// or `None` over empty space. Clicks in a row's padding count too.
+    /// or `None` over empty space. In Details view, clicks outside a row's
+    /// horizontal bounds (such as the left margin or empty space past the
+    /// rightmost column) return `None`.
     pub(crate) fn position_at(&self, view: &impl IsA<gtk::Widget>, x: f64, y: f64) -> Option<u32> {
         let view = view.as_ref();
         let picked = view.pick(x, y, gtk::PickFlags::DEFAULT)?;
-        self.position_near(view, picked)
+        let row_widget = if view.is::<gtk::ColumnView>() {
+            std::iter::successors(Some(picked.clone()), WidgetExt::parent)
+                .take_while(|w| !w.is::<gtk::ListBase>())
+                .find(|w| w.css_name() == "row")
+        } else {
+            None
+        };
+        let position = self.position_near(view, picked)?;
+        if let Some(row) = row_widget {
+            if let Some(bounds) = row.compute_bounds(view) {
+                let left = f64::from(bounds.x());
+                let right = left + f64::from(bounds.width());
+                if x < left || x >= right {
+                    return None;
+                }
+            }
+        }
+        Some(position)
     }
 
     /// The position of the item whose row or tile holds `widget`, inside

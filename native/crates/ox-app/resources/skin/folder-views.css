@@ -95,7 +95,7 @@ columnview.files > header:hover > button:last-child.sort-descending {
 columnview.files > listview { background-color: @ox_bg; padding: 4px 0 8px 0; }
 columnview.files > listview > row {
   margin: 1px 12px;
-  border-radius: 4px;
+  border-radius: 0;
   padding: 0;
   color: @ox_text;
   background: none;
@@ -350,7 +350,7 @@ gridview.files > child:focus-visible {
    list, 4px of padding beside the name. Their height follows the text
    size (src/theme/fonts.rs). */
 gridview.files.compact { padding: 4px 8px 8px 12px; }
-gridview.files.compact > child { padding: 0 8px 0 6px; margin: 0 2px 0 0; border-radius: 4px; }
+gridview.files.compact > child { padding: 0 8px 0 6px; margin: 0 2px 0 0; border-radius: 0; }
 gridview.files.compact > child > box { margin: 0; border-spacing: 0; }
 
 /* ---- Tiles and Content (Explorer's, VIEW-071) ---- */

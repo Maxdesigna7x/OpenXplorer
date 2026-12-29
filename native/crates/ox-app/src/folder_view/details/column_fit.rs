@@ -30,9 +30,8 @@ use crate::folder_view::sorting::SortColumn;
 /// The most items a fitted column is measured against (`fitColumn`).
 const FIT_ITEM_LIMIT: u32 = 2_000;
 
-/// How close to a title's end edge a double-click fits the column: the
-/// width of the web app's resize handle, and of GTK's resize edge.
-const RESIZE_EDGE: f64 = 8.0;
+/// How close to a title's end edge a double-click fits the column.
+const RESIZE_EDGE: f64 = 10.0;
 
 /// How many pixels Left and Right change a focused title's column.
 const NUDGE_STEP: i32 = 10;
@@ -61,6 +60,7 @@ impl DetailsView {
             title.add_controller(keys);
         }
         let double_click = gtk::GestureClick::new();
+        double_click.set_button(gdk::BUTTON_PRIMARY);
         double_click.set_propagation_phase(gtk::PropagationPhase::Capture);
         double_click.connect_pressed(glib::clone!(
             #[weak(rename_to = view)]
@@ -238,6 +238,9 @@ impl DetailsView {
         let mut widest = self.widest_text(column);
         if column == SortColumn::Name {
             widest += self.name_check_room();
+            if self.column_view().has_css_class("has-folder-arrows") {
+                widest += 18.0;
+            }
         }
         let width = column_widths::fitted_width(column, widest);
         let fitted = column_widths::fixed_width(column, Some(width));
