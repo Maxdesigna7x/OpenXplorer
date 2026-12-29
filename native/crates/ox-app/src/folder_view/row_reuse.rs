@@ -117,10 +117,14 @@ impl RowItem {
 
 /// The file a row's or a cell's `item` is or stands in for.
 pub(crate) fn file_of(item: Option<glib::Object>) -> Option<FileItem> {
-    match item?.downcast::<RowItem>() {
-        Ok(item) => item.file(),
-        Err(item) => item.downcast().ok(),
+    let item = item?;
+    if let Ok(row_item) = item.clone().downcast::<RowItem>() {
+        return row_item.file();
     }
+    if let Ok(tree_row) = item.clone().downcast::<gtk::TreeListRow>() {
+        return tree_row.item().and_then(|inner| file_of(Some(inner)));
+    }
+    item.downcast().ok()
 }
 
 /// What tells an item from every other one while it lives.

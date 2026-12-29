@@ -37,7 +37,7 @@ columnview.files > header > button:hover { background-color: @ox_hover; }
    its own class (column_titles.rs), as Choose Details can move Name down;
    the first title, whichever it is, keeps the 14px start. */
 columnview.files > header > button:first-child { padding-left: 26px; }
-columnview.files > header > button.name-title { min-width: 235px; }
+columnview.files > header > button.name-title { min-width: 0; }
 /* Every title is left-aligned, Size's too, as in Windows 11; the sizes
    under it stay right-aligned. Size's padding holds the 14px end. */
 columnview.files > header > button:last-child { border-right: none; padding-right: 26px; }

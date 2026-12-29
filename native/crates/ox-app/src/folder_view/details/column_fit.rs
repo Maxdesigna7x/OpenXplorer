@@ -67,15 +67,37 @@ impl DetailsView {
             self,
             #[weak]
             header,
-            move |gesture, presses, x, _| {
-                // Capture on the header runs before GTK's own drag of the
-                // edge, so claiming the second press keeps it from starting.
-                if presses == 2 && view.fit_column_at_edge(&header, x) {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
+            move |gesture, presses, x, y| {
+                // Capture on the parent ColumnView runs strictly before GTK's own
+                // header/title resize & double-click-to-reset handlers, so claiming
+                // the second press stops GTK from resetting fixed_width to -1.
+                if presses != 2 {
+                    return;
                 }
+                #[expect(clippy::cast_possible_truncation, reason = "pointer coordinates")]
+                let pt = gtk::graphene::Point::new(x as f32, y as f32);
+                let Some(in_header) = view.column_view().compute_point(&header, &pt) else {
+                    return;
+                };
+                if in_header.y() < 0.0 || in_header.y() > header.height() as f32 {
+                    return;
+                }
+                let Some(column) = view.column_at_edge(&header, f64::from(in_header.x())) else {
+                    return;
+                };
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                view.fit_column(column);
+                // Re-assert once on idle in case GTK's cancelled first-press resize
+                // gesture touches fixed_width during teardown.
+                let view_weak = view.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(view) = view_weak.upgrade() {
+                        view.fit_column(column);
+                    }
+                });
             }
         ));
-        header.add_controller(double_click);
+        self.column_view().add_controller(double_click);
         // The list's font is known once it is shown, and Size follows it.
         self.column_view().connect_map(glib::clone!(
             #[weak(rename_to = view)]
