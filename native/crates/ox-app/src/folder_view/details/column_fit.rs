@@ -59,6 +59,13 @@ impl DetailsView {
             ));
             title.add_controller(keys);
         }
+        // Track edge clicks ourselves by (column, Instant) instead of relying on
+        // GTK's GestureClick `n_press == 2`: when press 1 lands on a column's
+        // resize handle, GtkColumnViewTitle's internal GestureDrag claims press 1
+        // and cancels our GestureClick, which resets GTK's `n_press` back to 1
+        // on the second click!
+        let last_edge_click: std::rc::Rc<std::cell::Cell<Option<(SortColumn, std::time::Instant)>>> =
+            std::rc::Rc::default();
         let double_click = gtk::GestureClick::new();
         double_click.set_button(gdk::BUTTON_PRIMARY);
         double_click.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -68,23 +75,34 @@ impl DetailsView {
             #[weak]
             header,
             move |gesture, presses, x, y| {
-                // Capture on the parent ColumnView runs strictly before GTK's own
-                // header/title resize & double-click-to-reset handlers, so claiming
-                // the second press stops GTK from resetting fixed_width to -1.
-                if presses != 2 {
-                    return;
-                }
                 #[expect(clippy::cast_possible_truncation, reason = "pointer coordinates")]
                 let pt = gtk::graphene::Point::new(x as f32, y as f32);
                 let Some(in_header) = view.column_view().compute_point(&header, &pt) else {
+                    last_edge_click.set(None);
                     return;
                 };
                 if in_header.y() < 0.0 || in_header.y() > header.height() as f32 {
+                    last_edge_click.set(None);
                     return;
                 }
                 let Some(column) = view.column_at_edge(&header, f64::from(in_header.x())) else {
+                    last_edge_click.set(None);
                     return;
                 };
+                let now = std::time::Instant::now();
+                let window_ms = gtk::Settings::default()
+                    .map_or(400_u64, |s| u64::try_from(s.gtk_double_click_time().max(250)).unwrap_or(400));
+                let is_double = presses == 2
+                    || last_edge_click.get().is_some_and(|(prev_col, prev_at)| {
+                        prev_col == column
+                            && now.saturating_duration_since(prev_at)
+                                <= std::time::Duration::from_millis(window_ms)
+                    });
+                if !is_double {
+                    last_edge_click.set(Some((column, now)));
+                    return;
+                }
+                last_edge_click.set(None);
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 view.fit_column(column);
                 // Re-assert once on idle in case GTK's cancelled first-press resize
@@ -156,14 +174,27 @@ impl DetailsView {
     }
 
     /// The shown column whose title ends within [`RESIZE_EDGE`] of `x`,
-    /// a position in `header`.
+    /// a position in `header`. For the last visible column (whose visual
+    /// divider is inset by 14px in `folder-views.css`), matches both the
+    /// visual divider and the outer edge.
     fn column_at_edge(&self, header: &gtk::Widget, x: f64) -> Option<SortColumn> {
         let titles = self.titles(header);
-        let shown = titles.iter().filter(|(_, title)| title.is_visible());
-        shown
+        let shown: Vec<(SortColumn, gtk::graphene::Rect)> = titles
+            .iter()
+            .filter(|(_, title)| title.is_visible())
             .filter_map(|(column, title)| Some((*column, title.compute_bounds(header)?)))
-            .find(|(_, bounds)| (f64::from(bounds.x() + bounds.width()) - x).abs() <= RESIZE_EDGE)
-            .map(|(column, _)| column)
+            .collect();
+        let last_idx = shown.len().checked_sub(1);
+        shown
+            .iter()
+            .enumerate()
+            .find(|(idx, (_, bounds))| {
+                let right = f64::from(bounds.x() + bounds.width());
+                let at_outer = (right - x).abs() <= RESIZE_EDGE;
+                let at_last_divider = Some(*idx) == last_idx && ((right - 14.0) - x).abs() <= RESIZE_EDGE;
+                at_outer || at_last_divider
+            })
+            .map(|(_, (column, _))| *column)
     }
 
     /// Fits the column whose title ends at `x`, a position in `header`,
