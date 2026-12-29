@@ -682,7 +682,7 @@ pub(super) fn recent_entry(entry: &Entry) -> RecentEntry {
     RecentEntry {
         uri: entry.uri.clone(),
         name: entry.name.clone(),
-        type_label: entry.type_label.clone(),
+        type_label: entry.type_label.to_string(),
         is_dir: entry.is_dir,
         size: entry.size.unwrap_or(0),
         // `settings.json` keeps 0 for an unknown time, as core.py does.

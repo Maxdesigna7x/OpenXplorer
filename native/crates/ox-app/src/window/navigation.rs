@@ -49,7 +49,7 @@ enum LeftSearch {
 #[derive(Debug)]
 struct SavedTabView {
     /// The tab's items.
-    store: gio::ListStore,
+    store: crate::folder_view::file_store::FileStore,
     /// The URIs of the items it had selected.
     selected: Vec<String>,
     /// The URI of the item that had keyboard focus.

@@ -108,7 +108,7 @@ pub(super) struct Tab {
     /// Where the view was in each location of the history the tab left.
     pub left_views: HistoryViews,
     /// The tab's items, unfiltered and unsorted.
-    pub store: gio::ListStore,
+    pub store: crate::folder_view::file_store::FileStore,
     /// Advanced only by [`Tab::begin_load`]; [`Session::accepts`] rejects
     /// the results of an older load, so a stale listing never refills the
     /// tab (parity NAV-016).
@@ -180,7 +180,7 @@ impl Tab {
             id,
             history: History::new(uri),
             left_views: HistoryViews::default(),
-            store: gio::ListStore::new::<FileItem>(),
+            store: crate::folder_view::file_store::FileStore::new(),
             generation: 0,
             listing_state: ListingState::NotListed,
             error: None,
@@ -257,12 +257,12 @@ impl Tab {
 
     /// Marks the tab to be listed again when next shown, as Sign out marks
     /// its server's tabs (`t.loaded=false`), and returns its items for
-    /// the caller to drop with [`gio::ListStore::remove_all`] once the
+    /// the caller to drop with [`crate::folder_view::file_store::FileStore::remove_all`] once the
     /// session is no longer borrowed: the active tab's items are on
     /// screen, and removing them runs the view's handlers, which read the
     /// session.
     #[must_use = "the caller empties the returned items"]
-    pub(super) fn mark_stale(&mut self) -> gio::ListStore {
+    pub(super) fn mark_stale(&mut self) -> crate::folder_view::file_store::FileStore {
         self.stop_reading();
         self.listing_state = ListingState::NotListed;
         self.error = None;

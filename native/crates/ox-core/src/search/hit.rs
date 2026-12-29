@@ -31,8 +31,8 @@ impl SearchHit {
             can_operate: true,
             target_uri: None,
             size: self.size,
-            type_label: self.type_label,
-            content_type,
+            type_label: self.type_label.into(),
+            content_type: content_type.map(Into::into),
             modified: self.modified,
             is_hidden: self.is_hidden,
             is_symlink: false,
@@ -43,7 +43,7 @@ impl SearchHit {
             can_delete: None,
             can_write: None,
             serialized_icon: None,
-            meta: Box::default(),
+            meta: std::sync::Arc::default(),
         }
     }
 }

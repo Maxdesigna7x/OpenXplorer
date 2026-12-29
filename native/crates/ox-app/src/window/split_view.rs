@@ -43,7 +43,7 @@ const INACTIVE_PANE: &str = "inactive-pane";
 /// What the pane beside the active one needs to be put on screen.
 struct BesideView {
     id: TabId,
-    store: gtk::gio::ListStore,
+    store: crate::folder_view::file_store::FileStore,
     selected: Vec<String>,
     scroll: f64,
     needs_listing: bool,

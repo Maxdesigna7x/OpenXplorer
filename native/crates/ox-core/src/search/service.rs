@@ -393,7 +393,10 @@ fn run_jobs(shared: &Arc<Shared>, queue: &Receiver<Job>) {
                 let scan_for_thread = scan.clone();
                 match thread::Builder::new()
                     .name("openxplorer-scan".to_owned())
-                    .spawn(move || run_scan(&scan_shared, &scan_for_thread))
+                    .spawn(move || {
+                        let _ = rustix::process::nice(15);
+                        run_scan(&scan_shared, &scan_for_thread);
+                    })
                 {
                     Ok(handle) => active_scans.push(handle),
                     Err(_) => run_scan(shared, &scan),

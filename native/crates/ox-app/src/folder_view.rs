@@ -19,6 +19,7 @@ pub(crate) mod column_keys;
 pub(crate) mod column_titles;
 pub(crate) mod column_widths;
 pub(crate) mod details;
+pub(crate) mod file_store;
 pub(crate) mod filter;
 pub(crate) mod grid;
 pub(crate) mod group_slots;

@@ -274,7 +274,7 @@ mod tests {
 
     fn item(name: &str, content_type: &str) -> FileItem {
         let mut entry = file_entry(name);
-        entry.content_type = Some(content_type.to_owned());
+        entry.content_type = Some(content_type.into());
         FileItem::new(entry)
     }
 
@@ -356,8 +356,8 @@ mod tests {
     fn a_recent_row_previews_the_file_it_stands_for() {
         let mut entry = file_entry("Notes.txt");
         entry.uri = "recent:///4f0c1a".to_owned();
-        entry.content_type = Some("text/plain".to_owned());
-        entry.meta.recent_target = Some("file:///tmp/ox-test/Notes.txt".to_owned());
+        entry.content_type = Some("text/plain".into());
+        std::sync::Arc::make_mut(&mut entry.meta).recent_target = Some("file:///tmp/ox-test/Notes.txt".to_owned());
         let PreviewPage::Text(file) = preview_page(&[FileItem::new(entry)], LOCAL) else {
             panic!("the target's text");
         };
@@ -373,7 +373,7 @@ mod tests {
     fn an_smb_file_is_previewed_only_with_network_previews_on() {
         let mut entry = file_entry("Notes.txt");
         entry.uri = "smb://studio-nas/projects/Notes.txt".to_owned();
-        entry.content_type = Some("text/plain".to_owned());
+        entry.content_type = Some("text/plain".into());
         let notes = [FileItem::new(entry)];
         let on = PreviewRules {
             remote: true,
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(preview_page(&notes, off), PreviewPage::Message(NO_PREVIEW));
         let mut member = file_entry("inside.txt");
         member.uri = "archive://file%3A%2F%2F%2Ftmp%2Fa.zip/inside.txt".to_owned();
-        member.content_type = Some("text/plain".to_owned());
+        member.content_type = Some("text/plain".into());
         assert_eq!(
             preview_page(&[FileItem::new(member)], on),
             PreviewPage::Message(NO_PREVIEW),

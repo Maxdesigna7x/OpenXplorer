@@ -23,25 +23,28 @@ use crate::folder_view::sorting::{SortKey, SortName};
 use crate::icons::{Art, Emblems};
 use crate::properties::FolderSizeState;
 
+/// Cold per-item caches allocated lazily on first use so 100,000-file folders
+/// stay compact in RAM and fit better in CPU caches.
+#[derive(Debug, Default)]
+struct ColdFields {
+    type_sort_key: OnceCell<SortKey>,
+    lowercase_name: OnceCell<Box<str>>,
+    folder_path: OnceCell<FolderPath>,
+    original_location: OnceCell<FolderPath>,
+    address_facts: OnceCell<AddressFacts>,
+}
+
 /// A listed entry with what the views compute from it once: its sort key
 /// when its [`FileItem`] is created, the rest when first asked.
 #[derive(Debug)]
 struct PreparedEntry {
     name_sort_key: SortKey,
-    type_sort_key: OnceCell<SortKey>,
-    /// Worked out the first time a search or a group reads it.
-    lowercase_name: OnceCell<Box<str>>,
     /// The icon art and emblems, worked out the first time the item is shown:
     /// a large folder shows few of its items.
     looks: OnceCell<(Art, Emblems)>,
     entry: Entry,
-    /// Worked out the first time a search shows the item's folder.
-    folder_path: OnceCell<FolderPath>,
-    /// Worked out the first time the Recycle Bin shows where the item
-    /// was deleted from.
-    original_location: OnceCell<FolderPath>,
-    /// Worked out the first time the file commands ask.
-    address_facts: OnceCell<AddressFacts>,
+    /// Rarely accessed caches (search/type sort/recycle bin/command facts).
+    cold: OnceCell<Box<ColdFields>>,
 }
 
 /// What the file commands read from an item's address, cached on the item so
@@ -113,14 +116,14 @@ impl PreparedEntry {
     fn new(entry: Entry) -> Self {
         Self {
             name_sort_key: SortKey::new(&entry.name),
-            type_sort_key: OnceCell::new(),
-            lowercase_name: OnceCell::new(),
             looks: OnceCell::new(),
             entry,
-            folder_path: OnceCell::new(),
-            original_location: OnceCell::new(),
-            address_facts: OnceCell::new(),
+            cold: OnceCell::new(),
         }
+    }
+
+    fn cold(&self) -> &ColdFields {
+        self.cold.get_or_init(|| Box::new(ColdFields::default()))
     }
 
     fn looks(&self) -> (Art, Emblems) {
@@ -148,13 +151,13 @@ mod imp {
         /// [`super::FileItem::new`].
         pub(super) prepared: OnceCell<PreparedEntry>,
         /// What a folder-size scan found, for a folder that was measured.
-        pub(super) folder_size: RefCell<Option<FolderSizeState>>,
+        pub(super) folder_size: RefCell<Option<Box<FolderSizeState>>>,
         /// How many items a folder holds, once counted (VIEW-037).
         pub(super) item_count: Cell<Option<u32>>,
         /// Cached group key for the active `(Grouping, GroupClocks)` so
         /// `GtkSortListModel` does not recompute date buckets and titles on
         /// every comparison.
-        pub(super) cached_group: RefCell<Option<(Grouping, GroupClocks, Group)>>,
+        pub(super) cached_group: RefCell<Option<Box<(Grouping, GroupClocks, Group)>>>,
     }
 
     #[glib::object_subclass]
@@ -207,6 +210,7 @@ impl FileItem {
     pub(crate) fn type_sort_key(&self) -> &SortKey {
         let prepared = self.prepared();
         prepared
+            .cold()
             .type_sort_key
             .get_or_init(|| SortKey::new(&prepared.entry.type_label))
     }
@@ -215,6 +219,7 @@ impl FileItem {
     pub(crate) fn lowercase_name(&self) -> &str {
         let prepared = self.prepared();
         prepared
+            .cold()
             .lowercase_name
             .get_or_init(|| prepared.entry.name.to_lowercase().into_boxed_str())
     }
@@ -223,6 +228,7 @@ impl FileItem {
     pub(crate) fn address_facts(&self) -> AddressFacts {
         let prepared = self.prepared();
         *prepared
+            .cold()
             .address_facts
             .get_or_init(|| AddressFacts::of(&prepared.entry.uri))
     }
@@ -242,6 +248,7 @@ impl FileItem {
     pub(crate) fn folder_path(&self) -> &FolderPath {
         let prepared = self.prepared();
         prepared
+            .cold()
             .folder_path
             .get_or_init(|| FolderPath::of(&prepared.entry))
     }
@@ -251,6 +258,7 @@ impl FileItem {
     pub(crate) fn original_location(&self) -> &FolderPath {
         let prepared = self.prepared();
         prepared
+            .cold()
             .original_location
             .get_or_init(|| FolderPath::original_of(&prepared.entry))
     }
@@ -278,12 +286,12 @@ impl FileItem {
 
     /// What a folder-size scan found for this folder, if it was measured.
     pub(crate) fn folder_size(&self) -> Option<FolderSizeState> {
-        self.imp().folder_size.borrow().clone()
+        self.imp().folder_size.borrow().as_deref().cloned()
     }
 
     /// Records what a folder-size scan found for this folder.
     pub(crate) fn set_folder_size(&self, state: FolderSizeState) {
-        self.imp().folder_size.replace(Some(state));
+        self.imp().folder_size.replace(Some(Box::new(state)));
     }
 
     /// How many items the folder holds, once counted.
@@ -304,7 +312,7 @@ impl FileItem {
                 .imp()
                 .folder_size
                 .borrow()
-                .as_ref()
+                .as_deref()
                 .map_or(0, FolderSizeState::sort_bytes);
         }
         self.entry().size.unwrap_or(0)
@@ -318,13 +326,15 @@ impl FileItem {
         clocks: &crate::folder_view::groups::GroupClocks,
     ) -> crate::folder_view::groups::Group {
         let imp = self.imp();
-        if let Some((cached_grouping, cached_clocks, group)) = imp.cached_group.borrow().as_ref() {
+        if let Some(cached) = imp.cached_group.borrow().as_deref() {
+            let (cached_grouping, cached_clocks, group) = cached;
             if *cached_grouping == grouping && cached_clocks == clocks {
                 return group.clone();
             }
         }
         let group = crate::folder_view::groups::group_in(grouping, self, clocks);
-        imp.cached_group.replace(Some((grouping, *clocks, group.clone())));
+        imp.cached_group
+            .replace(Some(Box::new((grouping, *clocks, group.clone()))));
         group
     }
 }
@@ -332,8 +342,8 @@ impl FileItem {
 /// A tab's store holding a file called each of `names`, for tests of the
 /// models built over it.
 #[cfg(test)]
-pub(crate) fn store_of_files(names: &[&str]) -> gtk::gio::ListStore {
-    let store = gtk::gio::ListStore::new::<FileItem>();
+pub(crate) fn store_of_files(names: &[&str]) -> crate::folder_view::file_store::FileStore {
+    let store = crate::folder_view::file_store::FileStore::new();
     for name in names {
         store.append(&FileItem::new(crate::test_support::file_entry(name)));
     }

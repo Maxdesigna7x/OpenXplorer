@@ -542,7 +542,7 @@ fn a_file_without_an_application_offers_a_search_in_software() {
     let fixture = Fixture::standard();
     let test = TestWindow::open(&fixture.uri());
     let mut entry = crate::test_support::file_entry("scene.blend");
-    entry.content_type = Some("application/x-blender".to_owned());
+    entry.content_type = Some("application/x-blender".into());
     let reason = ox_core::integration::OpenError::NoApplication.to_string();
     let _software = install_test_application("org.gnome.Software.desktop");
     let software = FakeSoftware::start();

@@ -405,7 +405,7 @@ fn file_section(properties: &ItemProperties, locations: &LocationContext) -> Sec
     });
     let mut file = Section::new(message_id("File"));
     file.text(message_id("Name"), Some(entry.name.clone()))
-        .text(message_id("Item type"), Some(entry.type_label.clone()))
+        .text(message_id("Item type"), Some(entry.type_label.to_string()))
         .text(message_id("Folder path"), folder)
         .text(
             message_id("Date created"),
@@ -620,7 +620,7 @@ mod tests {
     fn properties(name: &str, mode: u32) -> ItemProperties {
         let mut entry = file_entry(name);
         entry.size = Some(322_003);
-        entry.type_label = "JPEG image".to_owned();
+        entry.type_label = "JPEG image".into();
         ItemProperties {
             entry,
             parent_uri: Some("file:///tmp/ox-test".to_owned()),

@@ -212,7 +212,7 @@ impl PreviewRequest {
     pub(crate) fn for_entry(entry: &Entry, pixels: i32) -> Option<Self> {
         Some(Self {
             uri: entry.uri.clone(),
-            content_type: entry.content_type.clone()?,
+            content_type: entry.content_type.as_deref()?.to_owned(),
             modified: entry.modified,
             pixels,
             local_only: false,
@@ -922,7 +922,7 @@ mod tests {
     #[test]
     fn previews_follow_the_settings() {
         let mut picture = crate::test_support::file_entry("photo.jpg");
-        picture.content_type = Some("image/jpeg".to_owned());
+        picture.content_type = Some("image/jpeg".into());
         picture.size = Some(PREVIEW_SIZE_LIMIT + 1);
         let options = ViewOptions {
             remote_previews: false,
@@ -962,15 +962,15 @@ mod tests {
         let mut recent = picture.clone();
         recent.uri = "recent:///3a1b2c".to_owned();
         recent.target_uri = None;
-        recent.meta.recent_target = Some("mtp://Example_Phone/DCIM/photo.jpg".to_owned());
+        std::sync::Arc::make_mut(&mut recent.meta).recent_target = Some("mtp://Example_Phone/DCIM/photo.jpg".to_owned());
         assert!(!local.allows(&recent), "a recent item on a phone");
         let mut recent_share = recent.clone();
-        recent_share.meta.recent_target = Some("smb://fileserver.example/team/photo.jpg".to_owned());
+        std::sync::Arc::make_mut(&mut recent_share.meta).recent_target = Some("smb://fileserver.example/team/photo.jpg".to_owned());
         assert!(!local.allows(&recent_share), "a recent item on a share");
         // One on this computer is previewed, and its file is what the
         // network file system check looks at.
         let mut recent_local = recent.clone();
-        recent_local.meta.recent_target = Some("file:///home/demo/Pictures/photo.jpg".to_owned());
+        std::sync::Arc::make_mut(&mut recent_local.meta).recent_target = Some("file:///home/demo/Pictures/photo.jpg".to_owned());
         let request = local.request(&recent_local, 128).expect("a recent local picture");
         assert!(request.local_only);
         assert_eq!(

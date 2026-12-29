@@ -160,11 +160,11 @@ fn fill_general(panel: &gtk::Box, entries: &[Entry], context: &PropertiesContext
 /// The items' type when they share one, else "Multiple Types", as
 /// Windows writes it.
 fn common_type(entries: &[Entry]) -> String {
-    let first = entries
+    let first: &str = entries
         .first()
-        .map(|entry| entry.type_label.as_str())
+        .map(|entry| entry.type_label.as_ref())
         .unwrap_or_default();
-    if entries.iter().all(|entry| entry.type_label == first) {
+    if entries.iter().all(|entry| entry.type_label.as_ref() == first) {
         ox_core::i18n::format_message("All of type {first}", &[("first", first)])
     } else {
         ox_core::i18n::gettext_static("Multiple Types").to_owned()

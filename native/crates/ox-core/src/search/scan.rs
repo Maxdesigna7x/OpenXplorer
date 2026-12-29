@@ -93,7 +93,7 @@ impl From<Entry> for ListedItem {
             is_virtual: entry.is_virtual,
             size: entry.size,
             modified: entry.modified,
-            type_label: entry.type_label,
+            type_label: entry.type_label.to_string(),
         }
     }
 }

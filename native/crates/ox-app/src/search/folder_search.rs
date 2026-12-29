@@ -92,7 +92,7 @@ pub(crate) struct FolderSearch {
     /// What the window reports; `None` while nothing is searched.
     report: Option<SearchReport>,
     /// The rows of the last cached search, shown in place of the listing.
-    results: Option<gio::ListStore>,
+    results: Option<crate::folder_view::file_store::FileStore>,
     /// First result position in the local disk search.
     offset: usize,
 }
@@ -385,14 +385,14 @@ impl FolderSearch {
 
     /// Shows the rows `run` has found so far, which it keeps adding to,
     /// while it goes on.
-    pub(crate) fn show_found(&mut self, run: &SearchRun, rows: gio::ListStore) {
+    pub(crate) fn show_found(&mut self, run: &SearchRun, rows: crate::folder_view::file_store::FileStore) {
         if self.is_current(run) {
             self.results = Some(rows);
         }
     }
 
     /// Shows `results` of `run`.
-    pub(crate) fn finish(&mut self, run: &SearchRun, results: gio::ListStore, is_truncated: bool) {
+    pub(crate) fn finish(&mut self, run: &SearchRun, results: crate::folder_view::file_store::FileStore, is_truncated: bool) {
         self.running = None;
         self.results = Some(results);
         self.report = Some(SearchReport {
@@ -417,7 +417,7 @@ impl FolderSearch {
     /// Reports that `run` failed with `message`, showing no rows.
     pub(crate) fn fail(&mut self, run: &SearchRun, message: String) {
         self.running = None;
-        self.results = Some(gio::ListStore::new::<crate::folder_view::item::FileItem>());
+        self.results = Some(crate::folder_view::file_store::FileStore::new());
         self.report = Some(SearchReport {
             source: run.source,
             coverage: run.coverage,
@@ -432,7 +432,7 @@ impl FolderSearch {
 
     /// The rows of the last cached search; `None` while the listing is
     /// shown, filtered.
-    pub(crate) fn results(&self) -> Option<&gio::ListStore> {
+    pub(crate) fn results(&self) -> Option<&crate::folder_view::file_store::FileStore> {
         self.results.as_ref()
     }
 
@@ -468,8 +468,8 @@ mod tests {
         search
     }
 
-    fn empty_results() -> gio::ListStore {
-        gio::ListStore::new::<FileItem>()
+    fn empty_results() -> crate::folder_view::file_store::FileStore {
+        crate::folder_view::file_store::FileStore::new()
     }
 
     /// parity: SRCH-002, SRCH-017, SAFE-013

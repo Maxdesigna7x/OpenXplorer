@@ -29,6 +29,7 @@ mod imp {
     use gtk::subclass::prelude::*;
     use gtk::{gio, glib};
 
+    use crate::folder_view::file_store::FileStore;
     use crate::folder_view::item::FileItem;
     use crate::folder_view::model::sorters::SortRules;
 
@@ -36,10 +37,13 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct SortedItems {
         pub(super) rules: OnceCell<SortRules>,
-        /// The items in the order the source lists them.
+        /// The items in the order the source lists them (materialized fallback path).
         pub(super) listed: RefCell<Vec<FileItem>>,
-        /// The same items in the order they are sorted.
+        /// The same items in the order they are sorted (materialized fallback path).
         pub(super) sorted: RefCell<Vec<FileItem>>,
+        /// Virtualized fast path: sorted `u32` indices into an unfiltered [`FileStore`],
+        /// avoiding constructing 100,000 [`FileItem`] GObjects off-screen.
+        pub(super) virtual_order: RefCell<Option<(glib::WeakRef<FileStore>, Vec<u32>)>>,
         /// Whether the items are sorted; until the rules are complete they
         /// keep the source's order.
         pub(super) sorts: Cell<bool>,
@@ -60,11 +64,19 @@ mod imp {
         }
 
         fn n_items(&self) -> u32 {
+            if let Some((_, indices)) = self.virtual_order.borrow().as_ref() {
+                return super::as_position(indices.len());
+            }
             super::as_position(self.sorted.borrow().len())
         }
 
         fn item(&self, position: u32) -> Option<glib::Object> {
             let position = usize::try_from(position).ok()?;
+            if let Some((weak_store, indices)) = self.virtual_order.borrow().as_ref() {
+                let idx = *indices.get(position)? as usize;
+                let store = weak_store.upgrade()?;
+                return store.item_at(idx).map(Cast::upcast);
+            }
             self.sorted.borrow().get(position).cloned().map(Cast::upcast)
         }
     }
@@ -109,9 +121,47 @@ impl SortedItems {
         self.imp().rules.get().expect("SortedItems::new sets the rules")
     }
 
+    /// Visits each item's [`ox_core::entry::Entry`] in sorted display order
+    /// without materializing [`FileItem`] GObjects on the virtualized fast path.
+    pub(crate) fn for_each_entry(
+        &self,
+        mut visit: impl FnMut(usize, &ox_core::entry::Entry) -> std::ops::ControlFlow<()>,
+    ) {
+        if let Some((weak_store, indices)) = self.imp().virtual_order.borrow().as_ref() {
+            if let Some(store) = weak_store.upgrade() {
+                store.with_entries(|entries| {
+                    for (pos, &idx) in indices.iter().enumerate() {
+                        if let Some(entry) = entries.get(idx as usize) {
+                            if visit(pos, entry).is_break() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+            return;
+        }
+        let sorted = self.imp().sorted.borrow();
+        for (pos, item) in sorted.iter().enumerate() {
+            if visit(pos, item.entry()).is_break() {
+                break;
+            }
+        }
+    }
+
     /// Runs `read` with the items in order, without the object each lookup
     /// through the list model hands out.
     pub(crate) fn with_items<R>(&self, read: impl FnOnce(&[FileItem]) -> R) -> R {
+        if let Some((weak_store, indices)) = self.imp().virtual_order.borrow().as_ref() {
+            if let Some(store) = weak_store.upgrade() {
+                let items: Vec<FileItem> = indices
+                    .iter()
+                    .filter_map(|&idx| store.item_at(idx as usize))
+                    .collect();
+                return read(&items);
+            }
+            return read(&[]);
+        }
         read(&self.imp().sorted.borrow())
     }
 
@@ -119,11 +169,55 @@ impl SortedItems {
     pub(super) fn sort(&self) {
         let imp = self.imp();
         imp.sorts.set(true);
+        let virtual_store = imp
+            .virtual_order
+            .borrow()
+            .as_ref()
+            .and_then(|(w, _)| w.upgrade());
+        if let Some(store) = virtual_store {
+            let order = store.with_entries(|entries| sorters::order_of_entries(entries, self.rules()));
+            if let Some(new_order) = order {
+                let old_len = imp
+                    .virtual_order
+                    .borrow()
+                    .as_ref()
+                    .map_or(0, |(_, v)| v.len());
+                let new_len = new_order.len();
+                imp.virtual_order
+                    .replace(Some((store.downgrade(), new_order)));
+                if old_len > 0 || new_len > 0 {
+                    self.items_changed(0, as_position(old_len), as_position(new_len));
+                }
+                return;
+            }
+            // Fall back to materialized path when rules need full FileItem (e.g. grouping).
+            let items: Vec<FileItem> = (0..store.n_items())
+                .filter_map(|p| store.item_at(p as usize))
+                .collect();
+            imp.virtual_order.replace(None);
+            *imp.listed.borrow_mut() = items.clone();
+            *imp.sorted.borrow_mut() = items;
+        }
         let changed = sorters::sort(&mut imp.sorted.borrow_mut(), self.rules());
         if let Some((first, last)) = changed {
             let count = as_position(last + 1 - first);
             self.items_changed(as_position(first), count, count);
         }
+    }
+
+    /// Unwraps `source` to an unfiltered [`FileStore`] when eligible for the virtualized fast path.
+    fn unfiltered_file_store(source: &gio::ListModel) -> Option<crate::folder_view::file_store::FileStore> {
+        if let Some(store) = source.downcast_ref::<crate::folder_view::file_store::FileStore>() {
+            return Some(store.clone());
+        }
+        let filter_model = source.downcast_ref::<gtk::FilterListModel>()?;
+        if filter_model.filter().is_some() {
+            return None;
+        }
+        filter_model
+            .model()?
+            .downcast::<crate::folder_view::file_store::FileStore>()
+            .ok()
     }
 
     /// Takes in a change of the source.
@@ -132,6 +226,43 @@ impl SortedItems {
             return;
         }
         let imp = self.imp();
+        if let Some(store) = Self::unfiltered_file_store(source) {
+            let maybe_order = if imp.sorts.get() {
+                store.with_entries(|entries| sorters::order_of_entries(entries, self.rules()))
+            } else {
+                Some((0..store.n_items()).collect())
+            };
+            if let Some(new_order) = maybe_order {
+                let old_len = imp
+                    .virtual_order
+                    .borrow()
+                    .as_ref()
+                    .map_or_else(|| imp.sorted.borrow().len(), |(_, v)| v.len());
+                let new_len = new_order.len();
+                imp.listed.borrow_mut().clear();
+                imp.sorted.borrow_mut().clear();
+                imp.virtual_order
+                    .replace(Some((store.downgrade(), new_order)));
+                self.items_changed(0, as_position(old_len), as_position(new_len));
+                return;
+            }
+        }
+        // Leaving virtualized mode (e.g., filter became active): clear virtual_order first.
+        if let Some((_, old_indices)) = imp.virtual_order.take() {
+            let old_len = old_indices.len();
+            let all: Vec<FileItem> = (0..source.n_items())
+                .filter_map(|p| source.item(p).and_downcast::<FileItem>())
+                .collect();
+            *imp.listed.borrow_mut() = all.clone();
+            let mut sorted = all;
+            if imp.sorts.get() {
+                sorters::sort(&mut sorted, self.rules());
+            }
+            let new_len = sorted.len();
+            *imp.sorted.borrow_mut() = sorted;
+            self.items_changed(0, as_position(old_len), as_position(new_len));
+            return;
+        }
         let new: Vec<FileItem> = (position..position + added)
             .map(|position| {
                 source
@@ -186,14 +317,16 @@ impl SortedItems {
             }
             return range;
         }
-        let mut marked: HashSet<*const std::ffi::c_void> = HashSet::new();
         let starts_empty = sorted.is_empty();
-        if !starts_empty {
+        let bulk_append = !starts_empty && new.len() > sorted.len().saturating_mul(4);
+        let mut marked: HashSet<*const std::ffi::c_void> = HashSet::new();
+        if !starts_empty && !bulk_append {
+            marked.reserve(new.len());
             marked.extend(new.iter().map(address));
         }
         sorted.extend(new);
         sorters::sort(sorted, rules);
-        if starts_empty {
+        if starts_empty || bulk_append {
             return Some((0, sorted.len() - 1));
         }
         let is_new = |item: &FileItem| marked.contains(&address(item));
@@ -298,7 +431,7 @@ mod tests {
 
     /// A sorted model over `store`, and a copy of it kept only by the
     /// changes it reports.
-    fn followed(store: &gio::ListStore) -> (SortedItems, Rc<RefCell<Vec<FileItem>>>) {
+    fn followed(store: &crate::folder_view::file_store::FileStore) -> (SortedItems, Rc<RefCell<Vec<FileItem>>>) {
         let rules = SortRules::default();
         rules
             .columns

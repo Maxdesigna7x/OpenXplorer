@@ -367,7 +367,7 @@ mod tests {
     /// A details view showing files named `names`.
     fn view_of(names: &[&str]) -> (DetailsView, FolderModel) {
         let model = FolderModel::new();
-        let store = gio::ListStore::new::<FileItem>();
+        let store = crate::folder_view::file_store::FileStore::new();
         for name in names {
             store.append(&FileItem::new(file_entry(name)));
         }

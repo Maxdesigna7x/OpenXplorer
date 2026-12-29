@@ -41,11 +41,13 @@ pub(super) enum CommandOption {
     /// `--split`: the window opens split, the locations paired into its
     /// panes (Dolphin's `--split`, INT-005).
     Split,
+    /// `--background`: pre-warm and stay resident in the background with no window.
+    Background,
 }
 
 impl CommandOption {
     /// Every option, in `CLI_OPTIONS` order.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::NewWindow,
         Self::ThisPc,
         Self::Windows,
@@ -55,6 +57,7 @@ impl CommandOption {
         Self::SoftwareRendering,
         Self::Quit,
         Self::Split,
+        Self::Background,
     ];
 
     /// The option's long name, without the dashes.
@@ -69,6 +72,7 @@ impl CommandOption {
             Self::SoftwareRendering => "software-rendering",
             Self::Quit => "quit",
             Self::Split => "split",
+            Self::Background => "background",
         }
     }
 
@@ -91,6 +95,9 @@ impl CommandOption {
                 ox_core::i18n::gettext_static("Close all OpenXplorer windows after file operations finish")
             }
             Self::Split => ox_core::i18n::gettext_static("Show the locations side by side in split view"),
+            Self::Background => {
+                ox_core::i18n::gettext_static("Start ready in the background without opening a window")
+            }
         }
     }
 }
@@ -101,6 +108,8 @@ impl CommandOption {
 pub(super) enum CommandRequest {
     /// `--quit`.
     Quit,
+    /// `--background`: stay resident with no window.
+    Background,
     /// `--filemanager-service`.
     FileManagerService,
     /// `--select <files>`.
@@ -185,6 +194,8 @@ impl CommandRequest {
         let locations: Vec<String> = locations.into_iter().map(outside_location).collect();
         let request = if has_option(CommandOption::Quit) {
             Self::Quit
+        } else if has_option(CommandOption::Background) {
+            Self::Background
         } else if has_option(CommandOption::FileManagerService) {
             Self::FileManagerService
         } else if has_option(CommandOption::Select) {
@@ -456,6 +467,7 @@ mod tests {
                 "software-rendering",
                 "quit",
                 "split",
+                "background",
             ]
         );
     }

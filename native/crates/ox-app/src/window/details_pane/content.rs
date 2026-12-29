@@ -304,7 +304,7 @@ fn item_content(item: &FileItem, facts: &PaneFacts<'_>) -> PaneContent {
         dates(entry.meta.created)
     };
     let mut properties = vec![
-        Property::new(keys::TYPE, message_id("Type"), entry.type_label.clone()),
+        Property::new(keys::TYPE, message_id("Type"), entry.type_label.to_string()),
         Property::new(keys::SIZE, message_id("Size"), size),
         Property::new(
             keys::LOCATION,
@@ -609,7 +609,7 @@ mod tests {
         let song = |uri: &str| {
             let mut entry = file_entry("Song.mp3");
             entry.uri = uri.to_owned();
-            entry.content_type = Some("audio/mpeg".to_owned());
+            entry.content_type = Some("audio/mpeg".into());
             entry
         };
         let on = PreviewRules {
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(content.media, None, "nor for a share's file mounted here");
 
         let mut recent = song("recent:///5b2d");
-        recent.meta.recent_target = Some("file:///tmp/ox-test/Song.mp3".to_owned());
+        std::sync::Arc::make_mut(&mut recent.meta).recent_target = Some("file:///tmp/ox-test/Song.mp3".to_owned());
         let content = content_with(
             &[FileItem::new(recent)],
             "recent:///",
@@ -689,7 +689,7 @@ mod tests {
         let mut entry = file_entry("Notes.txt");
         entry.size = Some(2048);
         entry.modified = Some(1_790_000_000);
-        entry.meta.created = Some(1_780_000_000);
+        std::sync::Arc::make_mut(&mut entry.meta).created = Some(1_780_000_000);
         let content = content_for(&[FileItem::new(entry.clone())], "file:///tmp/ox-test");
         assert_eq!(
             names(&content),
@@ -716,7 +716,7 @@ mod tests {
     #[test]
     fn a_missing_date_leaves_its_row_out() {
         let mut entry = file_entry("Notes.txt");
-        entry.meta.created = None;
+        std::sync::Arc::make_mut(&mut entry.meta).created = None;
         let content = content_for(&[FileItem::new(entry)], "file:///tmp/ox-test");
         assert_eq!(property(&content, keys::CREATED), None);
     }
@@ -740,7 +740,7 @@ mod tests {
     fn a_local_file_is_previewed_by_its_type() {
         let mut photo = file_entry("Beach.png");
         photo.uri = "file:///tmp/ox-test/Beach.png".to_owned();
-        photo.content_type = Some("image/png".to_owned());
+        photo.content_type = Some("image/png".into());
         photo.size = Some(10);
         let content = content_for(&[FileItem::new(photo.clone())], "file:///tmp/ox-test");
         assert_eq!(
@@ -759,7 +759,7 @@ mod tests {
                 modified: photo.modified,
             })
         );
-        photo.content_type = Some("video/mp4".to_owned());
+        photo.content_type = Some("video/mp4".into());
         assert!(matches!(
             MediaPreview::of(&FileItem::new(photo.clone()), NO_NETWORK_PREVIEWS),
             Some(MediaPreview::Recording { is_video: true, .. })
@@ -778,7 +778,7 @@ mod tests {
     fn a_folder_has_no_size_and_no_media_details() {
         let mut entry = folder_entry("Projects");
         entry.modified = Some(1_790_000_000);
-        entry.meta.created = Some(1_780_000_000);
+        std::sync::Arc::make_mut(&mut entry.meta).created = Some(1_780_000_000);
         let item = FileItem::new(entry);
         let uri = item.entry().uri.clone();
         let content = content_for(&[item], "file:///tmp/ox-test");

@@ -359,7 +359,7 @@ impl BrowserWindow {
             let progress_window = window.clone();
             let progress_run = run.clone();
             glib::spawn_future_local(async move {
-                let rows = gio::ListStore::new::<FileItem>();
+                let rows = crate::folder_view::file_store::FileStore::new();
                 while let Ok(update) = ready.recv().await {
                     let Some(window) = progress_window
                         .upgrade()
@@ -523,7 +523,7 @@ impl BrowserWindow {
             self.change_model(|| reconcile::update_in_place(&rows, entries));
             rows
         } else {
-            let rows = gio::ListStore::new::<FileItem>();
+            let rows = crate::folder_view::file_store::FileStore::new();
             rows.extend_from_slice(&merged.items);
             rows
         };

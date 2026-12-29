@@ -153,8 +153,8 @@ mod tests {
 
     fn item_owned_by(name: &str, owner: Option<&str>, created: Option<u64>) -> FileItem {
         let mut entry = file_entry(name);
-        entry.meta.owner = owner.map(str::to_owned);
-        entry.meta.created = created;
+        std::sync::Arc::make_mut(&mut entry.meta).owner = owner.map(Into::into);
+        std::sync::Arc::make_mut(&mut entry.meta).created = created;
         FileItem::new(entry)
     }
 

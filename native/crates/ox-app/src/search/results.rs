@@ -21,7 +21,7 @@ use crate::folder_view::item::FileItem;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Listing<'a> {
     /// The folder's items, as its tab holds them.
-    pub items: &'a gio::ListStore,
+    pub items: &'a crate::folder_view::file_store::FileStore,
     /// The folder's URI.
     pub folder: &'a str,
     /// Whether hidden items are shown.

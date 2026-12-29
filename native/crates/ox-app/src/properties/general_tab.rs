@@ -183,7 +183,7 @@ pub(super) fn general_tab(
 /// `.lnk` Windows shows there does not exist here ([`Entry::is_shortcut`]).
 fn type_of_file(entry: &Entry) -> String {
     if entry.is_shortcut() {
-        return entry.type_label.clone();
+        return entry.type_label.to_string();
     }
     let extension = std::path::Path::new(&entry.name)
         .extension()
@@ -194,7 +194,7 @@ fn type_of_file(entry: &Entry) -> String {
             "{type} (.{extension})",
             &[("type", &entry.type_label), ("extension", extension)],
         ),
-        None => entry.type_label.clone(),
+        None => entry.type_label.to_string(),
     }
 }
 

@@ -184,7 +184,7 @@ impl BrowserWindow {
     /// when it is next shown.
     fn move_tabs_home_from(&self, root: &str) {
         let home = file_uri(&glib::home_dir());
-        let (stale, is_active_inside): (Vec<gio::ListStore>, bool) = {
+        let (stale, is_active_inside): (Vec<crate::folder_view::file_store::FileStore>, bool) = {
             let mut session = self.imp().session.borrow_mut();
             let active = session.active_id();
             let is_active_inside = session.active().is_some_and(|tab| is_inside(tab.uri(), root));
@@ -219,7 +219,7 @@ impl BrowserWindow {
     /// dropped after the session is released, because dropping the active
     /// tab's items runs the view's handlers, which read the session.
     pub(super) fn mark_tabs_stale(&self, is_stale: impl Fn(&str) -> bool) {
-        let mut stale: Vec<gio::ListStore> = Vec::new();
+        let mut stale: Vec<crate::folder_view::file_store::FileStore> = Vec::new();
         self.imp().session.borrow_mut().change_panes(|tab| {
             if is_stale(tab.uri()) {
                 stale.push(tab.mark_stale());

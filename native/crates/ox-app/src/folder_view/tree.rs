@@ -57,20 +57,20 @@ struct TreeState {
 /// Reloading metadata can replace the folder row and its child store.
 #[derive(Debug)]
 struct ChildListing {
-    store: glib::WeakRef<gio::ListStore>,
+    store: glib::WeakRef<crate::folder_view::file_store::FileStore>,
     /// Kept until collapse or replacement; dropping cancels pending I/O.
     _listing: Listing,
 }
 
 impl ChildListing {
-    fn new(store: &gio::ListStore, listing: Listing) -> Self {
+    fn new(store: &crate::folder_view::file_store::FileStore, listing: Listing) -> Self {
         Self {
             store: store.downgrade(),
             _listing: listing,
         }
     }
 
-    fn belongs_to(&self, store: &gio::ListStore) -> bool {
+    fn belongs_to(&self, store: &crate::folder_view::file_store::FileStore) -> bool {
         self.store.upgrade().as_ref() == Some(store)
     }
 }
@@ -345,16 +345,16 @@ fn tree_over(sorted: &gio::ListModel, sorter: &ItemSorter, filter: &gtk::CustomF
 /// An empty, filtered and sorted list for a folder's contents; the folder
 /// is listed into it when it expands.
 fn child_items(sorter: &ItemSorter, filter: &gtk::CustomFilter) -> gtk::SortListModel {
-    let store = gio::ListStore::new::<FileItem>();
+    let store = crate::folder_view::file_store::FileStore::new();
     let filtered = gtk::FilterListModel::new(Some(store), Some(filter.clone()));
     gtk::SortListModel::new(Some(filtered), sorter.borrow().clone())
 }
 
 /// The store under a list [`child_items`] made.
-fn child_store(children: &gio::ListModel) -> Option<gio::ListStore> {
+fn child_store(children: &gio::ListModel) -> Option<crate::folder_view::file_store::FileStore> {
     let sorted = children.downcast_ref::<gtk::SortListModel>()?;
     let filtered = sorted.model().and_downcast::<gtk::FilterListModel>()?;
-    filtered.model().and_downcast::<gio::ListStore>()
+    filtered.model().and_downcast::<crate::folder_view::file_store::FileStore>()
 }
 
 #[cfg(test)]
@@ -375,7 +375,7 @@ mod tests {
         std::fs::write(fixture.path("Documents/inside.txt"), b"Synthetic data").unwrap();
         let mut entry = crate::test_support::folder_entry("Documents");
         entry.uri = fixture.uri_of("Documents");
-        let store = gio::ListStore::new::<FileItem>();
+        let store = crate::folder_view::file_store::FileStore::new();
         store.append(&FileItem::new(entry.clone()));
         let sorted = gtk::SortListModel::new(Some(store.clone()), None::<gtk::Sorter>);
         let tree = FolderTree::new(&sorted, &ItemSorter::default(), &gtk::CustomFilter::new(|_| true));
@@ -419,7 +419,7 @@ mod tests {
         std::fs::write(nested.join("inside.txt"), b"Synthetic data\n").expect("an inner file");
         let mut entry = crate::test_support::folder_entry("Documents");
         entry.uri = fixture.uri_of("Documents");
-        let store = gio::ListStore::new::<FileItem>();
+        let store = crate::folder_view::file_store::FileStore::new();
         store.append(&FileItem::new(entry));
         let sorted = gtk::SortListModel::new(Some(store), None::<gtk::Sorter>);
         let filter = gtk::CustomFilter::new(|_| true);

@@ -17,7 +17,8 @@ use gtk::{gio, glib};
 use ox_core::search::SearchFacets;
 
 use crate::folder_view::details::GroupTitle;
-use crate::folder_view::filter::{ChooserListing, FilterState, Visibility};
+use crate::folder_view::file_store::FileStore;
+use crate::folder_view::filter::{ChooserListing, FilterState};
 use crate::folder_view::grid::CollapsedGroups;
 use crate::folder_view::groups::{GroupClocks, Grouping};
 use crate::folder_view::item::FileItem;
@@ -99,10 +100,8 @@ fn needs_filter(state: &FilterState, has_hidden: bool) -> bool {
 }
 
 /// Whether any of the `count` items of `store` from `position` is hidden.
-fn any_hidden(store: &gio::ListStore, position: u32, count: u32) -> bool {
-    (position..position.saturating_add(count))
-        .filter_map(|position| store.item(position).and_downcast::<FileItem>())
-        .any(|item| item.visibility() == Visibility::Hidden)
+fn any_hidden(store: &FileStore, position: u32, count: u32) -> bool {
+    store.any_hidden_in(position, count)
 }
 
 /// Whether `column_sorter` is a details view's sorter with no column.
@@ -148,14 +147,14 @@ pub(crate) struct FolderModel {
     /// (VIEW-022).
     collapsed: CollapsedGroups,
     /// The store shown, whose collapsed groups stay while it does.
-    store: RefCell<Option<glib::WeakRef<gio::ListStore>>>,
+    store: RefCell<Option<glib::WeakRef<FileStore>>>,
     /// The selected items, once looked up; forgotten when the selection or
     /// the items change.
     selected: Rc<RefCell<Option<Rc<SelectedItems>>>>,
     /// Whether the store shown holds a hidden item, and the handler that
     /// keeps that up to date as items are added.
     hidden: Rc<Cell<bool>>,
-    hidden_watch: RefCell<Option<(glib::WeakRef<gio::ListStore>, glib::SignalHandlerId)>>,
+    hidden_watch: RefCell<Option<(glib::WeakRef<FileStore>, glib::SignalHandlerId)>>,
 }
 
 impl FolderModel {
@@ -170,7 +169,7 @@ impl FolderModel {
                 && state.passes_facets(item.entry())
                 && state.passes_chooser(item.entry())
         });
-        let filter_model = gtk::FilterListModel::new(None::<gio::ListStore>, None::<gtk::Filter>);
+        let filter_model = gtk::FilterListModel::new(None::<FileStore>, None::<gtk::Filter>);
         let rules = SortRules::default();
         let sort_model = SortedItems::new(&filter_model, rules.clone());
         let item_sorter = ItemSorter::default();
@@ -338,7 +337,7 @@ impl FolderModel {
 
     /// Expands every collapsed group while `store` is the one shown, as
     /// it is about to list another folder.
-    pub(crate) fn expand_groups_of(&self, store: &gio::ListStore) {
+    pub(crate) fn expand_groups_of(&self, store: &FileStore) {
         let shown = self.store.borrow().as_ref().and_then(glib::WeakRef::upgrade);
         if shown.as_ref() == Some(store) {
             self.collapsed.borrow_mut().clear();
@@ -384,7 +383,7 @@ impl FolderModel {
     }
 
     /// True when `store` is already the active store mounted on `filter_model`.
-    pub(crate) fn shows_store(&self, store: &gio::ListStore) -> bool {
+    pub(crate) fn shows_store(&self, store: &FileStore) -> bool {
         let shown = self.store.borrow().as_ref().and_then(glib::WeakRef::upgrade);
         shown.as_ref() == Some(store) && self.filter_model.model().is_some()
     }
@@ -392,7 +391,7 @@ impl FolderModel {
     /// Shows another tab's items, with no folder expanded and, unless the
     /// store is the one shown, no group collapsed: Windows keeps groups
     /// collapsed only while the folder stays open.
-    pub(crate) fn set_store(&self, store: Option<&gio::ListStore>) {
+    pub(crate) fn set_store(&self, store: Option<&FileStore>) {
         let shown = self.store.borrow().as_ref().and_then(glib::WeakRef::upgrade);
         if shown.as_ref() == store && self.filter_model.model().is_some() == store.is_some() {
             return;
@@ -415,7 +414,7 @@ impl FolderModel {
 
     /// Follows whether `store` holds a hidden item, giving the filter model
     /// its filter when one arrives ([`needs_filter`]).
-    fn watch_hidden(&self, store: Option<&gio::ListStore>) {
+    fn watch_hidden(&self, store: Option<&FileStore>) {
         if let Some((old, handler)) = self.hidden_watch.take() {
             if let Some(old) = old.upgrade() {
                 old.disconnect(handler);
@@ -427,7 +426,7 @@ impl FolderModel {
         if needed != self.filter_model.filter().is_some() {
             // Let go of the old store first, so it is not filtered again
             // on its way out.
-            self.filter_model.set_model(None::<&gio::ListStore>);
+            self.filter_model.set_model(None::<&FileStore>);
             self.apply_filter_need();
         }
         let Some(store) = store else { return };
@@ -458,7 +457,7 @@ impl FolderModel {
     /// Gives the items the filter before hidden items are added to
     /// `store`, while it is the store shown, so they are never handed
     /// through even for a moment.
-    pub(crate) fn expect_hidden_items(&self, store: &gio::ListStore) {
+    pub(crate) fn expect_hidden_items(&self, store: &FileStore) {
         let watched = self
             .hidden_watch
             .borrow()
@@ -487,17 +486,25 @@ impl FolderModel {
     /// How many of `store`'s items the folder lists, searched or not: the
     /// hidden ones count only while hidden files are shown, as the Python
     /// backend lists them (`enumerate_folder(uri, showHidden)`).
-    pub(crate) fn listed_count(&self, store: &gio::ListStore) -> u32 {
+    pub(crate) fn listed_count(&self, store: &FileStore) -> u32 {
         let filter = self.filter_state.borrow();
         let hides_nothing = filter.shows_hidden() || (self.shows_store(store) && !self.hidden.get());
         if hides_nothing && filter.passes_every_entry() {
             return store.n_items();
         }
-        let listed = store
-            .iter::<FileItem>()
-            .filter_map(Result::ok)
-            .filter(|item| filter.lists(item.visibility()) && filter.passes_chooser(item.entry()))
-            .count();
+        let listed = store.with_entries(|entries| {
+            entries
+                .iter()
+                .filter(|entry| {
+                    let visibility = if entry.is_hidden {
+                        crate::folder_view::filter::Visibility::Hidden
+                    } else {
+                        crate::folder_view::filter::Visibility::Visible
+                    };
+                    filter.lists(visibility) && filter.passes_chooser(entry)
+                })
+                .count()
+        });
         u32::try_from(listed).unwrap_or(u32::MAX)
     }
 
@@ -520,11 +527,37 @@ impl FolderModel {
         read(&items)
     }
 
+    /// Visits each shown item's [`ox_core::entry::Entry`] in display order
+    /// without materializing off-screen [`FileItem`] GObjects.
+    pub(crate) fn for_each_shown_entry(
+        &self,
+        mut visit: impl FnMut(usize, &ox_core::entry::Entry) -> std::ops::ControlFlow<()>,
+    ) {
+        if self.selection.model().as_ref() == Some(self.sort_model.upcast_ref()) {
+            self.sort_model.for_each_entry(visit);
+            return;
+        }
+        for pos in 0..self.n_items() {
+            if let Some(item) = self.item(pos) {
+                if visit(pos as usize, item.entry()).is_break() {
+                    break;
+                }
+            }
+        }
+    }
+
     /// The display position of the item at `uri`, if it is shown.
     pub(crate) fn position_of_uri(&self, uri: &str) -> Option<u32> {
-        let position =
-            self.with_shown_items(|items| items.iter().position(|item| item.entry().uri == uri))?;
-        u32::try_from(position).ok()
+        let mut found = None;
+        self.for_each_shown_entry(|pos, entry| {
+            if entry.uri == uri {
+                found = u32::try_from(pos).ok();
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        found
     }
 
     /// The display name at a position, or `None` past the end.
@@ -605,10 +638,14 @@ impl FolderModel {
             return Rc::clone(selected);
         }
         let positions = self.selected_positions();
-        let items: Vec<FileItem> = self.with_shown_items(|items| {
-            let at = |position: u32| items.get(usize::try_from(position).ok()?).cloned();
-            positions.into_iter().filter_map(at).collect()
-        });
+        let items: Vec<FileItem> = if positions.is_empty() {
+            Vec::new()
+        } else {
+            positions
+                .into_iter()
+                .filter_map(|pos| self.item(pos))
+                .collect()
+        };
         let selected = Rc::new(SelectedItems {
             summary: SelectionSummary::of(&items),
             items,
@@ -653,26 +690,18 @@ impl FolderModel {
             return false;
         }
         let mut predicate = predicate;
-        self.with_shown_items(|items| {
-            let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) else {
-                return false;
-            };
-            if items
-                .get(usize::try_from(first).unwrap_or(usize::MAX))
-                .is_some_and(&mut predicate)
-            {
+        let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) else {
+            return false;
+        };
+        if self.item(first).as_ref().is_some_and(&mut predicate) {
+            return true;
+        }
+        while let Some(pos) = iter.next() {
+            if self.item(pos).as_ref().is_some_and(&mut predicate) {
                 return true;
             }
-            while let Some(pos) = iter.next() {
-                if items
-                    .get(usize::try_from(pos).unwrap_or(usize::MAX))
-                    .is_some_and(&mut predicate)
-                {
-                    return true;
-                }
-            }
-            false
-        })
+        }
+        false
     }
 
     /// Selects only `position`.
@@ -730,15 +759,14 @@ impl FolderModel {
         }
         let wanted: HashSet<&str> = uris.iter().map(String::as_str).collect();
         let selected = gtk::Bitset::new_empty();
-        let count = self.with_shown_items(|items| {
-            for (index, item) in items.iter().enumerate() {
-                if wanted.contains(item.entry().uri.as_str()) {
-                    if let Ok(position) = u32::try_from(index) {
-                        selected.add(position);
-                    }
+        let count = self.n_items();
+        self.for_each_shown_entry(|index, entry| {
+            if wanted.contains(entry.uri.as_str()) {
+                if let Ok(position) = u32::try_from(index) {
+                    selected.add(position);
                 }
             }
-            u32::try_from(items.len()).unwrap_or(u32::MAX)
+            std::ops::ControlFlow::Continue(())
         });
         let everything = gtk::Bitset::new_range(0, count);
         self.selection.set_selection(&selected, &everything);
@@ -758,7 +786,7 @@ mod tests {
     use crate::test_support::file_entry;
 
     /// A model showing a tab's store of files called `names`, and the store.
-    fn model_with(names: &[&str]) -> (FolderModel, gio::ListStore) {
+    fn model_with(names: &[&str]) -> (FolderModel, FileStore) {
         let store = store_of_files(names);
         let model = FolderModel::new();
         model.set_store(Some(&store));

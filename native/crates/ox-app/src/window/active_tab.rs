@@ -19,7 +19,7 @@ impl BrowserWindow {
     }
 
     /// The items of tab `id`, unfiltered and unsorted, while it is open.
-    pub(super) fn tab_store(&self, id: TabId) -> Option<gio::ListStore> {
+    pub(super) fn tab_store(&self, id: TabId) -> Option<crate::folder_view::file_store::FileStore> {
         let session = self.imp().session.borrow();
         session.tab(id).map(|tab| tab.store.clone())
     }

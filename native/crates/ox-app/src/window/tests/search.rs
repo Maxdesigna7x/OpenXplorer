@@ -492,7 +492,7 @@ fn a_new_file_in_an_indexed_folder_appears_in_the_shown_search() {
 }
 
 /// The rows a shown search holds now.
-fn shown_rows(test: &TestWindow) -> gtk::gio::ListStore {
+fn shown_rows(test: &TestWindow) -> crate::folder_view::file_store::FileStore {
     let search = test.window.imp().search.borrow();
     search.results().cloned().expect("the search shows its own rows")
 }

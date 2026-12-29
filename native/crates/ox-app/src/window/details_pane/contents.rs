@@ -589,7 +589,7 @@ mod tests {
         pane.set_visible(false);
         let mut entry = crate::test_support::file_entry(name);
         entry.uri = fixture.uri_of(name);
-        entry.content_type = Some("text/plain".to_owned());
+        entry.content_type = Some("text/plain".into());
         let selection = [FileItem::new(entry)];
         let locations = LocationContext::default();
         let content = pane_content(&PaneFacts {
@@ -622,7 +622,7 @@ mod tests {
         pane.set_visible(false);
         let mut entry = crate::test_support::file_entry("Notes 2.txt");
         entry.uri = fixture.uri_of("Notes 2.txt");
-        entry.content_type = Some("text/plain".to_owned());
+        entry.content_type = Some("text/plain".into());
         let selection = [FileItem::new(entry)];
         let locations = LocationContext::default();
         let content = pane_content(&PaneFacts {

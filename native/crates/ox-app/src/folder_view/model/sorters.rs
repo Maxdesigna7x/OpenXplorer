@@ -181,6 +181,187 @@ enum Key {
     Names(SortDirection),
 }
 
+/// Fast-path virtualized sort over plain [`ox_core::entry::Entry`] values
+/// returning sorted `u32` indices without constructing any [`FileItem`] GObjects.
+/// Returns `None` when grouping or a rare sort column requires full [`FileItem`] state.
+pub(super) fn order_of_entries(entries: &[ox_core::entry::Entry], rules: &SortRules) -> Option<Vec<u32>> {
+    let options = rules.options.get();
+    if options.grouping.is_some() {
+        return None;
+    }
+    let keys = rules.keys();
+    let folders_first = options.folders_first;
+    let len = entries.len();
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    // Check if all keys are supported directly on `Entry`.
+    let primary = keys.first().copied();
+    let supported = keys.len() <= 1
+        && matches!(
+            primary,
+            None
+                | Some((
+                    SortBy::Column(SortColumn::Name | SortColumn::Modified | SortColumn::Size | SortColumn::Type),
+                    _
+                ))
+        );
+    if !supported {
+        return None;
+    }
+    // Fast contiguous path for Name ascending/descending: pack `(is_file, SortKey, index)`
+    // so pdqsort never chases `entries[idx]` except on exact SortKey ties.
+    if matches!(
+        primary,
+        None | Some((SortBy::Column(SortColumn::Name), SortDirection::Ascending | SortDirection::Descending))
+    ) {
+        let descending = matches!(
+            primary,
+            Some((SortBy::Column(SortColumn::Name), SortDirection::Descending))
+        );
+        let mut keyed: Vec<(bool, SortKey, u32)> = if len >= 4096 {
+            let threads = std::thread::available_parallelism()
+                .map_or(1, std::num::NonZero::get)
+                .min(8);
+            let chunk_size = len.div_ceil(threads);
+            let chunks: Vec<Vec<(bool, SortKey, u32)>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = entries
+                    .chunks(chunk_size)
+                    .enumerate()
+                    .map(|(ci, chunk)| {
+                        let base = ci * chunk_size;
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .enumerate()
+                                .map(|(off, e)| {
+                                    (
+                                        folders_first && !e.is_dir,
+                                        SortKey::new(&e.name),
+                                        u32::try_from(base + off).unwrap_or(u32::MAX),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("sort key worker"))
+                    .collect()
+            });
+            let mut iter = chunks.into_iter();
+            let mut out = iter.next().unwrap_or_default();
+            out.reserve_exact(len.saturating_sub(out.len()));
+            for c in iter {
+                out.extend(c);
+            }
+            out
+        } else {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    (
+                        folders_first && !e.is_dir,
+                        SortKey::new(&e.name),
+                        u32::try_from(i).unwrap_or(u32::MAX),
+                    )
+                })
+                .collect()
+        };
+        if descending {
+            keyed.sort_unstable_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| b.1.as_bytes().cmp(a.1.as_bytes()))
+                    .then_with(|| entries[a.2 as usize].name.cmp(&entries[b.2 as usize].name))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+        } else {
+            keyed.sort_unstable_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+                    .then_with(|| entries[a.2 as usize].name.cmp(&entries[b.2 as usize].name))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+        }
+        return Some(keyed.into_iter().map(|(_, _, idx)| idx).collect());
+    }
+
+    // Precompute natural sort keys in parallel for large folders (>4096 entries).
+    let sort_keys: Vec<SortKey> = if len >= 4096 {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(8);
+        let chunk_size = len.div_ceil(threads);
+        let chunks: Vec<Vec<SortKey>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = entries
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|e| SortKey::new(&e.name))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("sort key worker"))
+                .collect()
+        });
+        let mut out = Vec::with_capacity(len);
+        for c in chunks {
+            out.extend(c);
+        }
+        out
+    } else {
+        entries.iter().map(|e| SortKey::new(&e.name)).collect()
+    };
+
+    let mut indices: Vec<u32> = (0..u32::try_from(len).unwrap_or(u32::MAX)).collect();
+    match primary {
+        Some((SortBy::Column(SortColumn::Modified), dir)) => {
+            indices.sort_unstable_by(|&ai, &bi| {
+                let (a, b) = (&entries[ai as usize], &entries[bi as usize]);
+                let fa = folders_first && !a.is_dir;
+                let fb = folders_first && !b.is_dir;
+                fa.cmp(&fb)
+                    .then_with(|| directed(a.modified.cmp(&b.modified), dir))
+                    .then_with(|| sort_keys[ai as usize].as_bytes().cmp(sort_keys[bi as usize].as_bytes()))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+        }
+        Some((SortBy::Column(SortColumn::Size), dir)) => {
+            indices.sort_unstable_by(|&ai, &bi| {
+                let (a, b) = (&entries[ai as usize], &entries[bi as usize]);
+                let fa = folders_first && !a.is_dir;
+                let fb = folders_first && !b.is_dir;
+                let sa = if a.is_dir { 0 } else { a.size.unwrap_or(0) };
+                let sb = if b.is_dir { 0 } else { b.size.unwrap_or(0) };
+                fa.cmp(&fb)
+                    .then_with(|| directed(sa.cmp(&sb), dir))
+                    .then_with(|| sort_keys[ai as usize].as_bytes().cmp(sort_keys[bi as usize].as_bytes()))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+        }
+        Some((SortBy::Column(SortColumn::Type), dir)) => {
+            indices.sort_unstable_by(|&ai, &bi| {
+                let (a, b) = (&entries[ai as usize], &entries[bi as usize]);
+                let fa = folders_first && !a.is_dir;
+                let fb = folders_first && !b.is_dir;
+                fa.cmp(&fb)
+                    .then_with(|| directed(a.type_label.cmp(&b.type_label), dir))
+                    .then_with(|| sort_keys[ai as usize].as_bytes().cmp(sort_keys[bi as usize].as_bytes()))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+        }
+        _ => return None,
+    }
+    Some(indices)
+}
+
 /// Sorts `items` by `rules`, as [`compare`] compares them; items that
 /// compare equal keep their order. Gives the first and last position whose
 /// item changed, or `None` when they were in order.
@@ -237,20 +418,47 @@ fn order_of(items: &[FileItem], rules: &SortRules) -> Vec<usize> {
             }
         })
         .collect();
-    records.sort_by(|a, b| {
-        let by_first = a.place.cmp(&b.place).then(a.first.cmp(&b.first));
-        by_first
-            .then_with(|| {
-                let mut orders = keys.iter().map(|key| match key {
-                    Key::Numbers(numbers) => numbers[a.index].cmp(&numbers[b.index]),
-                    Key::Names(direction) => directed(a.name.cmp(b.name), *direction),
-                });
-                orders
-                    .find(|order| *order != Ordering::Equal)
-                    .unwrap_or(Ordering::Equal)
-            })
-            .then_with(|| a.name.cmp(b.name).then_with(|| a.raw_name.cmp(b.raw_name)))
-    });
+    let simple_name_asc = places.is_none()
+        && first.is_empty()
+        && (keys.is_empty() || matches!(keys.as_slice(), [Key::Names(SortDirection::Ascending)]));
+    let simple_name_desc = places.is_none()
+        && first.is_empty()
+        && matches!(keys.as_slice(), [Key::Names(SortDirection::Descending)]);
+    if simple_name_asc {
+        records.sort_unstable_by(|a, b| {
+            a.place
+                .1
+                .cmp(&b.place.1)
+                .then_with(|| a.name.cmp(b.name))
+                .then_with(|| a.raw_name.cmp(b.raw_name))
+                .then_with(|| a.index.cmp(&b.index))
+        });
+    } else if simple_name_desc {
+        records.sort_unstable_by(|a, b| {
+            a.place
+                .1
+                .cmp(&b.place.1)
+                .then_with(|| b.name.cmp(a.name))
+                .then_with(|| a.raw_name.cmp(b.raw_name))
+                .then_with(|| a.index.cmp(&b.index))
+        });
+    } else {
+        records.sort_unstable_by(|a, b| {
+            let by_first = a.place.cmp(&b.place).then(a.first.cmp(&b.first));
+            by_first
+                .then_with(|| {
+                    let mut orders = keys.iter().map(|key| match key {
+                        Key::Numbers(numbers) => numbers[a.index].cmp(&numbers[b.index]),
+                        Key::Names(direction) => directed(a.name.cmp(b.name), *direction),
+                    });
+                    orders
+                        .find(|order| *order != Ordering::Equal)
+                        .unwrap_or(Ordering::Equal)
+                })
+                .then_with(|| a.name.cmp(b.name).then_with(|| a.raw_name.cmp(b.raw_name)))
+                .then_with(|| a.index.cmp(&b.index))
+        });
+    }
     records.iter().map(|record| record.index).collect()
 }
 
@@ -405,9 +613,9 @@ mod tests {
                 entry.uri = format!("file:///tmp/{}/{number}", number % 3);
                 entry.modified = (number % 6 != 0).then_some(1_700_000_000 - (number % 9) * 5_000_000);
                 entry.size = (number % 8 != 0).then_some((number % 10) * 100_000);
-                entry.meta.created = (number % 4 != 0).then_some(1_600_000_000 + (number % 11) * 1000);
-                entry.meta.owner = (number % 5 != 0).then(|| format!("user {}", number % 12));
-                entry.meta.permissions = Some(0o600 + u32::try_from(number % 3).unwrap());
+                std::sync::Arc::make_mut(&mut entry.meta).created = (number % 4 != 0).then_some(1_600_000_000 + (number % 11) * 1000);
+                std::sync::Arc::make_mut(&mut entry.meta).owner = (number % 5 != 0).then(|| format!("user {}", number % 12).into());
+                std::sync::Arc::make_mut(&mut entry.meta).permissions = Some(0o600 + u32::try_from(number % 3).unwrap());
                 FileItem::new(entry)
             })
             .collect();

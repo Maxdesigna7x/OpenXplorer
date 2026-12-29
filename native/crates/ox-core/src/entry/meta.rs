@@ -3,6 +3,8 @@
 //! the owner, the permissions and a link's target, which the Sort menu
 //! offers as Dolphin's further sort roles (VIEW-019).
 
+use std::sync::Arc;
+
 use super::attributes::{string_attribute, time_attribute};
 
 /// The permission bits of a Unix mode, without the file type.
@@ -17,9 +19,9 @@ pub struct EntryMeta {
     /// Last access time, seconds since the Unix epoch.
     pub accessed: Option<u64>,
     /// The owner's user name.
-    pub owner: Option<String>,
+    pub owner: Option<Arc<str>>,
     /// The owning group's name.
-    pub group: Option<String>,
+    pub group: Option<Arc<str>>,
     /// The permission bits (`0o755`).
     pub permissions: Option<u32>,
     /// Where a symbolic link points.
@@ -40,8 +42,8 @@ impl EntryMeta {
         Self {
             created: time_attribute(info, "time::created"),
             accessed: time_attribute(info, "time::access"),
-            owner: string_attribute(info, "owner::user"),
-            group: string_attribute(info, "owner::group"),
+            owner: string_attribute(info, "owner::user").map(Arc::from),
+            group: string_attribute(info, "owner::group").map(Arc::from),
             permissions,
             // A byte string, so not one of the text attributes.
             link_target: info

@@ -25,51 +25,71 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use crate::app_context::AppContext;
 
-/// How long the application stays loaded without a window.
-const STAY_READY: Duration = Duration::from_mins(30);
-
 /// Written by Flatpak inside the sandbox of a running app once a newer
 /// version of it is installed.
 const FLATPAK_UPDATED: &str = "/app/.updated";
 
-/// Keeps `app` loaded after its last window as the settings say, now and
-/// whenever they change.
+/// Keeps `app` permanently loaded in the background after its last window
+/// closes while `stay_ready` is enabled, so subsequent launches open at once.
+///
+/// The background hold is released immediately if:
+/// - the user disables `stay_ready` in Settings,
+/// - `Installed::watch` detects that the binary/AppImage/Flatpak was upgraded,
+/// - or `app.quit()` (`--quit`) is invoked.
 pub(super) fn follow(app: &gtk::Application, context: &AppContext) {
     if has_terminal() {
         return;
     }
     let installed = Installed::of_this_process();
+    let hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>> = Rc::default();
+    let sync_hold = {
+        let hold = Rc::clone(&hold);
+        move |app: &gtk::Application, context: &AppContext| {
+            let want = should_stay_ready(context);
+            let mut slot = hold.borrow_mut();
+            if want && slot.is_none() {
+                *slot = Some(app.hold());
+            } else if !want && slot.is_some() {
+                slot.take();
+                app.set_inactivity_timeout(0);
+            }
+        }
+    };
+    // Acquire hold at startup if enabled so `--background` or post-close stays resident.
+    sync_hold(app, context);
     app.connect_window_added(glib::clone!(
         #[weak]
         context,
+        #[strong]
+        sync_hold,
         move |app, _| {
-            // Set while a window is open: it counts from when the last one
-            // closes. A process D-Bus started keeps its own short wait
-            // until it has shown a window.
-            app.set_inactivity_timeout(wait_after_last_window(&context));
+            sync_hold(app, &context);
         }
     ));
     let watches: RefCell<Vec<gio::FileMonitor>> = RefCell::default();
-    app.connect_window_removed(move |app, _| {
-        if !app.windows().is_empty() || app.inactivity_timeout() == 0 {
-            return;
-        }
-        if installed.is_replaced() {
-            end_when_unused(app);
-            return;
-        }
-        // Nothing the app opens is relative to its own folder: launches
-        // send theirs along.
-        let _ = std::env::set_current_dir("/");
-        if watches.borrow().is_empty() {
-            watches.replace(installed.watch(app));
+    app.connect_window_removed({
+        let hold = Rc::clone(&hold);
+        move |app, _| {
+            if !app.windows().is_empty() || hold.borrow().is_none() {
+                return;
+            }
+            if installed.is_replaced() {
+                end_when_unused(app, &hold);
+                return;
+            }
+            // Nothing the app opens is relative to its own folder: launches
+            // send theirs along.
+            let _ = std::env::set_current_dir("/");
+            if watches.borrow().is_empty() {
+                watches.replace(installed.watch(app, Rc::clone(&hold)));
+            }
         }
     });
     context.connect_places_changed(glib::clone!(
@@ -78,29 +98,22 @@ pub(super) fn follow(app: &gtk::Application, context: &AppContext) {
         #[weak]
         context,
         move || {
-            if !app.windows().is_empty() {
-                app.set_inactivity_timeout(wait_after_last_window(&context));
-            }
+            sync_hold(&app, &context);
         }
     ));
 }
 
-/// How long the application stays after its last window, in milliseconds;
-/// 0 ends it at once.
-fn wait_after_last_window(context: &AppContext) -> u32 {
-    if context.settings_data().preferences.stay_ready {
-        u32::try_from(STAY_READY.as_millis()).unwrap_or(u32::MAX)
-    } else {
-        0
-    }
+/// Whether the application should stay permanently resident in the background
+/// after its last window closes.
+fn should_stay_ready(context: &AppContext) -> bool {
+    context.settings_data().preferences.stay_ready
 }
 
 /// Ends `app` now if nothing uses it, else as soon as nothing does, such
 /// as the clipboard it still serves.
-fn end_when_unused(app: &gtk::Application) {
+fn end_when_unused(app: &gtk::Application, hold: &Rc<RefCell<Option<gio::ApplicationHoldGuard>>>) {
     app.set_inactivity_timeout(0);
-    // The wait is looked at when a hold ends.
-    drop(app.hold());
+    hold.borrow_mut().take();
 }
 
 /// Whether the process was started from a terminal.
@@ -141,7 +154,11 @@ impl Installed {
 
     /// Ends `app` once an upgrade replaces the program while no window is
     /// open.
-    fn watch(&self, app: &gtk::Application) -> Vec<gio::FileMonitor> {
+    fn watch(
+        &self,
+        app: &gtk::Application,
+        hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
+    ) -> Vec<gio::FileMonitor> {
         let flatpak = std::path::Path::new("/.flatpak-info")
             .exists()
             .then(|| PathBuf::from(FLATPAK_UPDATED));
@@ -156,9 +173,11 @@ impl Installed {
                 monitor.connect_changed(glib::clone!(
                     #[weak]
                     app,
+                    #[strong]
+                    hold,
                     move |_, _, _, _| {
                         if app.windows().is_empty() {
-                            end_when_unused(&app);
+                            end_when_unused(&app, &hold);
                         }
                     }
                 ));
@@ -179,17 +198,13 @@ mod tests {
     fn the_wait_after_the_last_window_follows_the_setting() {
         let fixture = Fixture::standard();
         let test = TestWindow::open(&fixture.uri());
-        assert_eq!(
-            wait_after_last_window(&test.context),
-            30 * 60 * 1000,
-            "on by default"
-        );
+        assert!(should_stay_ready(&test.context), "on by default");
         test.context.remember_preferences(PreferencesUpdate {
             stay_ready: Some(false),
             ..PreferencesUpdate::default()
         });
         crate::test_support::harness::wait_until("resident mode disabled", || {
-            wait_after_last_window(&test.context) == 0
+            !should_stay_ready(&test.context)
         });
     }
 

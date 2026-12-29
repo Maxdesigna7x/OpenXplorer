@@ -189,7 +189,7 @@ fn network_lists_the_discovered_computers_as_items() {
         "the folder left behind is no longer watched"
     );
     let computer = test.window.folder_model().item(0).expect("the computer");
-    assert_eq!(computer.entry().type_label, "Computer");
+    assert_eq!(computer.entry().type_label.as_ref(), "Computer");
     assert_eq!(Art::for_entry(computer.entry()), Art::SERVER);
     assert!(!test.window.network_info_bar().is_visible());
     assert_eq!(

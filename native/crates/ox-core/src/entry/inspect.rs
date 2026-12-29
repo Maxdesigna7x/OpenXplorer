@@ -178,7 +178,7 @@ mod tests {
         let path = folder.path().to_str().expect("temporary paths are UTF-8");
         let entry = inspect(path, None).expect("the folder exists");
         assert!(entry.is_dir);
-        assert_eq!(entry.type_label, "File folder");
+        assert_eq!(entry.type_label.as_ref(), "File folder");
         let pin = pin_target(&entry, None).expect("a folder can be pinned");
         assert_eq!(pin.uri, gio::File::for_path(folder.path()).uri());
     }

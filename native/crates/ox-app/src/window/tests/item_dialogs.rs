@@ -1205,7 +1205,7 @@ fn a_shortcut_is_typed_shortcut_and_renamed_in_properties_without_the_extension_
         fixture.path("Q3 figures").is_symlink() || extension_questions(&window) > 0
     });
 
-    assert_eq!(listed, "Shortcut");
+    assert_eq!(listed.as_ref(), "Shortcut");
     assert_eq!(type_of_file.as_deref(), Some("Shortcut"));
     assert_eq!(extension_questions(&window), 0, "no extension question");
     wait_until("the window to close", || window.is_closed());

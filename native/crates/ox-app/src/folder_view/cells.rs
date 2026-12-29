@@ -219,7 +219,7 @@ impl ItemLines {
             String::new()
         };
         Self {
-            kind: entry.type_label.clone(),
+            kind: entry.type_label.to_string(),
             size,
             modified,
         }

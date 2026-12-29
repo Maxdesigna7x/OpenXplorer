@@ -52,7 +52,7 @@ impl BrowserWindow {
     /// because dropping the active tab's items runs the view's handlers,
     /// which read the session.
     fn show_disconnected(&self, is_gone: impl Fn(TabId, &str) -> bool) {
-        let mut gone: Vec<(TabId, gio::ListStore)> = Vec::new();
+        let mut gone: Vec<(TabId, crate::folder_view::file_store::FileStore)> = Vec::new();
         self.imp().session.borrow_mut().change_panes(|tab| {
             let is_shown = tab.error.is_none() && !tab.listing_state.needs_listing();
             if is_shown && is_gone(tab.id, tab.uri()) {

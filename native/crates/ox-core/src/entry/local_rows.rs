@@ -21,6 +21,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirEntryExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use gio::prelude::*;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, StatxFlags};
@@ -48,6 +49,10 @@ const FOLDER_WIDE: [&str; 3] = ["access::can-rename", "access::can-trash", "acce
 #[derive(Debug)]
 pub(super) struct LocalRows {
     folder: gio::File,
+    /// Precomputed `file:///.../` URI prefix so ordinary rows avoid allocating a `GLocalFile`.
+    folder_uri_prefix: String,
+    /// Effective user ID for fast `can_write` check from `statx` without an extra `accessat` syscall.
+    euid: u32,
     /// The folder's own path, open for looking items up in it.
     handle: OwnedFd,
     path: PathBuf,
@@ -67,9 +72,18 @@ pub(super) struct LocalRows {
 #[derive(Debug, Default)]
 struct Learned {
     /// The user's and the group's name by their ids.
-    owners: HashMap<(u32, u32), (Option<String>, Option<String>)>,
+    owners: HashMap<(u32, u32), (Option<Arc<str>>, Option<Arc<str>>)>,
     /// The icon of each content type.
     icons: HashMap<String, Option<glib::Variant>>,
+    /// Content type guessed per simple lowercase extension (avoids global GLib lock per row).
+    content_types: HashMap<String, Arc<str>>,
+    /// Human-readable type label cached per `(content_type, lowercase_ext)`.
+    type_labels: HashMap<(String, String), Arc<str>>,
+    /// Deduplicated `Arc<EntryMeta>` for files sharing identical timestamps/owner/mode.
+    metas: HashMap<(Option<u64>, Option<u64>, u32, u32, Option<u32>), Arc<EntryMeta>>,
+    /// Cached static MIME strings shared across all rows.
+    folder_mime: Option<Arc<str>>,
+    zerosize_mime: Option<Arc<str>>,
 }
 
 impl LocalRows {
@@ -98,8 +112,15 @@ impl LocalRows {
             .split(',')
             .filter(|attribute| !FOLDER_WIDE.contains(attribute))
             .collect();
+        let mut folder_uri_prefix = folder.uri().to_string();
+        if !folder_uri_prefix.ends_with('/') {
+            folder_uri_prefix.push('/');
+        }
+        let euid = rustix::process::geteuid().as_raw();
         let mut rows = Self {
             folder: folder.clone(),
+            folder_uri_prefix,
+            euid,
             handle,
             path,
             attributes: attributes.join(","),
@@ -145,6 +166,80 @@ impl LocalRows {
         Some(unlisted.filter(|name| !listed.contains(name)).collect())
     }
 
+    /// Reads every remaining row across worker threads into a single preallocated `Vec`
+    /// without per-batch mutex contention, freeing `self.names` before combining chunks.
+    pub(super) fn read_all_vec(mut self, cancellable: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
+        let total = self.names.len();
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let parts = total.div_ceil(NAMES_AT_ONCE);
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let readers = threads.min(MOST_READERS).min(parts).max(1);
+        let next = AtomicUsize::new(0);
+        let stopped = AtomicBool::new(false);
+        let per_thread_cap = total / readers + NAMES_AT_ONCE;
+        let read_worker = || -> Result<Vec<Entry>, glib::Error> {
+            let mut learned = Learned::default();
+            let mut local = Vec::with_capacity(per_thread_cap);
+            while !stopped.load(Ordering::Relaxed) {
+                if cancellable.is_cancelled() {
+                    stopped.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let start = next.fetch_add(NAMES_AT_ONCE, Ordering::Relaxed);
+                if start >= total {
+                    break;
+                }
+                let names = &self.names[start..total.min(start + NAMES_AT_ONCE)];
+                for name in names {
+                    match self.read(name, &mut learned) {
+                        Ok(Some(row)) => local.push(row),
+                        Ok(None) => {}
+                        Err(error) => {
+                            stopped.store(true, Ordering::Relaxed);
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            Ok(local)
+        };
+        let chunks: Result<Vec<Vec<Entry>>, glib::Error> = std::thread::scope(|scope| {
+            let helpers: Vec<_> = (1..readers)
+                .map_while(|_| {
+                    std::thread::Builder::new()
+                        .name("ox-list-rows".into())
+                        .spawn_scoped(scope, read_worker)
+                        .ok()
+                })
+                .collect();
+            let mut out = Vec::with_capacity(readers);
+            out.push(read_worker()?);
+            for helper in helpers {
+                match helper.join() {
+                    Ok(res) => out.push(res?),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            Ok(out)
+        });
+        let chunks = chunks?;
+        // Free the 100k OsString list before combining chunks to cut peak RAM.
+        self.names = Vec::new();
+        cancellable.set_error_if_cancelled()?;
+        let total_rows: usize = chunks.iter().map(Vec::len).sum();
+        let mut iter = chunks.into_iter();
+        let mut combined = iter.next().unwrap_or_default();
+        // Reserve a small slack (256) so FileStore::extend_entries can absorb the
+        // first GIO batch in-place without reallocating the whole 100k Vec.
+        combined.reserve_exact(total_rows.saturating_sub(combined.len()) + 256);
+        for chunk in iter {
+            combined.extend(chunk);
+        }
+        Ok(combined)
+    }
+
     /// Reads the rows, giving them to `deliver` from several threads, a
     /// part at a time and in no order, until it returns false or
     /// `cancellable` is cancelled.
@@ -153,6 +248,7 @@ impl LocalRows {
     ///
     /// The first failure to read an item other than one deleted meanwhile,
     /// which is left out, as GIO's enumerator does.
+    #[cfg(test)]
     pub(super) fn read_all(
         &self,
         cancellable: &gio::Cancellable,
@@ -211,14 +307,16 @@ impl LocalRows {
 
     /// The row of the item called `name`; `None` once it is gone.
     fn read(&self, name: &OsStr, learned: &mut Learned) -> Result<Option<Entry>, glib::Error> {
-        let child = self.folder.child(name);
-        let row = match self.read_ordinary(name, &child, learned) {
+        let row = match self.read_ordinary(name, learned) {
             Some(row) => row,
-            None => match self.read_with_gio(&child) {
-                Ok(row) => row,
-                Err(error) if error.matches(gio::IOErrorEnum::NotFound) => return Ok(None),
-                Err(error) => return Err(error),
-            },
+            None => {
+                let child = self.folder.child(name);
+                match self.read_with_gio(&child) {
+                    Ok(row) => row,
+                    Err(error) if error.matches(gio::IOErrorEnum::NotFound) => return Ok(None),
+                    Err(error) => return Err(error),
+                }
+            }
         };
         Ok(Some(row))
     }
@@ -244,9 +342,9 @@ impl LocalRows {
         Ok(row)
     }
 
-    /// The row of `child`, called `name`, when it is an ordinary file or
+    /// The row of the item called `name`, when it is an ordinary file or
     /// folder; `None` leaves it to GIO.
-    fn read_ordinary(&self, name: &OsStr, child: &gio::File, learned: &mut Learned) -> Option<Entry> {
+    fn read_ordinary(&self, name: &OsStr, learned: &mut Learned) -> Option<Entry> {
         let shown = name.to_str()?;
         // GIO marks a name with this character as wrongly encoded.
         if shown.ends_with('~')
@@ -272,24 +370,32 @@ impl LocalRows {
         let stamp = |s: i64| u64::try_from(s).ok().filter(|t| *t != 0);
         let mode = u32::from(facts.stx_mode);
         let (kind, sniffed) = match FileType::from_raw_mode(mode) {
-            FileType::Directory if !self.may_be_own_folder(name) => {
-                (EntryKind::Directory, FOLDER_MIME_TYPE.to_owned())
-            }
-            FileType::RegularFile if facts.stx_size == 0 => {
-                (EntryKind::File, "application/x-zerosize".to_owned())
-            }
-            FileType::RegularFile => (
-                EntryKind::File,
-                gio::content_type_guess(Some(name), None::<&[u8]>).0.to_string(),
+            FileType::Directory if !self.may_be_own_folder(name) => (
+                EntryKind::Directory,
+                learned
+                    .folder_mime
+                    .get_or_insert_with(|| Arc::from(FOLDER_MIME_TYPE))
+                    .clone(),
             ),
+            FileType::RegularFile if facts.stx_size == 0 => (
+                EntryKind::File,
+                learned
+                    .zerosize_mime
+                    .get_or_insert_with(|| Arc::from("application/x-zerosize"))
+                    .clone(),
+            ),
+            FileType::RegularFile => (EntryKind::File, learned.content_type(shown, name)),
             _ => return None,
         };
         let serialized_icon = learned.icon(&sniffed);
-        let (owner, group) = learned.owner(facts.stx_uid, facts.stx_gid, child)?;
-        let can_write =
-            rustix::fs::accessat(&self.handle, name, rustix::fs::Access::WRITE_OK, AtFlags::empty()).is_ok();
+        let (owner, group) = learned.owner_lazy(facts.stx_uid, facts.stx_gid, || self.folder.child(name))?;
+        let can_write = if self.euid != 0 && facts.stx_uid == self.euid {
+            (mode & 0o200) != 0
+        } else {
+            rustix::fs::accessat(&self.handle, name, rustix::fs::Access::WRITE_OK, AtFlags::empty()).is_ok()
+        };
         let content_type = sniffed;
-        let uri = child.uri();
+        let uri = child_uri(&self.folder_uri_prefix, shown);
         let classification = classify_entry(&ItemMetadata {
             kind,
             uri: &uri,
@@ -298,8 +404,23 @@ impl LocalRows {
             has_virtual_flag: false,
         });
         let is_dir = classification.is_dir();
+        let label = learned.cached_type_label(classification.folder_type, &content_type, shown);
+        let created = has(StatxFlags::BTIME)
+            .then(|| stamp(facts.stx_btime.tv_sec))
+            .flatten();
+        let accessed = stamp(facts.stx_atime.tv_sec);
+        let permissions = Some(mode & PERMISSION_BITS);
+        let meta = learned.intern_meta(
+            created,
+            accessed,
+            facts.stx_uid,
+            facts.stx_gid,
+            owner,
+            group,
+            permissions,
+        );
         Some(Entry {
-            uri: uri.into(),
+            uri,
             name: shown.to_owned(),
             kind,
             is_dir,
@@ -307,7 +428,7 @@ impl LocalRows {
             can_operate: classification.can_operate,
             target_uri: classification.target_uri,
             size: (!is_dir).then_some(facts.stx_size),
-            type_label: type_label(classification.folder_type, Some(&content_type), shown),
+            type_label: label,
             content_type: Some(content_type),
             modified: stamp(facts.stx_mtime.tv_sec),
             is_hidden: shown.starts_with('.'),
@@ -319,16 +440,7 @@ impl LocalRows {
             can_delete: self.can_delete,
             can_write: Some(can_write),
             serialized_icon,
-            meta: Box::new(EntryMeta {
-                created: has(StatxFlags::BTIME)
-                    .then(|| stamp(facts.stx_btime.tv_sec))
-                    .flatten(),
-                accessed: stamp(facts.stx_atime.tv_sec),
-                owner,
-                group,
-                permissions: Some(mode & PERMISSION_BITS),
-                ..EntryMeta::default()
-            }),
+            meta,
         })
     }
 }
@@ -351,7 +463,107 @@ fn own_folders() -> Vec<PathBuf> {
     special.chain([glib::home_dir()]).collect()
 }
 
+/// Percent-encode a single UTF-8 filename component onto `prefix` matching `gio::File::uri()`.
+fn child_uri(prefix: &str, name: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(prefix.len() + name.len());
+    out.push_str(prefix);
+    for b in name.bytes() {
+        // RFC 3986 unreserved + GIO's unescaped path characters (matches g_filename_to_uri).
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b':' | b'@'
+            )
+        {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
 impl Learned {
+    /// Cached content-type guess for simple single-extension filenames.
+    fn content_type(&mut self, shown: &str, name: &OsStr) -> Arc<str> {
+        if let Some(dot) = shown.rfind('.') {
+            let ext = &shown[dot + 1..];
+            if dot > 0
+                && !ext.is_empty()
+                && ext.len() <= 8
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !shown[..dot].contains('.')
+            {
+                let key = ext.to_ascii_lowercase();
+                if let Some(found) = self.content_types.get(&key) {
+                    return found.clone();
+                }
+                let guessed: Arc<str> =
+                    Arc::from(gio::content_type_guess(Some(name), None::<&[u8]>).0.as_str());
+                self.content_types.insert(key, guessed.clone());
+                return guessed;
+            }
+        }
+        Arc::from(gio::content_type_guess(Some(name), None::<&[u8]>).0.as_str())
+    }
+
+    /// Cached human-readable type label when `folder_type` is `None`, keyed by `(content_type, ext)`.
+    fn cached_type_label(
+        &mut self,
+        folder_type: Option<super::classify::FolderType>,
+        content_type: &str,
+        shown: &str,
+    ) -> Arc<str> {
+        if folder_type.is_none() {
+            let ext = shown
+                .rsplit_once('.')
+                .filter(|(stem, e)| !stem.is_empty() && e.len() <= 12)
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let key = (content_type.to_owned(), ext);
+            if let Some(found) = self.type_labels.get(&key) {
+                return found.clone();
+            }
+            let label: Arc<str> = Arc::from(type_label(folder_type, Some(content_type), shown));
+            self.type_labels.insert(key, label.clone());
+            return label;
+        }
+        Arc::from(type_label(folder_type, Some(content_type), shown))
+    }
+
+    /// Deduplicates `Arc<EntryMeta>` across rows sharing identical timestamps, owner and permissions.
+    #[expect(clippy::too_many_arguments)]
+    fn intern_meta(
+        &mut self,
+        created: Option<u64>,
+        accessed: Option<u64>,
+        uid: u32,
+        gid: u32,
+        owner: Option<Arc<str>>,
+        group: Option<Arc<str>>,
+        permissions: Option<u32>,
+    ) -> Arc<EntryMeta> {
+        let key = (created, accessed, uid, gid, permissions);
+        if let Some(existing) = self.metas.get(&key) {
+            return existing.clone();
+        }
+        let meta = Arc::new(EntryMeta {
+            created,
+            accessed,
+            owner,
+            group,
+            permissions,
+            ..EntryMeta::default()
+        });
+        if self.metas.len() < 4096 {
+            self.metas.insert(key, meta.clone());
+        }
+        meta
+    }
+
     /// The icon of `content_type`, as [`Entry::serialized_icon`] keeps it.
     fn icon(&mut self, content_type: &str) -> Option<glib::Variant> {
         if let Some(icon) = self.icons.get(content_type) {
@@ -366,17 +578,18 @@ impl Learned {
         icon
     }
 
-    /// The names of the user and the group that own `child`, `None` for
-    /// one GIO does not know; `None` when GIO cannot be asked.
-    fn owner(
+    /// The names of the user and the group that own the item, constructing `gio::File`
+    /// only on the first cache miss per `(uid, gid)`.
+    fn owner_lazy(
         &mut self,
         user: u32,
         group: u32,
-        child: &gio::File,
-    ) -> Option<(Option<String>, Option<String>)> {
+        make_child: impl FnOnce() -> gio::File,
+    ) -> Option<(Option<Arc<str>>, Option<Arc<str>>)> {
         if let Some(owner) = self.owners.get(&(user, group)) {
             return Some(owner.clone());
         }
+        let child = make_child();
         let info = child
             .query_info(
                 "owner::user,owner::group",
@@ -384,7 +597,9 @@ impl Learned {
                 gio::Cancellable::NONE,
             )
             .ok()?;
-        let name = |attribute: &str| super::attributes::string_attribute(&info, attribute);
+        let name = |attribute: &str| {
+            super::attributes::string_attribute(&info, attribute).map(Arc::from)
+        };
         let owner = (name("owner::user"), name("owner::group"));
         self.owners.insert((user, group), owner.clone());
         Some(owner)
@@ -499,7 +714,7 @@ mod tests {
         let file = gio::File::for_path(folder.path());
         let listed = listed_by_gio(&file);
         let mut differs = listed[0].clone();
-        differs.type_label.push('x');
+        differs.type_label = format!("{}x", differs.type_label).into();
         assert!(LocalRows::open(&file, &[differs]).is_none(), "a row differs");
 
         let mode = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);

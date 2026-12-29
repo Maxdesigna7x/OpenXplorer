@@ -403,7 +403,7 @@ impl ItemPages {
             }
         }
         if let Some(opens_with) = general.opens_with {
-            follow_default_app(window, &opens_with, properties.entry.content_type.clone());
+            follow_default_app(window, &opens_with, properties.entry.content_type.as_deref().map(str::to_owned));
         }
         self.fill_customize(window, &properties, Some(general.icon));
     }

@@ -44,7 +44,7 @@ pub(crate) fn cell_text(column: SortColumn, item: &FileItem, dates: DateStyle) -
         SortColumn::FolderPath => item.folder_path().text.clone(),
         SortColumn::OriginalLocation => item.original_location().text.clone(),
         SortColumn::Deleted => format::column_date_text(entry.trash_deletion_date, dates),
-        SortColumn::Type => entry.type_label.clone(),
+        SortColumn::Type => entry.type_label.to_string(),
         SortColumn::Size => match (item.folder_size(), item.item_count()) {
             (Some(measured), _) => measured.size_text(),
             (None, Some(count)) => item_count_text(count),
@@ -53,7 +53,7 @@ pub(crate) fn cell_text(column: SortColumn, item: &FileItem, dates: DateStyle) -
             (None, None) => format::column_size_text(item.file_size()),
         },
         SortColumn::Extension => extension_of(item).to_owned(),
-        SortColumn::Owner => entry.meta.owner.clone().unwrap_or_default(),
+        SortColumn::Owner => entry.meta.owner.as_deref().unwrap_or_default().to_owned(),
         SortColumn::Permissions => entry
             .meta
             .permissions

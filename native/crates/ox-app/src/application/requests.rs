@@ -30,6 +30,11 @@ impl AppState {
                     glib::ExitCode::FAILURE
                 };
             }
+            CommandRequest::Background => {
+                // Keep the process pre-warmed in the background with no window open.
+                let _ = std::env::set_current_dir("/");
+                std::mem::forget(app.hold());
+            }
             CommandRequest::FileManagerService => {
                 self.context().desktop_integration().start_service_if_enabled();
             }

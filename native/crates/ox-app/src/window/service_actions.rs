@@ -76,12 +76,13 @@ impl BrowserWindow {
                     continue;
                 }
                 let mime = if entry.is_dir {
-                    "inode/directory".into()
+                    "inode/directory".to_owned()
                 } else {
                     entry
                         .content_type
-                        .clone()
-                        .unwrap_or_else(|| "application/octet-stream".into())
+                        .as_deref()
+                        .unwrap_or("application/octet-stream")
+                        .to_owned()
                 };
                 result.push((entry.uri.clone(), mime));
             }

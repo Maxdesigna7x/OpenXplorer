@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
 
 use crate::folder_view::cells::CellOwners;
 use crate::folder_view::details::DetailsView;
@@ -144,7 +144,7 @@ const KEYBOARD_ON_EMPTY_LIST: &str = "keyboard-on-empty-list";
 /// for.
 #[derive(Debug, Clone)]
 pub(crate) struct StyledFor {
-    store: glib::WeakRef<gio::ListStore>,
+    store: glib::WeakRef<crate::folder_view::file_store::FileStore>,
     uri: String,
 }
 
@@ -156,7 +156,7 @@ impl FolderPane {
 
     /// Notes that the pane shows the folder style of `uri` for the tab
     /// whose items are `store`.
-    pub(crate) fn set_styled_for(&self, store: &gio::ListStore, uri: &str) {
+    pub(crate) fn set_styled_for(&self, store: &crate::folder_view::file_store::FileStore, uri: &str) {
         self.stop_zoom_animation();
         self.imp().styled.replace(Some(StyledFor {
             store: store.downgrade(),
@@ -175,7 +175,7 @@ impl FolderPane {
     /// Whether the pane shows the folder style of `uri` for the tab whose
     /// items are `store`. A tab moved to another folder keeps its store,
     /// so the location counts too.
-    pub(crate) fn is_styled_for(&self, store: &gio::ListStore, uri: &str) -> bool {
+    pub(crate) fn is_styled_for(&self, store: &crate::folder_view::file_store::FileStore, uri: &str) -> bool {
         self.imp().styled.borrow().as_ref().is_some_and(|styled| {
             styled.store.upgrade().is_some_and(|shown| shown == *store)
                 && ox_core::location::same_location(&styled.uri, uri)

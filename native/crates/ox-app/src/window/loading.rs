@@ -169,8 +169,7 @@ impl BrowserWindow {
             self.apply_opening_layout(id, &start.uri);
             if let Some(cached) = self.imp().directory_cache.borrow_mut().get(&start.uri) {
                 if let Some(store) = self.tab_store(id) {
-                    let items: Vec<FileItem> = cached.into_iter().map(FileItem::new).collect();
-                    self.change_model(|| store.splice(0, 0, &items));
+                    self.change_model(|| store.replace_entries(cached));
                     reconcile_cached = true;
                     if let Some(tab) = self.imp().session.borrow_mut().tab_mut(id) {
                         tab.reloading = true;
@@ -486,20 +485,20 @@ impl BrowserWindow {
         }
     }
 
-    fn append_listing_rows(&self, run: &LoadRun, entries: impl IntoIterator<Item = Entry>) -> bool {
+    fn append_listing_rows(&self, run: &LoadRun, entries: Vec<Entry>) -> bool {
         if !self.imp().session.borrow().accepts(run.tab, run.generation) {
             return false;
         }
         let Some(store) = self.tab_store(run.tab) else {
             return false;
         };
-        let items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
-        if items.iter().any(|item| item.entry().is_hidden) {
+        let has_hidden = entries.iter().any(|entry| entry.is_hidden);
+        if has_hidden {
             for pane in self.all_folder_panes() {
                 pane.model().expect_hidden_items(&store);
             }
         }
-        store.splice(store.n_items(), 0, &items);
+        store.extend_entries(entries);
         true
     }
 
@@ -654,11 +653,12 @@ impl BrowserWindow {
             ox_core::entry::ThumbnailFlavor::Large.pixels(),
         );
         let model = pane.model();
-        let requests: Vec<_> = model.with_shown_items(|items| {
-            items
-                .iter()
-                .filter_map(|item| policy.request(item.entry(), pixels))
-                .collect()
+        let mut requests = Vec::new();
+        model.for_each_shown_entry(|_, entry| {
+            if let Some(req) = policy.request(entry, pixels) {
+                requests.push(req);
+            }
+            std::ops::ControlFlow::Continue(())
         });
         if requests.is_empty() {
             return;
@@ -712,24 +712,25 @@ impl BrowserWindow {
         let show_hidden = subfolders
             .as_ref()
             .is_some_and(|_| self.sidebar().branch_options().show_hidden);
-        for item in store.iter::<FileItem>().filter_map(Result::ok) {
-            let entry = item.entry();
-            if let Some(subs) = subfolders.as_mut() {
-                if entry.kind == ox_core::entry::EntryKind::Directory
-                    && !entry.is_symlink
-                    && (show_hidden || !entry.is_hidden)
-                {
-                    subs.push(entry.uri.clone());
+        store.with_entries(|entries| {
+            for entry in entries {
+                if let Some(subs) = subfolders.as_mut() {
+                    if entry.kind == ox_core::entry::EntryKind::Directory
+                        && !entry.is_symlink
+                        && (show_hidden || !entry.is_hidden)
+                    {
+                        subs.push(entry.uri.clone());
+                    }
+                }
+                if let Some(cached) = cached_entries.as_mut() {
+                    cached.push(entry.clone());
+                } else if entry.kind == ox_core::entry::EntryKind::Directory {
+                    if let Some(dirs) = dir_entries.as_mut() {
+                        dirs.push(entry.clone());
+                    }
                 }
             }
-            if let Some(entries) = cached_entries.as_mut() {
-                entries.push(entry.clone());
-            } else if entry.kind == ox_core::entry::EntryKind::Directory {
-                if let Some(dirs) = dir_entries.as_mut() {
-                    dirs.push(entry.clone());
-                }
-            }
-        }
+        });
         if let Some(entries) = cached_entries {
             self.sidebar().seed_branch_folders(uri, &entries);
             self.imp().directory_cache.borrow_mut().put(uri, entries);

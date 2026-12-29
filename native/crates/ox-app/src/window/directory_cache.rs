@@ -124,7 +124,7 @@ mod tests {
             can_operate: true,
             target_uri: None,
             size: Some(42),
-            type_label: "File".to_owned(),
+            type_label: "File".into(),
             content_type: None,
             modified: None,
             is_hidden: false,
@@ -136,7 +136,7 @@ mod tests {
             can_delete: None,
             can_write: None,
             serialized_icon: None,
-            meta: Box::new(EntryMeta::default()),
+            meta: std::sync::Arc::default(),
         }
     }
 

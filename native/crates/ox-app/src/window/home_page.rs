@@ -1658,7 +1658,7 @@ impl BrowserWindow {
         // as a Recent files row stands for the file it names.
         let file = gio::File::for_uri(uri);
         let mut entry = entry::entry_from_info(&file, &gio::FileInfo::new());
-        entry.meta.recent_target = Some(uri.to_owned());
+        std::sync::Arc::make_mut(&mut entry.meta).recent_target = Some(uri.to_owned());
         self.activate_listed_entry(entry);
     }
 }

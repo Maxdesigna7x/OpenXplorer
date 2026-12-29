@@ -100,7 +100,6 @@ columnview.files > listview > row {
   color: @ox_text;
   background: none;
   outline: none;
-  transition: background-color 83ms linear;
 }
 /* Windows 11 File Explorer's item colours: a pale tint under the pointer,
    a stronger filled highlight for the selection, which a press shows at

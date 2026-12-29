@@ -370,7 +370,7 @@ impl BrowserWindow {
     /// folder is: the rows of every tab and the details pane.
     fn receive_folder_size(&self, uri: &str, state: &FolderSizeState) {
         self.size_scans().measured.borrow_mut().set(uri, state.clone());
-        let stores: Vec<gtk::gio::ListStore> = {
+        let stores: Vec<crate::folder_view::file_store::FileStore> = {
             let session = self.imp().session.borrow();
             session.panes().map(|tab| tab.store.clone()).collect()
         };
@@ -408,7 +408,7 @@ impl BrowserWindow {
 
 /// Gives the rows of `store` for the folder at `uri` the new `state`, and
 /// has the views draw and sort them again.
-fn update_rows_of(store: &gtk::gio::ListStore, uri: &str, state: &FolderSizeState) {
+fn update_rows_of(store: &crate::folder_view::file_store::FileStore, uri: &str, state: &FolderSizeState) {
     for position in 0..store.n_items() {
         let Some(item) = store.item(position).and_downcast::<FileItem>() else {
             continue;

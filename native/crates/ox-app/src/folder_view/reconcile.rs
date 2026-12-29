@@ -12,10 +12,10 @@
 
 use std::collections::HashMap;
 
-use gtk::gio;
 use gtk::prelude::*;
 use ox_core::entry::Entry;
 
+use crate::folder_view::file_store::FileStore;
 use crate::folder_view::item::FileItem;
 
 /// Maximum number of individual per-item mutations (removals, replacements,
@@ -69,53 +69,44 @@ impl NewListing {
 }
 
 /// Removes `count` items starting at `start`.
-fn remove_run(store: &gio::ListStore, start: u32, count: u32) {
+fn remove_run(store: &FileStore, start: u32, count: u32) {
     if count > 0 {
-        store.splice(start, count, &[] as &[FileItem]);
+        store.splice(start, count, &[]);
     }
 }
 
 /// Estimates how many individual mutations (removals + replacements +
 /// insertions) an in-place reconcile of `store` against `listing` would incur.
-fn estimate_delta_cost(store: &gio::ListStore, listing: &NewListing) -> usize {
-    let old_len = store.n_items() as usize;
-    let new_len = listing.entries.len();
-    let mut matched = 0usize;
-    let mut changed = 0usize;
-    for position in 0..store.n_items() {
-        let item = store
-            .item(position)
-            .and_downcast::<FileItem>()
-            .expect("tab stores hold FileItems");
-        if let Some(entry) = listing.get(&item.entry().uri) {
-            matched += 1;
-            if entry != item.entry() {
-                changed += 1;
+fn estimate_delta_cost(store: &FileStore, listing: &NewListing) -> usize {
+    store.with_entries(|old_entries| {
+        let old_len = old_entries.len();
+        let new_len = listing.entries.len();
+        let mut matched = 0usize;
+        let mut changed = 0usize;
+        for old_entry in old_entries {
+            if let Some(entry) = listing.get(&old_entry.uri) {
+                matched += 1;
+                if entry != old_entry {
+                    changed += 1;
+                }
             }
         }
-    }
-    let removed = old_len.saturating_sub(matched);
-    let inserted = new_len.saturating_sub(matched);
-    removed + changed + inserted
+        let removed = old_len.saturating_sub(matched);
+        let inserted = new_len.saturating_sub(matched);
+        removed + changed + inserted
+    })
 }
 
-/// Replaces the entire `store` in a single `splice` so GTK receives one
-/// `items-changed` notification instead of hundreds of individual mutations.
-fn replace_all(store: &gio::ListStore, entries: Vec<Entry>) {
-    let items: Vec<FileItem> = entries.into_iter().map(FileItem::new).collect();
-    store.splice(0, store.n_items(), &items);
+/// Replaces the entire `store` in a single notification without materializing [`FileItem`]s.
+fn replace_all(store: &FileStore, entries: Vec<Entry>) {
+    store.replace_entries(entries);
 }
 
 /// Makes `store` hold exactly `entries`, keeping the item objects of
 /// entries that did not change when the delta is small, and falling back to a
-/// single bulk `splice` when the change exceeds [`MAX_INLINE_DELTA_COST`] or
+/// single bulk replacement when the change exceeds [`MAX_INLINE_DELTA_COST`] or
 /// more than half of a bulk listing changes.
-///
-/// # Panics
-///
-/// If `store` holds anything but [`FileItem`]s; tab stores are made with
-/// `gio::ListStore::new::<FileItem>()`.
-pub(crate) fn update_in_place(store: &gio::ListStore, entries: Vec<Entry>) {
+pub(crate) fn update_in_place(store: &FileStore, entries: Vec<Entry>) {
     let old_len = store.n_items() as usize;
     let new_len = entries.len();
     if old_len == 0 && new_len == 0 {
@@ -130,8 +121,8 @@ pub(crate) fn update_in_place(store: &gio::ListStore, entries: Vec<Entry>) {
     let delta_cost = estimate_delta_cost(store, &listing);
     let max_len = old_len.max(new_len);
     if delta_cost > MAX_INLINE_DELTA_COST || (max_len >= MIN_BULK_REPLACE_LEN && delta_cost * 2 > max_len) {
-        let items = listing.into_remaining();
-        store.splice(0, store.n_items(), &items);
+        let remaining: Vec<Entry> = listing.entries.into_iter().flatten().collect();
+        store.replace_entries(remaining);
         return;
     }
 
@@ -140,22 +131,22 @@ pub(crate) fn update_in_place(store: &gio::ListStore, entries: Vec<Entry>) {
     // neighbouring removals are merged into one change.
     let mut gone_run = 0;
     for position in (0..store.n_items()).rev() {
-        let item = store
-            .item(position)
-            .and_downcast::<FileItem>()
-            .expect("tab stores hold FileItems");
-        let Some(entry) = listing.take(&item.entry().uri) else {
+        let Some(old_entry) = store.entry_at(position as usize) else {
+            continue;
+        };
+        let Some(entry) = listing.take(&old_entry.uri) else {
             gone_run += 1;
             continue;
         };
         remove_run(store, position + 1, gone_run);
         gone_run = 0;
-        if entry != *item.entry() {
+        if entry != old_entry {
             store.splice(position, 1, &[FileItem::new(entry)]);
         }
     }
     remove_run(store, 0, gone_run);
-    store.extend_from_slice(&listing.into_remaining());
+    let remaining: Vec<Entry> = listing.entries.into_iter().flatten().collect();
+    store.extend_entries(remaining);
 }
 
 #[cfg(test)]
@@ -167,14 +158,14 @@ mod tests {
     use crate::folder_view::item::store_of_files;
     use crate::test_support::file_entry;
 
-    fn items(store: &gio::ListStore) -> Vec<FileItem> {
+    fn items(store: &FileStore) -> Vec<FileItem> {
         store
             .iter::<FileItem>()
             .map(|item| item.expect("the store is not changed while iterating"))
             .collect()
     }
 
-    fn names(store: &gio::ListStore) -> Vec<String> {
+    fn names(store: &FileStore) -> Vec<String> {
         let mut names: Vec<String> = items(store)
             .iter()
             .map(|item| item.entry().name.clone())

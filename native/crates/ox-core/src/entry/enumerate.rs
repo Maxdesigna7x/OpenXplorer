@@ -102,17 +102,7 @@ async fn read_rows(
                 // listing cancels outstanding workers through the guard.
                 let read = gio::spawn_blocking(move || {
                     let reader = super::local_rows::LocalRows::open(&folder, &sample)?;
-                    let rest = std::sync::Mutex::new(Vec::new());
-                    let result = reader.read_all(&cancel, |rows| {
-                        rest.lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .extend(rows);
-                        true
-                    });
-                    Some(result.map(|()| {
-                        rest.into_inner()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    }))
+                    Some(reader.read_all_vec(&cancel))
                 })
                 .await;
                 drop(guard);

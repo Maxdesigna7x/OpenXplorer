@@ -48,6 +48,7 @@ pub use thumbnail::{
 };
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gio::prelude::Cast;
 
@@ -176,9 +177,9 @@ pub struct Entry {
     /// `None` for folders and when the backend reports no size.
     pub size: Option<u64>,
     /// Human-readable type, for example "File folder" or "PNG File".
-    pub type_label: String,
+    pub type_label: Arc<str>,
     /// MIME type, when known.
-    pub content_type: Option<String>,
+    pub content_type: Option<Arc<str>>,
     /// `time::modified` in seconds since the Unix epoch; `None` when the
     /// backend reports no time, or 0, which the Python app also showed as
     /// unknown.
@@ -205,8 +206,8 @@ pub struct Entry {
     /// `GIcon` cannot cross threads. Use [`Entry::icon`].
     pub serialized_icon: Option<glib::Variant>,
     /// The other times, the owner, the permissions and a link's target;
-    /// boxed, as most code never reads them.
-    pub meta: Box<EntryMeta>,
+    /// shared via `Arc`, as most entries in a folder share identical metadata.
+    pub meta: Arc<EntryMeta>,
 }
 
 impl Entry {
@@ -260,8 +261,8 @@ impl Entry {
             can_operate: true,
             target_uri: None,
             size: if is_dir { None } else { size },
-            type_label,
-            content_type,
+            type_label: Arc::from(type_label),
+            content_type: content_type.map(Arc::from),
             modified: modified.filter(|&seconds| seconds > 0),
             is_symlink: false,
             trash_orig_path: None,
@@ -275,7 +276,7 @@ impl Entry {
             serialized_icon,
             // Owner, permissions and the like belong to the ZIP, not to its
             // members.
-            meta: Box::default(),
+            meta: Arc::default(),
         }
     }
 
@@ -296,7 +297,7 @@ impl Entry {
             is_virtual: true,
             can_operate: false,
             size: None,
-            type_label,
+            type_label: Arc::from(type_label),
             content_type: None,
             modified: None,
             is_hidden: false,
@@ -308,7 +309,7 @@ impl Entry {
             can_delete: Some(false),
             can_write: Some(false),
             serialized_icon,
-            meta: Box::default(),
+            meta: Arc::default(),
         }
     }
 
@@ -332,7 +333,7 @@ impl Entry {
     #[must_use]
     pub fn as_item(&self) -> Entry {
         let mut item = self.clone();
-        if let Some(target) = item.meta.recent_target.take() {
+        if let Some(target) = Arc::make_mut(&mut item.meta).recent_target.take() {
             item.uri = target;
             item.target_uri = None;
         }

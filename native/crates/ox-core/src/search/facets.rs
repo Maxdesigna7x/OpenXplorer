@@ -403,7 +403,7 @@ mod tests {
         info.set_display_name(name);
         let file = gio::File::for_uri(&format!("file:///tmp/{name}"));
         let mut entry = entry_from_info(&file, &info);
-        entry.content_type = Some(content_type.to_owned());
+        entry.content_type = Some(content_type.into());
         entry.modified = modified;
         entry
     }

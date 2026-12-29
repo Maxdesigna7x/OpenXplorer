@@ -43,7 +43,7 @@ fn stamp(entry: &Entry) -> FileStamp {
 
 /// The items of the folder's listing `store` a search sees: the hidden
 /// ones only while hidden files are shown.
-fn searched_entries(store: &gio::ListStore, shows_hidden: bool) -> impl Iterator<Item = Entry> + '_ {
+fn searched_entries(store: &crate::folder_view::file_store::FileStore, shows_hidden: bool) -> impl Iterator<Item = Entry> + '_ {
     store
         .iter::<FileItem>()
         .filter_map(Result::ok)
@@ -57,7 +57,7 @@ impl BrowserWindow {
     /// listing's own (SRCH-035). A newer edit cancels the walk.
     pub(super) fn walk_folder(&self, run: SearchRun) {
         let filter = run.typed.matcher(&local_now());
-        let rows = gio::ListStore::new::<FileItem>();
+        let rows = crate::folder_view::file_store::FileStore::new();
         let mut shown = HashSet::new();
         let mut is_truncated = false;
         let active = self.imp().session.borrow().active_id();
@@ -281,7 +281,7 @@ impl BrowserWindow {
     /// `text`, and adds those of `unlisted` whose text matches now, unless
     /// the search, or a newer listing of its folder, has moved on
     /// meanwhile.
-    fn recheck_contents(&self, rows: &gio::ListStore, text: &str, changed: Vec<Entry>, unlisted: Vec<Entry>) {
+    fn recheck_contents(&self, rows: &crate::folder_view::file_store::FileStore, text: &str, changed: Vec<Entry>, unlisted: Vec<Entry>) {
         let generation = self.imp().content_recheck.get().wrapping_add(1);
         self.imp().content_recheck.set(generation);
         if changed.is_empty() && unlisted.is_empty() {
@@ -348,7 +348,7 @@ impl BrowserWindow {
     /// whether more matched than are shown. Without `rows` the walk found
     /// nothing past the folder's own matches, which the filtered listing
     /// keeps showing.
-    fn finish_walk(&self, run: &SearchRun, rows: Option<gio::ListStore>, outcome: Result<bool, SearchError>) {
+    fn finish_walk(&self, run: &SearchRun, rows: Option<crate::folder_view::file_store::FileStore>, outcome: Result<bool, SearchError>) {
         let is_current = self.imp().search.borrow().is_current(run);
         let is_same_folder = self.current_uri().as_deref() == Some(run.folder.as_str());
         if !is_current || !is_same_folder {

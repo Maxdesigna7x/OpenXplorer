@@ -200,7 +200,7 @@ mod tests {
         } else {
             crate::test_support::file_entry(name)
         };
-        entry.content_type = content_type.map(str::to_owned);
+        entry.content_type = content_type.map(Into::into);
         entry
     }
 

@@ -672,7 +672,7 @@ mod tests {
     #[test]
     fn an_item_shows_its_infotip_or_its_full_path_while_searching() {
         let mut entry = file_entry("Notes 2.txt");
-        entry.type_label = "Text document".to_owned();
+        entry.type_label = "Text document".into();
         entry.size = Some(2_048);
         entry.modified = Some(1_789_378_200);
         let item = FileItem::new(entry);
@@ -691,7 +691,7 @@ mod tests {
 
         let mut folder = folder_entry("Photos");
         folder.modified = Some(1_789_378_200);
-        folder.meta.created = Some(1_789_000_000);
+        std::sync::Arc::make_mut(&mut folder.meta).created = Some(1_789_000_000);
         assert_eq!(
             RowTooltip::default().text(&FileItem::new(folder.clone())),
             Some(format!(
@@ -700,7 +700,7 @@ mod tests {
             )),
             "a folder shows when it was created, as Explorer's infotip does"
         );
-        folder.meta.created = None;
+        std::sync::Arc::make_mut(&mut folder.meta).created = None;
         let unknown = FileItem::new(folder);
         assert_eq!(
             RowTooltip::default().text(&unknown),
@@ -732,7 +732,7 @@ mod tests {
     #[test]
     fn pop_up_descriptions_off_leave_only_a_name_cut_short() {
         let mut entry = file_entry("Notes 2.txt");
-        entry.type_label = "Text document".to_owned();
+        entry.type_label = "Text document".into();
         entry.size = Some(2_048);
         let file = FileItem::new(entry);
         assert!(RowTooltip::Name.text(&file).is_some(), "an infotip by default");
@@ -772,7 +772,7 @@ mod tests {
     fn each_cell_shows_its_own_tooltip_or_the_infotip() {
         let file = FileItem::new({
             let mut entry = file_entry("A long report name.txt");
-            entry.type_label = "Text document".to_owned();
+            entry.type_label = "Text document".into();
             entry
         });
         let tip = RowTooltip::Name.text(&file).expect("a file's type is known");

@@ -6,6 +6,8 @@
 //! queries, stats or mounts anything itself: only the attributes the
 //! backend already reported are read.
 
+use std::sync::Arc;
+
 use gio::prelude::*;
 
 use super::attributes::{optional_boolean, path_attribute, string_attribute, time_attribute};
@@ -62,8 +64,8 @@ pub(super) fn build_entry(
         can_operate: classification.can_operate,
         target_uri: classification.target_uri,
         size,
-        type_label,
-        content_type,
+        type_label: Arc::from(type_label),
+        content_type: content_type.map(Arc::from),
         modified: time_attribute(info, "time::modified"),
         is_hidden: info.boolean("standard::is-hidden"),
         is_symlink,
@@ -74,7 +76,7 @@ pub(super) fn build_entry(
         can_delete: optional_boolean(info, "access::can-delete"),
         can_write: optional_boolean(info, "access::can-write"),
         serialized_icon,
-        meta: Box::new(EntryMeta {
+        meta: Arc::new(EntryMeta {
             recent_target: recent_target(uri, info),
             ..EntryMeta::from_info(info)
         }),
@@ -209,7 +211,7 @@ mod tests {
         let share = entry_for_uri("smb://nas/work", &info);
         assert!(share.is_dir);
         assert_eq!(share.kind, EntryKind::Mountable);
-        assert_eq!(share.type_label, "Network share");
+        assert_eq!(share.type_label.as_ref(), "Network share");
         assert_eq!(share.size, None);
         assert_eq!(share.modified, None);
     }
@@ -242,7 +244,7 @@ mod tests {
         assert!(folder.is_dir);
         assert_eq!(folder.size, None);
         assert_eq!(folder.modified, Some(12345));
-        assert_eq!(folder.type_label, "File folder");
+        assert_eq!(folder.type_label.as_ref(), "File folder");
     }
 
     /// The Python app sent 0 for a missing time, and the web interface
@@ -290,18 +292,18 @@ mod tests {
         let named = entry_for_uri("file:///tmp/notes.txt", &named_link);
         let unfollowed = entry_for_uri("file:///tmp/notes.txt", &unfollowed_link);
 
-        assert_eq!(file.type_label, "Shortcut");
+        assert_eq!(file.type_label.as_ref(), "Shortcut");
         assert!(file.is_symlink);
-        assert_eq!(folder.type_label, "Shortcut");
+        assert_eq!(folder.type_label.as_ref(), "Shortcut");
         assert!(folder.is_dir, "a link to a folder still opens as one");
-        assert_eq!(original.type_label, "Text Document");
+        assert_eq!(original.type_label.as_ref(), "Text Document");
         assert_eq!(
-            named.type_label, "Text Document",
+            named.type_label.as_ref(), "Text Document",
             "a link named for a type is typed by it, as Windows types a symbolic link"
         );
         assert!(!named.is_shortcut());
         assert_eq!(
-            unfollowed.type_label, "Text Document",
+            unfollowed.type_label.as_ref(), "Text Document",
             "read without following it, as Properties reads it"
         );
     }
@@ -316,7 +318,7 @@ mod tests {
         let file = entry_for_uri("smb://nas/work/README", &info);
         assert!(!file.is_dir);
         assert_eq!(file.size, Some(0));
-        assert_eq!(file.type_label, "Text Document");
+        assert_eq!(file.type_label.as_ref(), "Text Document");
     }
 
     /// Ported from `v2.0.0:desktop/tests/test_gio_serialization.py::GioSerializationTests::test_missing_file_size_does_not_claim_zero`
@@ -362,7 +364,7 @@ mod tests {
         let share = entry_for_uri("smb://nas/work", &info);
         assert!(share.is_dir);
         assert_eq!(share.name, "work");
-        assert_eq!(share.type_label, "Network share");
+        assert_eq!(share.type_label.as_ref(), "Network share");
     }
 
     #[test]
