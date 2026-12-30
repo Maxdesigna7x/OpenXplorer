@@ -182,13 +182,14 @@ mod imp {
                 .initial_settings
                 .take()
                 .unwrap_or_else(Settings::open_default);
+            let mount_local_drives = settings.data().preferences.auto_mount_drives;
             if let Some(state) = AppState::new(app.upcast_ref(), settings) {
                 self.state.set(state).expect("GTK starts an application once");
             }
             if let Launch::Interactive = app.launch() {
                 app.report_unfinished_operations();
                 super::sweep_archive_copies_at_start();
-                super::auto_mount::schedule_cloud_mounts();
+                super::auto_mount::schedule_startup_mounts(mount_local_drives);
                 if let Some(state) = self.state.get() {
                     stay_ready::follow(app.upcast_ref(), state.context());
                     state.check_for_updates_soon(app.upcast_ref());

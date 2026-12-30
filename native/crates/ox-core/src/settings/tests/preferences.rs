@@ -23,6 +23,24 @@ fn graphics_renderer_defaults_to_cairo_and_round_trips() {
 }
 
 #[test]
+fn auto_mount_drives_defaults_to_true_and_round_trips() {
+    let root = temporary_folder();
+    let mut store = Settings::open(root.path());
+    assert!(store.data().preferences.auto_mount_drives);
+    for selected in [false, true] {
+        save_preferences(&mut store, &json!({"autoMountDrives": selected}));
+        save_preferences(&mut store, &json!({"theme": "dark"}));
+        assert_eq!(
+            Settings::open(root.path())
+                .data()
+                .preferences
+                .auto_mount_drives,
+            selected
+        );
+    }
+}
+
+#[test]
 fn folder_zoom_uses_defaults_and_persists_valid_changes() {
     let root = temporary_folder();
     let mut store = Settings::open(root.path());

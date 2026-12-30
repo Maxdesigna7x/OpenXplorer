@@ -452,6 +452,9 @@ pub struct Preferences {
     /// Keep the desktop process ready for the next window.
     #[serde(skip_serializing_if = "is_true")]
     pub stay_ready: bool,
+    /// Silently mount available local and external drives in the background on startup.
+    #[serde(skip_serializing_if = "is_true")]
+    pub auto_mount_drives: bool,
     /// Read one batch of the pointed folder ahead of navigation.
     #[serde(skip_serializing_if = "is_true")]
     pub preload_folders: bool,
@@ -681,6 +684,7 @@ impl Default for Preferences {
             restore_session: false,
             use_vulkan: false,
             stay_ready: true,
+            auto_mount_drives: true,
             preload_folders: true,
             startup_folder: Some(location::PC_URI.to_owned()),
             begin_in_split_view: false,
@@ -932,6 +936,7 @@ impl Preferences {
         replace_if_some(&mut self.restore_session, update.restore_session);
         replace_if_some(&mut self.use_vulkan, update.use_vulkan);
         replace_if_some(&mut self.stay_ready, update.stay_ready);
+        replace_if_some(&mut self.auto_mount_drives, update.auto_mount_drives);
         replace_if_some(&mut self.preload_folders, update.preload_folders);
         replace_if_some(&mut self.begin_in_split_view, update.begin_in_split_view);
         replace_if_some(
@@ -1146,6 +1151,8 @@ pub struct PreferencesUpdate {
     pub use_vulkan: Option<bool>,
     /// See [`Preferences::stay_ready`].
     pub stay_ready: Option<bool>,
+    /// See [`Preferences::auto_mount_drives`].
+    pub auto_mount_drives: Option<bool>,
     /// See [`Preferences::preload_folders`].
     pub preload_folders: Option<bool>,
     /// Where new windows open; empty for Home. A location the location
@@ -1304,6 +1311,7 @@ impl PreferencesUpdate {
             restore_session: flag("restoreSession"),
             use_vulkan: flag("useVulkan"),
             stay_ready: flag("stayReady"),
+            auto_mount_drives: flag("autoMountDrives"),
             preload_folders: flag("preloadFolders"),
             startup_folder: text("startupFolder").map(str::to_owned),
             begin_in_split_view: flag("beginInSplitView"),

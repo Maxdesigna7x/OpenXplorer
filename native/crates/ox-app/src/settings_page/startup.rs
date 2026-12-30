@@ -46,6 +46,12 @@ const STAY_READY: RowText = RowText {
                close last window quit speed performance",
 };
 
+const AUTO_MOUNT_DRIVES: RowText = RowText {
+    title: "Auto-mount drives on startup",
+    description: "Mount available external and local drives silently in the background when OpenXplorer starts.",
+    keywords: "auto mount drives disks external usb hdd ssd startup background warm",
+};
+
 const STARTUP_FOLDER: RowText = RowText {
     title: "New windows open at",
     description: "Where new windows, new tabs (Ctrl+T), and Ctrl+E open.",
@@ -168,6 +174,20 @@ pub(super) fn startup_group(page: &SettingsPage) -> SettingsGroup {
     };
     ready.add_control(&page.preference_switch(stay_ready), ControlName::RowTitle);
     group.add_row(&ready);
+
+    let auto_mount = SettingRow::new(AUTO_MOUNT_DRIVES);
+    let auto_mount_drives = PreferenceBinding {
+        read: |preferences| preferences.auto_mount_drives,
+        write: |on| PreferencesUpdate {
+            auto_mount_drives: Some(on),
+            ..PreferencesUpdate::default()
+        },
+    };
+    auto_mount.add_control(
+        &page.preference_switch(auto_mount_drives),
+        ControlName::RowTitle,
+    );
+    group.add_row(&auto_mount);
 
     let renderer = SettingRow::new(RENDERER);
     let binding = PreferenceBinding {

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Non-blocking startup auto-mount for cloud volumes (such as Google Drive
-//! exposed by GNOME Online Accounts).
+//! exposed by GNOME Online Accounts) and available local/external block
+//! volumes (such as USB drives and secondary disks).
 //!
-//! Schedules an asynchronous, non-interactive mount request as soon as the
-//! application becomes idle after startup so the window opens immediately
-//! while cloud drives connect in the background and become ready before the
-//! user clicks them.
+//! Schedules asynchronous, non-interactive mount requests as soon as the
+//! application becomes idle after startup so windows open immediately while
+//! drives connect in the background and become ready before the user clicks
+//! them.
 
 #[cfg(not(test))]
 use std::cell::RefCell;
@@ -25,15 +26,42 @@ pub(crate) fn is_auto_mountable_cloud_uri(uri: &str) -> bool {
     uri.len() >= "google-drive:".len() && uri[.."google-drive:".len()].eq_ignore_ascii_case("google-drive:")
 }
 
-/// Schedules non-blocking background mounting of any unmounted cloud volumes
-/// once the main loop is idle (after the first window opens).
+/// Returns `true` when a volume represents a local or external block device
+/// (such as a USB drive or secondary HDD/SSD partition) that can be mounted
+/// silently in the background on startup.
 ///
-/// Uses a silent [`gio::MountOperation`] so expired credentials or an offline
-/// network never pop up an unexpected modal dialog on startup; the drive simply
-/// remains click-to-mount in the Network section.
-pub(super) fn schedule_cloud_mounts() {
+/// Loopback devices (`/dev/loop*`), optical drives (`/dev/sr*`), and
+/// non-local activation URIs (such as `mtp://` or `smb://`) are excluded.
+pub(crate) fn is_auto_mountable_local_volume(
+    unix_device: Option<&str>,
+    activation_uri: Option<&str>,
+) -> bool {
+    let Some(device) = unix_device else {
+        return false;
+    };
+    if !device.starts_with("/dev/") || device.starts_with("/dev/loop") || device.starts_with("/dev/sr") {
+        return false;
+    }
+    if let Some(uri) = activation_uri {
+        if !uri.starts_with("file://") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Schedules non-blocking background mounting of unmounted cloud volumes and
+/// (when `mount_local_drives` is `true`) unmounted local/external block
+/// volumes once the main loop is idle.
+///
+/// Uses a silent [`gio::MountOperation`] so expired credentials, offline
+/// networks, or Polkit administrator prompts never pop up an unexpected modal
+/// dialog on startup; any drive that requires interaction simply remains
+/// click-to-mount.
+pub(super) fn schedule_startup_mounts(mount_local_drives: bool) {
     #[cfg(test)]
     {
+        let _ = mount_local_drives;
         return;
     }
 
@@ -42,19 +70,20 @@ pub(super) fn schedule_cloud_mounts() {
         if std::env::var_os("OX_NO_AUTO_MOUNT").is_some() {
             return;
         }
-        glib::idle_add_local_once(|| {
-            crate::volume_monitor::when_ready(|monitor| {
+        glib::idle_add_local_once(move || {
+            crate::volume_monitor::when_ready(move |monitor| {
                 let attempted: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
 
                 for volume in monitor.volumes() {
-                    try_mount_cloud_volume(&volume, &attempted);
+                    try_mount_volume(&volume, mount_local_drives, &attempted);
                 }
 
-                // GOA may announce cloud volumes asynchronously shortly after the
-                // volume monitor initializes; catch those once as well.
+                // GOA cloud volumes and slow-spinning external drives may be
+                // announced asynchronously shortly after startup; catch those
+                // once as well.
                 let attempted_added = Rc::clone(&attempted);
                 monitor.connect_volume_added(move |_monitor, volume| {
-                    try_mount_cloud_volume(volume, &attempted_added);
+                    try_mount_volume(volume, mount_local_drives, &attempted_added);
                 });
             })
         });
@@ -62,21 +91,35 @@ pub(super) fn schedule_cloud_mounts() {
 }
 
 #[cfg(not(test))]
-fn try_mount_cloud_volume(volume: &gio::Volume, attempted: &Rc<RefCell<HashSet<String>>>) {
+fn try_mount_volume(
+    volume: &gio::Volume,
+    mount_local_drives: bool,
+    attempted: &Rc<RefCell<HashSet<String>>>,
+) {
     if volume.get_mount().is_some() || !volume.can_mount() {
         return;
     }
-    let Some(root) = volume.activation_root() else {
-        return;
-    };
-    let uri = root.uri();
-    if !is_auto_mountable_cloud_uri(uri.as_str()) {
+    let activation_uri = volume.activation_root().map(|root| root.uri().to_string());
+    let unix_device = volume
+        .identifier(gio::VOLUME_IDENTIFIER_KIND_UNIX_DEVICE)
+        .map(|device| device.to_string());
+
+    let is_cloud = activation_uri
+        .as_deref()
+        .is_some_and(is_auto_mountable_cloud_uri);
+    let is_local = mount_local_drives
+        && is_auto_mountable_local_volume(unix_device.as_deref(), activation_uri.as_deref());
+
+    if !is_cloud && !is_local {
         return;
     }
+
     let key = volume
         .uuid()
         .map(|uuid| uuid.to_string())
-        .unwrap_or_else(|| uri.to_string());
+        .or(unix_device)
+        .or(activation_uri)
+        .unwrap_or_else(|| volume.name().to_string());
     if !attempted.borrow_mut().insert(key) {
         return;
     }
@@ -111,7 +154,7 @@ fn silent_mount_operation() -> gio::MountOperation {
 
 #[cfg(test)]
 mod tests {
-    use super::is_auto_mountable_cloud_uri;
+    use super::{is_auto_mountable_cloud_uri, is_auto_mountable_local_volume};
 
     #[test]
     fn recognises_google_drive_uris_only() {
@@ -121,5 +164,22 @@ mod tests {
         assert!(!is_auto_mountable_cloud_uri("file:///media/user/Disk"));
         assert!(!is_auto_mountable_cloud_uri("mtp://phone/"));
         assert!(!is_auto_mountable_cloud_uri(""));
+    }
+
+    #[test]
+    fn recognises_local_and_external_block_volumes() {
+        assert!(is_auto_mountable_local_volume(Some("/dev/sda1"), None));
+        assert!(is_auto_mountable_local_volume(
+            Some("/dev/nvme1n1p2"),
+            Some("file:///run/media/user/Data")
+        ));
+        assert!(is_auto_mountable_local_volume(Some("/dev/mmcblk0p1"), None));
+        assert!(!is_auto_mountable_local_volume(Some("/dev/loop0"), None));
+        assert!(!is_auto_mountable_local_volume(Some("/dev/sr0"), None));
+        assert!(!is_auto_mountable_local_volume(None, Some("smb://server/share/")));
+        assert!(!is_auto_mountable_local_volume(
+            Some("/dev/sdb1"),
+            Some("mtp://phone/")
+        ));
     }
 }
