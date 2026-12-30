@@ -178,6 +178,8 @@ pub(crate) enum Icon {
     FileFolder,
     /// `folder_20_regular`: the empty-folder page and Default file explorer.
     Folder,
+    /// Open folder outline (`ox-folder-open-20-symbolic`), used for expanded folder-tree branches.
+    FolderOpen,
     /// `folder_add_20_regular`: New folder.
     FolderAdd,
     /// `folder_zip_20_regular`: the badge that marks a ZIP archive, and New
@@ -409,6 +411,7 @@ impl Icon {
             Icon::Eye => "ox-eye-20-symbolic",
             Icon::FileFolder => "ox-file-folder-flat",
             Icon::Folder => "ox-folder-20-symbolic",
+            Icon::FolderOpen => "ox-folder-open-20-symbolic",
             Icon::FolderAdd => "ox-folder-add-20-symbolic",
             Icon::FolderZip => "ox-folder-zip-20-symbolic",
             Icon::Grid => "ox-grid-20-symbolic",
@@ -498,7 +501,7 @@ impl Icon {
 /// Every icon, in the order of [`Icon`], for the tests that check each one
 /// ships, is recorded and resolves.
 #[cfg(test)]
-pub(crate) const ALL_ICONS: [Icon; 125] = [
+pub(crate) const ALL_ICONS: [Icon; 126] = [
     Icon::Add,
     Icon::AddNetworkLocation24,
     Icon::Apps,
@@ -557,6 +560,7 @@ pub(crate) const ALL_ICONS: [Icon; 125] = [
     Icon::Eye,
     Icon::FileFolder,
     Icon::Folder,
+    Icon::FolderOpen,
     Icon::FolderAdd,
     Icon::FolderZip,
     Icon::Grid,

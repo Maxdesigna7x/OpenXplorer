@@ -46,6 +46,7 @@ use crate::text_size::TextSize;
 use crate::volumes::{MountControls, VolumeKind, VolumeRow, VolumeState};
 
 use super::context_menu::{MENU_KEY, SHIFT_F10_KEY};
+use super::folder_pane::FolderView;
 use super::gestures;
 use super::menu_popover::{MenuPopover, MenuStyle};
 use super::place_menus::{classic_or_compact, popup_place_menu, PlaceMenu};
@@ -364,21 +365,272 @@ pub(super) fn tile_frame(
     (child, lines)
 }
 
+/// Icon pixel size to use on This PC for a given `view`.
+fn this_pc_icon_size(view: FolderView) -> i32 {
+    match view {
+        FolderView::Tiles => TILES_ICON,
+        FolderView::Icons(size) => size.pixels().clamp(32, 144),
+        FolderView::Compact | FolderView::Details => 20,
+        FolderView::Content => 36,
+    }
+}
+
+/// Builds a `FlowBoxChild` for a This PC item formatted according to `view`.
+/// Returns `(child, extra_box)` where `extra_box` receives optional capacity
+/// widgets or status subtitles (for `Tiles`, `Icons`, `Content`), or `None`
+/// when `view` handles metadata via its own columns (`Details`, `Compact`).
+fn item_frame(
+    icon: &impl IsA<gtk::Widget>,
+    name: &str,
+    type_text: &str,
+    subtitle: Option<&str>,
+    capacity_uri: Option<&str>,
+    key: &str,
+    cell: CellSize,
+    view: FolderView,
+) -> gtk::FlowBoxChild {
+    match view {
+        FolderView::Tiles => {
+            let (child, lines) = tile_frame(icon, name, key, cell);
+            if let Some(uri) = capacity_uri {
+                show_capacity(&lines, uri, true);
+            } else if let Some(sub) = subtitle {
+                lines.append(&label(sub, "card-sub"));
+            }
+            child
+        }
+        FolderView::Icons(size) => {
+            let px = size.pixels().clamp(32, 144);
+            let box_w = (px + 48).max(88);
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
+            content.set_halign(gtk::Align::Center);
+            content.set_valign(gtk::Align::Start);
+            content.set_size_request(box_w, -1);
+            icon.set_halign(gtk::Align::Center);
+            content.append(icon);
+            let name_lbl = gtk::Label::builder()
+                .label(name)
+                .xalign(0.5)
+                .justify(gtk::Justification::Center)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .lines(2)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["tile-name"])
+                .build();
+            content.append(&name_lbl);
+            if let Some(uri) = capacity_uri {
+                if px >= 48 {
+                    let cap_box = gtk::Box::new(gtk::Orientation::Vertical, 1);
+                    cap_box.set_hexpand(true);
+                    show_capacity(&cap_box, uri, px >= 128);
+                    content.append(&cap_box);
+                }
+            } else if let Some(sub) = subtitle.filter(|_| px >= 96) {
+                let sub_lbl = label(sub, "card-sub");
+                sub_lbl.set_xalign(0.5);
+                content.append(&sub_lbl);
+            }
+            let child = gtk::FlowBoxChild::builder().child(&content).name(key).build();
+            child.update_property(&[gtk::accessible::Property::Label(name)]);
+            child
+        }
+        FolderView::Compact => {
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            content.set_size_request(200, 26);
+            icon.set_valign(gtk::Align::Center);
+            content.append(icon);
+            let name_lbl = label(name, "tile-name");
+            name_lbl.set_hexpand(true);
+            name_lbl.set_valign(gtk::Align::Center);
+            content.append(&name_lbl);
+            let child = gtk::FlowBoxChild::builder().child(&content).name(key).build();
+            child.update_property(&[gtk::accessible::Property::Label(name)]);
+            child
+        }
+        FolderView::Details => {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            row.set_hexpand(true);
+
+            let name_col = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            name_col.set_hexpand(true);
+            name_col.set_size_request(200, -1);
+            icon.set_valign(gtk::Align::Center);
+            name_col.append(icon);
+            let name_lbl = label(name, "tile-name");
+            name_lbl.set_hexpand(true);
+            name_lbl.set_valign(gtk::Align::Center);
+            name_col.append(&name_lbl);
+            row.append(&name_col);
+
+            let type_lbl = label(type_text, "details-cell-muted");
+            type_lbl.set_size_request(140, -1);
+            type_lbl.set_valign(gtk::Align::Center);
+            row.append(&type_lbl);
+
+            let total_lbl = label("", "details-cell-muted");
+            total_lbl.set_xalign(1.0);
+            total_lbl.set_size_request(95, -1);
+            total_lbl.set_valign(gtk::Align::Center);
+            row.append(&total_lbl);
+
+            let free_lbl = label(subtitle.unwrap_or(""), "details-cell-muted");
+            free_lbl.set_xalign(1.0);
+            free_lbl.set_size_request(110, -1);
+            free_lbl.set_valign(gtk::Align::Center);
+            row.append(&free_lbl);
+
+            let bar_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            bar_slot.set_size_request(88, -1);
+            bar_slot.set_valign(gtk::Align::Center);
+            row.append(&bar_slot);
+
+            if let Some(uri) = capacity_uri {
+                show_details_capacity(&total_lbl, &free_lbl, &bar_slot, uri);
+            }
+
+            let child = gtk::FlowBoxChild::builder().child(&row).name(key).build();
+            child.update_property(&[gtk::accessible::Property::Label(name)]);
+            child
+        }
+        FolderView::Content => {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            row.set_hexpand(true);
+            icon.set_valign(gtk::Align::Center);
+            row.append(icon);
+
+            let left = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            left.set_hexpand(true);
+            left.set_valign(gtk::Align::Center);
+            left.append(&label(name, "tile-name"));
+            left.append(&label(type_text, "card-sub"));
+            row.append(&left);
+
+            let right = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            right.set_valign(gtk::Align::Center);
+            right.add_css_class("content-right");
+            if let Some(uri) = capacity_uri {
+                show_capacity(&right, uri, true);
+            } else if let Some(sub) = subtitle {
+                let sub_lbl = label(sub, "card-sub");
+                sub_lbl.set_xalign(1.0);
+                right.append(&sub_lbl);
+            }
+            row.append(&right);
+
+            let child = gtk::FlowBoxChild::builder().child(&row).name(key).build();
+            child.update_property(&[gtk::accessible::Property::Label(name)]);
+            child
+        }
+    }
+}
+
+/// Populates Total size, Free space, and a compact bar in This PC Details view.
+fn show_details_capacity(
+    total_lbl: &gtk::Label,
+    free_lbl: &gtk::Label,
+    bar_slot: &gtk::Box,
+    uri: &str,
+) {
+    let apply = |total_lbl: &gtk::Label,
+                 free_lbl: &gtk::Label,
+                 bar_slot: &gtk::Box,
+                 capacity: Capacity,
+                 host_root: bool| {
+        let fmt = |v| {
+            if host_root {
+                glib::format_size(v).to_string()
+            } else {
+                format::pretty_bytes(v)
+            }
+        };
+        total_lbl.set_text(&fmt(capacity.size));
+        free_lbl.set_text(&fmt(capacity.free));
+        let bar = capacity_bar(capacity);
+        bar.set_hexpand(true);
+        bar_slot.append(&bar);
+    };
+    let host_root = uri == "file:///" && ox_core::integration::Sandbox::detect().is_flatpak();
+    if let Some(capacity) = cached_capacity(uri) {
+        apply(total_lbl, free_lbl, bar_slot, capacity, host_root);
+        return;
+    }
+    let file = gio::File::for_uri(uri);
+    let uri_key = uri.to_owned();
+    let total_w = total_lbl.downgrade();
+    let free_w = free_lbl.downgrade();
+    let bar_w = bar_slot.downgrade();
+    glib::spawn_future_local(async move {
+        let capacity = if host_root {
+            gio::spawn_blocking(host_root_capacity).await.ok().flatten()
+        } else {
+            measure_capacity(&file).await
+        };
+        let Some(capacity) = capacity else { return };
+        CAPACITY_CACHE.with_borrow_mut(|cache| {
+            cache.insert(uri_key, (capacity, std::time::Instant::now()));
+        });
+        if let (Some(t), Some(f), Some(b)) = (total_w.upgrade(), free_w.upgrade(), bar_w.upgrade()) {
+            apply(&t, &f, &b, capacity, host_root);
+        }
+    });
+}
+
+/// Column header bar shown at the top of This PC in Details view.
+fn details_column_header() -> gtk::Box {
+    let hdr = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    hdr.add_css_class("this-pc-details-header");
+
+    let name = label(ox_core::i18n::gettext_static("Name"), "details-col");
+    name.set_hexpand(true);
+    name.set_size_request(200, -1);
+    hdr.append(&name);
+
+    let kind = label(ox_core::i18n::gettext_static("Type"), "details-col");
+    kind.set_size_request(140, -1);
+    hdr.append(&kind);
+
+    let total = label(ox_core::i18n::gettext_static("Total size"), "details-col");
+    total.set_xalign(1.0);
+    total.set_size_request(95, -1);
+    hdr.append(&total);
+
+    let free = label(ox_core::i18n::gettext_static("Free space"), "details-col");
+    free.set_xalign(1.0);
+    free.set_size_request(110, -1);
+    hdr.append(&free);
+
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_size_request(88, -1);
+    hdr.append(&spacer);
+
+    hdr
+}
+
 /// A drive's tile: Local Disk, a drive, a device, or a volume to connect.
-fn drive_tile(row: &VolumeRow, cell: CellSize) -> Tile {
-    let glyph = match row.kind {
-        VolumeKind::Device => Icon::Phone,
-        VolumeKind::Cloud => Icon::Organization,
-        VolumeKind::Drive => Icon::HardDrive,
+fn drive_tile(row: &VolumeRow, cell: CellSize, view: FolderView) -> Tile {
+    let (glyph, type_text) = match row.kind {
+        VolumeKind::Device => (Icon::Phone, ox_core::i18n::gettext_static("Device")),
+        VolumeKind::Cloud => (Icon::Organization, ox_core::i18n::gettext_static("Cloud drive")),
+        VolumeKind::Drive => (Icon::HardDrive, ox_core::i18n::gettext_static("Local Disk")),
     };
     let key = match &row.state {
         VolumeState::Mounted { uri, .. } => uri,
         VolumeState::Mountable { id } => id,
     };
-    let (child, lines) = tile_frame(&icons::image(glyph, TILES_ICON), &row.label, key, cell);
+    let icon_px = this_pc_icon_size(view);
     match &row.state {
         VolumeState::Mounted { uri, controls } => {
-            show_capacity(&lines, uri, true);
+            let child = item_frame(
+                &icons::image(glyph, icon_px),
+                &row.label,
+                type_text,
+                None,
+                Some(uri),
+                key,
+                cell,
+                view,
+            );
             gestures::open_folder_on_middle_click(&child, uri);
             // What Copy copies while the tile is selected, and what a drag
             // of it carries ([`drive_tile_at`]): a shortcut to the drive,
@@ -399,10 +651,16 @@ fn drive_tile(row: &VolumeRow, cell: CellSize) -> Tile {
             }
         }
         VolumeState::Mountable { id } => {
-            lines.append(&label(
-                ox_core::i18n::gettext_static("Click to connect"),
-                "card-sub",
-            ));
+            let child = item_frame(
+                &icons::image(glyph, icon_px),
+                &row.label,
+                type_text,
+                Some(ox_core::i18n::gettext_static("Click to connect")),
+                None,
+                key,
+                cell,
+                view,
+            );
             Tile {
                 child,
                 open: Opening {
@@ -430,21 +688,21 @@ fn local_disk() -> VolumeRow {
 /// A saved share's tile, as Windows 11 draws a mapped drive in This PC:
 /// its name with its server and letter, and, while it is connected, how
 /// full it is, else that it connects on open. Its address is its tooltip.
-fn share_tile(share: &SavedShare, locations: &LocationContext, cell: CellSize) -> Tile {
+fn share_tile(share: &SavedShare, locations: &LocationContext, cell: CellSize, view: FolderView) -> Tile {
     let uri = &share.bookmark.uri;
-    let art = ArtImage::new(saved_share_art(share), TILES_ICON);
+    let art = ArtImage::new(saved_share_art(share), this_pc_icon_size(view));
     let name = share_card_name(&share.bookmark.label, uri);
-    let (child, lines) = tile_frame(&art, &name, uri, cell);
+    let child = item_frame(
+        &art,
+        &name,
+        ox_core::i18n::gettext_static("Network Location"),
+        (!share.is_connected).then_some(ox_core::i18n::gettext_static("Connect on open")),
+        share.is_connected.then_some(uri.as_str()),
+        uri,
+        cell,
+        view,
+    );
     child.set_tooltip_text(Some(&locations.display_location(uri)));
-    // Measuring never mounts: only a share that is mounted is asked.
-    if share.is_connected {
-        show_capacity(&lines, uri, true);
-    } else {
-        lines.append(&label(
-            ox_core::i18n::gettext_static("Connect on open"),
-            "card-sub",
-        ));
-    }
     gestures::open_folder_on_middle_click(&child, uri);
     Tile {
         child,
@@ -967,23 +1225,31 @@ fn connect_keys(flow: &gtk::FlowBox, tiles: &Rc<Vec<Tile>>) {
 
 /// Adds `group`'s header and its `tiles` to `page`; a group without tiles
 /// is left out, as Windows 11 leaves out an empty group.
-fn tile_group(page: &gtk::Box, group: Group, tiles: Vec<Tile>) {
+fn tile_group(page: &gtk::Box, group: Group, tiles: Vec<Tile>, view: FolderView) {
     if tiles.is_empty() {
         return;
     }
+    let single_column = matches!(view, FolderView::Details | FolderView::Content);
     let flow = gtk::FlowBox::builder()
         // Several tiles, for Select all and Invert selection; a click or
         // an arrow still selects one.
         .selection_mode(gtk::SelectionMode::Multiple)
         .activate_on_single_click(false)
-        .homogeneous(true)
+        .homogeneous(!single_column)
         .min_children_per_line(1)
-        .max_children_per_line(MOST_TILES_PER_ROW)
+        .max_children_per_line(if single_column { 1 } else { MOST_TILES_PER_ROW })
         .column_spacing(0)
         .row_spacing(0)
         .valign(gtk::Align::Start)
         .css_classes(["drive-tiles"])
         .build();
+    match view {
+        FolderView::Tiles => {}
+        FolderView::Icons(_) => flow.add_css_class("this-pc-icons"),
+        FolderView::Compact => flow.add_css_class("this-pc-list"),
+        FolderView::Details => flow.add_css_class("this-pc-details"),
+        FolderView::Content => flow.add_css_class("this-pc-content"),
+    }
     flow.update_property(&[gtk::accessible::Property::Label(group.title())]);
     page.append(&group_header(page, group, tiles.len(), &flow));
     page.append(&flow);
@@ -1379,17 +1645,31 @@ fn this_pc(
     locations: &LocationContext,
     text_size: TextSize,
     icon_options: ox_core::settings::IconOptions,
+    view: FolderView,
 ) {
+    if view == FolderView::Details {
+        page.append(&details_column_header());
+    }
     let cell = tiles_cell(text_size);
+    let icon_px = this_pc_icon_size(view);
     let pins = places
         .quick_access
         .iter()
         .map(|place| {
             let entry = super::sidebar::entries::place_entry(place, locations);
             let uri = &place.uri;
-            let icon = ArtImage::new_for_pin(entry.icon, TILES_ICON, uri, icon_options);
+            let icon = ArtImage::new_for_pin(entry.icon, icon_px, uri, icon_options);
             let key = format!("pin:{uri}");
-            let (child, _) = tile_frame(&icon, &place.label, &key, cell);
+            let child = item_frame(
+                &icon,
+                &place.label,
+                ox_core::i18n::gettext_static("File folder"),
+                None,
+                None,
+                &key,
+                cell,
+                view,
+            );
             child.set_tooltip_text(Some(&entry.tooltip));
             gestures::open_folder_on_middle_click(&child, uri);
             Tile {
@@ -1403,21 +1683,27 @@ fn this_pc(
             }
         })
         .collect();
-    tile_group(page, Group::QuickAccess, pins);
+    tile_group(page, Group::QuickAccess, pins, view);
     let drives = std::iter::once(local_disk()).chain(places.drives.iter().cloned());
-    let drive_tiles = drives.map(|row| drive_tile(&row, cell)).collect();
-    tile_group(page, Group::DevicesAndDrives, drive_tiles);
+    let drive_tiles = drives.map(|row| drive_tile(&row, cell, view)).collect();
+    tile_group(page, Group::DevicesAndDrives, drive_tiles, view);
 
     let share_tiles = places
         .saved_shares
         .iter()
-        .map(|share| share_tile(share, locations, cell))
-        .chain(places.cloud_volumes.iter().map(|row| drive_tile(row, cell)))
+        .map(|share| share_tile(share, locations, cell, view))
+        .chain(
+            places
+                .cloud_volumes
+                .iter()
+                .map(|row| drive_tile(row, cell, view)),
+        )
         .collect();
-    tile_group(page, Group::NetworkLocations, share_tiles);
+    tile_group(page, Group::NetworkLocations, share_tiles, view);
 }
 
 /// Draws `page` into `body`, replacing what it showed.
+#[expect(clippy::too_many_arguments)]
 pub(super) fn render(
     body: &gtk::Box,
     page: Page,
@@ -1426,6 +1712,7 @@ pub(super) fn render(
     text_size: TextSize,
     quick_access_expanded: bool,
     icon_options: ox_core::settings::IconOptions,
+    view: FolderView,
 ) {
     // A redraw keeps the selected tile and the keyboard's place.
     let kept = Kept::read(body);
@@ -1441,7 +1728,7 @@ pub(super) fn render(
                     body.add_css_class(Group::QuickAccess.collapsed_class());
                 }
             }
-            this_pc(body, places, locations, text_size, icon_options);
+            this_pc(body, places, locations, text_size, icon_options, view);
             select_one_group(body);
             kept.restore(body);
         }
@@ -1582,7 +1869,10 @@ mod tests {
             volume,
         ];
         let cell = tiles_cell(TextSize::from_percent(100));
-        let tiles: Vec<Tile> = rows.iter().map(|row| drive_tile(row, cell)).collect();
+        let tiles: Vec<Tile> = rows
+            .iter()
+            .map(|row| drive_tile(row, cell, FolderView::Tiles))
+            .collect();
 
         let first_lines: Vec<Vec<String>> = tiles.iter().map(|tile| texts_of(&tile.child)).collect();
         assert_eq!(

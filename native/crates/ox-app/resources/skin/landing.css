@@ -54,6 +54,63 @@ flowbox.drive-tiles > flowboxchild:focus-visible {
 .landing .drive-tiles .tile-name { color: @ox_text; }
 .landing .card-sub { color: @ox_muted; }
 
+/* Alternative This PC view modes (Icons, List, Details, Content). */
+flowbox.drive-tiles.this-pc-icons > flowboxchild {
+  padding: 8px 6px;
+  margin: 3px;
+}
+.landing .this-pc-icons .tile-name {
+  margin-top: 4px;
+}
+.landing .this-pc-icons .capacity {
+  margin: 4px 8px 2px 8px;
+}
+
+flowbox.drive-tiles.this-pc-list > flowboxchild {
+  padding: 4px 8px;
+  margin: 1px 2px;
+  border-radius: 0;
+}
+
+.landing .this-pc-details-header {
+  padding: 4px 12px 6px 12px;
+  border-bottom: 1px solid @ox_border;
+  margin-bottom: 2px;
+}
+.landing .this-pc-details-header label {
+  color: @ox_muted;
+  font-size: 12px;
+}
+flowbox.drive-tiles.this-pc-details {
+  padding: 2px 0 6px 0;
+}
+flowbox.drive-tiles.this-pc-details > flowboxchild {
+  padding: 5px 12px;
+  margin: 1px 4px;
+  border-radius: 0;
+}
+.landing .this-pc-details .details-cell-muted {
+  color: @ox_muted;
+  font-feature-settings: "tnum" 1;
+}
+.landing .this-pc-details .capacity {
+  min-width: 72px;
+  margin: 0 0 0 8px;
+}
+
+flowbox.drive-tiles.this-pc-content {
+  padding: 2px 4px 6px 4px;
+}
+flowbox.drive-tiles.this-pc-content > flowboxchild {
+  padding: 8px 14px;
+  margin: 0;
+  border-bottom: 1px solid @ox_border;
+  border-radius: 0;
+}
+.landing .this-pc-content .content-right {
+  min-width: 190px;
+}
+
 /* A drive's capacity bar: Windows 11's thin bar under the name, accent
    blue, red once the drive is 90% full. */
 .landing .capacity { min-height: 6px; margin: 4px 0 3px 0; }

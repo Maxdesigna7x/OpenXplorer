@@ -52,7 +52,7 @@ pub(super) fn stylesheet(options: &AppearanceOptions, appearance: Appearance) ->
             gridview.files.tiles > child > .item-cell:not(.group-slot),
             gridview.files.content > child > .item-cell:not(.group-slot),
             .sidebar listview.places > row,
-            flowbox.drive-tiles > flowboxchild,
+            flowbox.drive-tiles:not(.this-pc-list):not(.this-pc-details):not(.this-pc-content) > flowboxchild,
             flowbox.home-tiles > flowboxchild,
             flowbox.home-rows > flowboxchild,
             popover.ox-menu > contents, popover.menu.ox-menu > contents,

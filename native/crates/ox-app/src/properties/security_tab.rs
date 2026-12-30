@@ -27,13 +27,13 @@ use ox_core::permissions::{Account, PermissionClass};
 use ox_core::versions::PreviousVersions;
 
 use super::security_model::Level;
-use super::window::{push_button, PropertiesWindow, Rows};
+use super::window::{divider, push_button, PropertiesWindow, Rows};
 use crate::icons::{self, Icon};
 
 /// The glyph of an allowed permission.
-const CHECK_GLYPH: i32 = 12;
+const CHECK_GLYPH: i32 = 16;
 /// The glyph beside a name in the list.
-const NAME_GLYPH: i32 = 16;
+const NAME_GLYPH: i32 = 18;
 
 /// What the Security tab shows of one item.
 #[derive(Debug, Clone)]
@@ -96,7 +96,11 @@ pub(super) fn fill_security(page: &gtk::Box, facts: &SecurityFacts, context: &Se
         page.remove(&child);
     }
     let object = Rows::new();
-    object.add_line(&ox_core::i18n::gettext("Object name"), &facts.object_name);
+    object.add_line_with_icon(
+        Icon::Folder,
+        &ox_core::i18n::gettext("Object name"),
+        &facts.object_name,
+    );
     page.append(object.widget());
     let names = NameList::new(facts);
     page.append(&caption(
@@ -104,18 +108,20 @@ pub(super) fn fill_security(page: &gtk::Box, facts: &SecurityFacts, context: &Se
         names.list.upcast_ref(),
     ));
     page.append(&names.frame);
+    page.append(&divider());
 
-    let edit_row = gtk::Box::builder().css_classes(["properties-button-row"]).build();
-    let edit_text = super::window::paragraph(&ox_core::i18n::gettext("To change permissions, click Edit."));
-    edit_text.set_hexpand(true);
-    edit_row.append(&edit_text);
+    let grid = PermissionGrid::new(facts.is_folder, false);
+    let edit_row = gtk::Box::builder()
+        .css_classes(["properties-button-row", "properties-permission-bar"])
+        .build();
+    let heading = grid.heading();
+    heading.set_valign(gtk::Align::Center);
+    edit_row.append(heading);
     let edit = push_button(&ox_core::i18n::gettext("Edit..."));
+    edit.set_valign(gtk::Align::Center);
     edit.set_sensitive(facts.can_edit && facts.mode.is_some());
     edit_row.append(&edit);
     page.append(&edit_row);
-
-    let grid = PermissionGrid::new(facts.is_folder, false);
-    page.append(grid.heading());
     page.append(grid.frame());
     let shown = Rc::new((names.clone(), grid, facts.clone()));
     let show = {
@@ -129,11 +135,13 @@ pub(super) fn fill_security(page: &gtk::Box, facts: &SecurityFacts, context: &Se
     show();
     names.list.connect_selected_rows_changed(move |_| show());
 
+    page.append(&divider());
     let advanced_row = gtk::Box::builder().css_classes(["properties-button-row"]).build();
     let advanced_text = super::window::paragraph(&ox_core::i18n::gettext(
         "For special permissions or advanced settings, click Advanced.",
     ));
     advanced_text.set_hexpand(true);
+    advanced_text.set_valign(gtk::Align::Center);
     advanced_row.append(&advanced_text);
     let advanced = push_button(&ox_core::i18n::gettext("Advanced"));
     advanced.set_valign(gtk::Align::Center);
@@ -197,6 +205,7 @@ impl NameList {
         list.select_row(list.row_at_index(0).as_ref());
         let frame = gtk::Frame::builder()
             .child(&list)
+            .overflow(gtk::Overflow::Hidden)
             .css_classes(["properties-list-frame"])
             .build();
         Self { frame, list }
@@ -227,7 +236,6 @@ impl NameList {
 /// permission name: check marks in the tab, check boxes in Edit....
 #[derive(Debug, Clone)]
 pub(super) struct PermissionGrid {
-    heading: gtk::Grid,
     title: gtk::Label,
     frame: gtk::Frame,
     /// Each name, with its Allow mark or check box.
@@ -239,17 +247,23 @@ impl PermissionGrid {
     /// The grid of a file's or folder's names; with check boxes when
     /// `editable`.
     pub(super) fn new(is_folder: bool, editable: bool) -> Self {
-        let heading = gtk::Grid::builder()
-            .css_classes(["properties-permission-heading"])
-            .build();
         // A long user or group name ends in "…", with the whole heading as
         // the tooltip, rather than widening the window.
         let title = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["properties-permission-title"])
             .build();
-        heading.attach(&title, 0, 0, 1, 1);
+        let columns = gtk::Grid::builder()
+            .css_classes(["properties-permission-columns"])
+            .build();
+        let perm_col = gtk::Label::builder()
+            .label(ox_core::i18n::gettext("Permission"))
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
+        columns.attach(&perm_col, 0, 0, 1, 1);
         for (column, text) in [
             (1, crate::i18n::message_id("Allow")),
             (2, crate::i18n::message_id("Deny")),
@@ -258,7 +272,7 @@ impl PermissionGrid {
                 .label(ox_core::i18n::gettext(text))
                 .css_classes(["properties-permission-column"])
                 .build();
-            heading.attach(&label, column, 0, 1, 1);
+            columns.attach(&label, column, 0, 1, 1);
         }
         let grid = gtk::Grid::builder()
             .css_classes(["properties-permissions"])
@@ -303,13 +317,16 @@ impl PermissionGrid {
             }
             rows.push((level, allow));
         }
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        container.append(&columns);
+        container.append(&grid);
         let frame = gtk::Frame::builder()
-            .child(&grid)
-            .css_classes(["properties-list-frame"])
+            .child(&container)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["properties-list-frame", "properties-permission-frame"])
             .build();
         frame.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
         Self {
-            heading,
             title,
             frame,
             rows,
@@ -317,8 +334,8 @@ impl PermissionGrid {
         }
     }
 
-    pub(super) fn heading(&self) -> &gtk::Grid {
-        &self.heading
+    pub(super) fn heading(&self) -> &gtk::Label {
+        &self.title
     }
 
     pub(super) fn frame(&self) -> &gtk::Frame {

@@ -258,7 +258,15 @@ impl SidebarRow {
         self.bind_chevron(item, &entry);
 
         // Icon (cached by `(Art, size)` to avoid rebuilding identical folder icons).
-        let (default_size, icon_class) = match entry.icon {
+        // Expanded folder branches in the tree show an open-folder glyph.
+        let effective_art = if item.branch_expanded() == Some(true)
+            && entry.icon == Art::Glyph(Icon::Folder)
+        {
+            Art::Glyph(Icon::FolderOpen)
+        } else {
+            entry.icon
+        };
+        let (default_size, icon_class) = match effective_art {
             Art::Glyph(_) | Art::TintedGlyph(..) => (GLYPH_SIZE, "side-glyph"),
             Art::Folder | Art::ZipFolder | Art::File(_) | Art::Network(_) => (ART_SIZE, "side-art"),
         };
@@ -272,7 +280,7 @@ impl SidebarRow {
         };
         let wanted_pin = pin.map(|uri| (uri, look.pin_icons));
         let already_shown = imp.icon_cache.borrow().as_ref().is_some_and(|shown| {
-            shown.art == entry.icon
+            shown.art == effective_art
                 && shown.size == size
                 && shown.pin.as_ref().map(|(uri, options)| (uri.as_str(), *options)) == wanted_pin
         });
@@ -281,16 +289,16 @@ impl SidebarRow {
                 parts.icon_slot.remove(&child);
             }
             let image = pin.map_or_else(
-                || ArtImage::new(entry.icon, size),
-                |uri| ArtImage::new_for_pin(entry.icon, size, uri, look.pin_icons),
+                || ArtImage::new(effective_art, size),
+                |uri| ArtImage::new_for_pin(effective_art, size, uri, look.pin_icons),
             );
             image.add_css_class(icon_class);
-            if matches!(entry.icon, Art::Network(_)) {
+            if matches!(effective_art, Art::Network(_)) {
                 image.set_tooltip_text(Some(&ox_core::i18n::gettext("Network share")));
             }
             parts.icon_slot.append(&image);
             imp.icon_cache.replace(Some(RowIcon {
-                art: entry.icon,
+                art: effective_art,
                 size,
                 pin: wanted_pin.map(|(uri, options)| (uri.to_owned(), options)),
             }));
@@ -416,7 +424,7 @@ impl SidebarRow {
         self.imp().item.take();
     }
 
-    /// Updates just the expanded chevron and accessible state in place.
+    /// Updates just the expanded chevron, folder-open icon, and accessible state in place.
     pub(super) fn set_expanded_visual(&self, name: &str, expanded: bool, can_expand: bool) {
         let parts = self.parts();
         parts.chevron.set_visible(can_expand);
@@ -426,6 +434,35 @@ impl SidebarRow {
             } else {
                 draw_named_chevron(&parts.chevron, name, expanded);
             }
+        }
+        // Swap folder glyph between closed and open in-place when toggling a branch.
+        let swap_to = {
+            let cache = self.imp().icon_cache.borrow();
+            cache.as_ref().and_then(|shown| {
+                if matches!(shown.art, Art::Glyph(Icon::Folder | Icon::FolderOpen)) {
+                    let target = if expanded {
+                        Art::Glyph(Icon::FolderOpen)
+                    } else {
+                        Art::Glyph(Icon::Folder)
+                    };
+                    (shown.art != target).then_some((target, shown.size, shown.pin.clone()))
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some((target, size, pin)) = swap_to {
+            while let Some(child) = parts.icon_slot.first_child() {
+                parts.icon_slot.remove(&child);
+            }
+            let image = ArtImage::new(target, size);
+            image.add_css_class("side-glyph");
+            parts.icon_slot.append(&image);
+            self.imp().icon_cache.replace(Some(RowIcon {
+                art: target,
+                size,
+                pin,
+            }));
         }
         let state = can_expand.then_some(expanded);
         if let Some(parent) = self.is_mapped().then(|| self.parent()).flatten() {

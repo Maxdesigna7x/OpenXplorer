@@ -27,8 +27,8 @@ use super::permissions_editor::{permissions_editor, EditedItems};
 use super::selection_attributes::SelectionAttributes;
 use super::window::{divider, page, PropertiesWindow, Rows};
 use super::{PropertiesTab, READING};
-use crate::dialog::{note, quiet_text, PropertyGrid};
-use crate::icons::{Art, ArtImage};
+use crate::dialog::{note, quiet_text};
+use crate::icons::{Art, Icon};
 use crate::window::BrowserWindow;
 
 /// The Security tab when some item cannot be changed here.
@@ -66,14 +66,16 @@ pub(crate) fn open_selection_properties(
     window.hold_sheet_size();
     let general = page();
     let security = page();
-    window.add_tab(
+    window.add_icon_tab(
         PropertiesTab::General.page_name(),
         PropertiesTab::General.label(),
+        Icon::Info,
         &general,
     );
-    window.add_tab(
+    window.add_icon_tab(
         PropertiesTab::Security.page_name(),
         PropertiesTab::Security.label(),
+        Icon::ShieldLock,
         &security,
     );
     window.select_tab(initial.page_name());
@@ -86,7 +88,11 @@ pub(crate) fn open_selection_properties(
     let attributes = SelectionAttributes::new(&window, &entries, Arc::clone(&context.versions));
     general.append(&divider());
     let row = Rows::new();
-    row.add_control(&ox_core::i18n::gettext("Attributes"), &attributes.widget());
+    row.add_control_with_icon(
+        Icon::Settings,
+        &ox_core::i18n::gettext("Attributes"),
+        &attributes.widget(),
+    );
     general.append(row.widget());
     window.add_pending_last(Rc::<SelectionAttributes>::clone(&attributes));
     security.append(&quiet_text(ox_core::i18n::gettext_static(READING)));
@@ -121,34 +127,29 @@ struct ReadItems {
 fn fill_general(panel: &gtk::Box, entries: &[Entry], context: &PropertiesContext) -> FolderCountRows {
     let files = entries.iter().filter(|entry| !entry.is_dir).count() as u64;
     let folders = entries.len() as u64 - files;
-    let header = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .css_classes(["properties-header"])
-        .build();
-    if let Some(first) = entries.first() {
-        header.append(&ArtImage::new(Art::for_entry(first), 32));
-    }
-    let heading = gtk::Label::builder()
-        .label(format::contents_text(files, folders))
-        .xalign(0.0)
-        .hexpand(true)
-        .selectable(true)
-        .build();
-    header.append(&heading);
-    panel.append(&header);
-    panel.append(&divider());
     let kind = Rows::new();
-    kind.add(&ox_core::i18n::gettext("Type"), &common_type(entries));
-    kind.add_line(
-        &ox_core::i18n::gettext("Location"),
-        &common_location(entries, context),
+    kind.add_with_icon(
+        Icon::Copy,
+        &ox_core::i18n::gettext("Selected"),
+        &format::contents_text(files, folders),
     );
+    let type_icon = if folders > 0 && files == 0 {
+        Icon::Folder
+    } else {
+        Icon::Document
+    };
+    kind.add_with_icon(type_icon, &ox_core::i18n::gettext("Type"), &common_type(entries));
     panel.append(kind.widget());
     panel.append(&divider());
     let sizes = Rows::new();
-    let size = sizes.add(&ox_core::i18n::gettext("Size"), "");
-    let on_disk = sizes.add(&ox_core::i18n::gettext("Size on disk"), "");
-    let contains = sizes.add(&ox_core::i18n::gettext("Contains"), "");
+    sizes.add_line_with_icon(
+        Icon::Pin,
+        &ox_core::i18n::gettext("Location"),
+        &common_location(entries, context),
+    );
+    let size = sizes.add_with_icon(Icon::HardDrive, &ox_core::i18n::gettext("Size"), "");
+    let on_disk = sizes.add_with_icon(Icon::HardDrive, &ox_core::i18n::gettext("Size on disk"), "");
+    let contains = sizes.add_with_icon(Icon::Grid, &ox_core::i18n::gettext("Contains"), "");
     panel.append(sizes.widget());
     FolderCountRows {
         size,
@@ -276,7 +277,7 @@ fn read_permissions(panel: &gtk::Box, read: ReadItems) {
             .zip(&standard_folders)
             .all(|(item, standard)| can_rename(item, &context, *standard));
         attributes.fill(&items, can_change_permissions, can_rename_all);
-        let grid = PropertyGrid::new();
+        let ownership = Rows::new();
         let same = |value: fn(&ItemProperties) -> Option<&str>| {
             let first = value(first);
             if items.iter().all(|item| value(item) == first) {
@@ -285,15 +286,18 @@ fn read_permissions(panel: &gtk::Box, read: ReadItems) {
                 ox_core::i18n::gettext("Multiple")
             }
         };
-        grid.add_row(
+        ownership.add_with_icon(
+            Icon::Home,
             &ox_core::i18n::gettext("Owner"),
             &same(|item| item.owner.as_deref()),
         );
-        grid.add_row(
+        ownership.add_with_icon(
+            Icon::Organization,
             &ox_core::i18n::gettext("Group"),
             &same(|item| item.group.as_deref()),
         );
-        panel.append(grid.widget());
+        panel.append(ownership.widget());
+        panel.append(&divider());
         if !can_change_permissions {
             panel.append(&note(ox_core::i18n::gettext_static(NOT_EDITABLE)));
             return;

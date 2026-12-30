@@ -22,12 +22,11 @@ use gtk::{gio, glib};
 use ox_core::integration::Sandbox;
 use ox_core::network::{Usershare, UsershareError, Usershares};
 
-use super::window::{group, paragraph, push_button, ApplyFuture, Pending, PropertiesWindow, Rows};
+use super::window::{
+    divider, group, paragraph, push_button, section, ApplyFuture, Pending, PropertiesWindow, Rows,
+};
 use crate::dialog::check_row;
-use crate::icons::{self, Art, ArtImage, Icon};
-
-/// The size of the folder's picture in the first group.
-const FOLDER_ART: i32 = 32;
+use crate::icons::{self, Icon};
 
 /// Samba's `net`, which the Sharing tab runs; `None` in the Flatpak,
 /// which cannot run the host's. The app's own tests never read the
@@ -69,41 +68,51 @@ pub(super) fn sharing_panel(folder: PathBuf, usershares: Usershares) -> (gtk::Bo
         .to_string_lossy()
         .into_owned();
 
-    let (network, content) = group(&ox_core::i18n::gettext("Network File and Folder Sharing"));
-    let identity = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    identity.append(&ArtImage::new(Art::Folder, FOLDER_ART));
-    let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let (network, content) = section(
+        Icon::Organization,
+        &ox_core::i18n::gettext("Network File and Folder Sharing"),
+    );
+    let identity = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
     names.set_hexpand(true);
+    names.set_valign(gtk::Align::Center);
     // A long name ends in "…" inside the window's fixed width and height.
     let folder_label = gtk::Label::builder()
         .label(&folder_name)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["properties-sharing-folder"])
         .build();
     names.append(&folder_label);
     let state = gtk::Label::builder()
         .label(ox_core::i18n::gettext("Checking whether this folder is shared…"))
         .xalign(0.0)
         .wrap(true)
-        .css_classes(["properties-text"])
+        .css_classes(["properties-text", "quiet"])
         .build();
     state.set_accessible_role(gtk::AccessibleRole::Status);
     names.append(&state);
     identity.append(&names);
+    let share = push_button(&ox_core::i18n::gettext("Share..."));
+    share.set_halign(gtk::Align::End);
+    share.set_valign(gtk::Align::Center);
+    identity.append(&share);
     content.append(&identity);
     let path_rows = Rows::new();
     let path = path_rows.add(&ox_core::i18n::gettext("Network Path"), "");
     content.append(path_rows.widget());
-    let share = push_button(&ox_core::i18n::gettext("Share..."));
-    content.append(&share);
     page.append(&network);
+    page.append(&divider());
 
-    let (advanced_group, content) = group(&ox_core::i18n::gettext("Advanced Sharing"));
+    let (advanced_group, content) = section(
+        Icon::Options24,
+        &ox_core::i18n::gettext("Advanced Sharing"),
+    );
     content.append(&paragraph(&ox_core::i18n::gettext(
         "Set custom permissions, create multiple shares, and set other advanced sharing options.",
     )));
     let advanced = gtk::Button::builder()
-        .halign(gtk::Align::Start)
+        .halign(gtk::Align::End)
         .css_classes(["properties-button"])
         .build();
     let advanced_label = ox_core::i18n::gettext("Advanced Sharing...");
@@ -112,10 +121,19 @@ pub(super) fn sharing_panel(folder: PathBuf, usershares: Usershares) -> (gtk::Bo
     advanced_content.append(&gtk::Label::new(Some(&advanced_label)));
     advanced.set_child(Some(&advanced_content));
     advanced.update_property(&[gtk::accessible::Property::Label(&advanced_label)]);
-    content.append(&advanced);
+    let advanced_row = gtk::Box::builder()
+        .halign(gtk::Align::End)
+        .css_classes(["properties-button-row"])
+        .build();
+    advanced_row.append(&advanced);
+    content.append(&advanced_row);
     page.append(&advanced_group);
+    page.append(&divider());
 
-    let (password, content) = group(&ox_core::i18n::gettext("Password Protection"));
+    let (password, content) = section(
+        Icon::ShieldLock,
+        &ox_core::i18n::gettext("Password Protection"),
+    );
     content.append(&paragraph(&ox_core::i18n::gettext(
         "People must have a user account and password for this computer to access shared folders, unless \
          the share allows guests.",

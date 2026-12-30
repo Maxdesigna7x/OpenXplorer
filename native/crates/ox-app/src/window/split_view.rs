@@ -515,8 +515,32 @@ impl BrowserWindow {
         self.set_action_state(WindowAction::Hidden, &model.shows_hidden().to_variant());
     }
 
+    /// Whether the active tab is currently showing the This PC landing page.
+    pub(super) fn is_on_this_pc(&self) -> bool {
+        self.current_uri()
+            .is_some_and(|uri| crate::locations::Page::drawn_at(&uri) == Some(crate::locations::Page::ThisPc))
+            && self
+                .imp()
+                .session
+                .borrow()
+                .active()
+                .is_none_or(|tab| tab.history.current_search().is_none())
+    }
+
+    /// The view mode currently used by This PC (defaults to Tiles).
+    pub(super) fn this_pc_view(&self) -> super::folder_pane::FolderView {
+        self.imp()
+            .this_pc_view
+            .get()
+            .unwrap_or(super::folder_pane::FolderView::Tiles)
+    }
+
     pub(super) fn show_layout_state(&self) {
-        let view = self.folder_pane().view();
+        let view = if self.is_on_this_pc() {
+            self.this_pc_view()
+        } else {
+            self.folder_pane().view()
+        };
         self.status_bar().show_view(view);
         self.set_action_state(WindowAction::View, &view.as_str().to_variant());
     }

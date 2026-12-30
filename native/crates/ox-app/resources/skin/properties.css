@@ -1,58 +1,116 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Properties windows (src/properties/window.rs), laid out as Windows 11's
-   Properties: a title bar with the item's picture, a row of tabs over a
-   bordered page, divider lines between groups of rows, group boxes, and OK,
-   Cancel and Apply at the bottom right. The measures are Windows' at 100 %
-   (11-pixel page margins, 23-pixel buttons at least 75 wide); the colours
-   are the @ox_* tokens of light.css and dark.css, and the text the app's
-   own font at the size theme/fonts.rs gives window.ox.ox-properties. */
+/* Properties windows (src/properties/window.rs): modern Fluent aesthetic
+   with a unified surface, persistent hero header above an underline tab
+   strip, icon-headed sections, rounded controls, and a filled accent OK
+   button. Uses @ox_* tokens so dark, light, and high-contrast themes all
+   stay cohesive. */
 
-window.ox.ox-properties { background-color: @ox_chrome; color: @ox_text; }
+window.ox.ox-properties {
+  background-color: @ox_bg;
+  color: @ox_text;
+}
 window.ox.ox-properties.csd {
-  border-radius: 8px;
-  box-shadow: 0 0 0 1px @ox_flyout_stroke, 0 8px 24px @ox_shadow_key;
+  border-radius: 10px;
+  border: 1px solid @ox_border;
+  box-shadow: 0 10px 28px @ox_shadow_key;
 }
 
-/* The title bar: picture, title and a full-height close button. */
-.properties-titlebar { min-height: 32px; background-color: @ox_chrome; }
-window.ox.ox-properties:backdrop .properties-titlebar { color: @ox_text_tertiary; }
-.properties-title-art { margin: 0 8px 0 10px; }
-.properties-title { margin-right: 8px; }
-.properties-titlebar button.caption { min-width: 46px; min-height: 32px; }
+/* Title bar: matches the Explorer's dark top bar whether focused or not. */
+window.ox.ox-properties .ox-titlebar.properties-titlebar,
+window.ox.ox-properties:backdrop .ox-titlebar.properties-titlebar {
+  min-height: 42px;
+  padding: 2px 6px 2px 14px;
+  background-color: @ox_title;
+}
+window.ox.ox-properties:backdrop .ox-titlebar.properties-titlebar {
+  color: @ox_text_tertiary;
+}
+.properties-title-art {
+  margin: 0 10px 0 0;
+}
+.properties-title {
+  margin-right: 8px;
+  font-weight: 600;
+  font-size: 1.06em;
+}
+.properties-titlebar button.caption {
+  min-width: 36px;
+  min-height: 32px;
+  border-radius: 6px;
+  margin: 2px 4px;
+}
 
-/* The tabs over the page (Windows' classic tab control): rows of tab
-   buttons (src/properties/window/tab_rows.rs), which wrap onto more rows
-   as Windows' property sheets do, over the notebook's bordered page.
-   Neighbouring tabs overlap by a pixel, so they share one border line. */
-.ox-properties .properties-tab-area { margin: 6px 11px 0 11px; }
-.ox-properties notebook.properties-notebook { margin: 0; background: none; }
-/* The tab area holds the margin around the tabs and their page; a rule
-   that gives the notebook its own margin, such as a dialog's narrower
-   one, must not add a second one and widen the window. */
-.ox-properties .properties-tab-area notebook.properties-notebook { margin: 0; }
-/* Folder Options (src/window/folder_options.rs), which Windows draws
-   narrower, has a narrower margin. */
-.ox-folder-options .properties-tab-area { margin: 6px 8px 0 8px; }
-.ox-properties tabrows.properties-tabs > button.properties-tab {
-  min-height: 20px;
-  min-width: 0;
-  padding: 1px 5px;
-  margin: 2px 0 0 0;
+/* Editable Name entry inside General tab's first row. */
+.ox-properties entry.properties-name {
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
   border: 1px solid @ox_border;
-  border-bottom-width: 0;
-  border-radius: 0;
-  background-color: @ox_chrome;
+  background-color: @ox_control_fill;
   color: @ox_text;
+  font-weight: 500;
+  box-shadow: none;
+}
+.ox-properties entry.properties-name:focus-within {
+  border-color: @ox_accent;
+  box-shadow: inset 0 0 0 1px @ox_accent;
+}
+
+/* Full-width equal-segment icon+label tab bar right below the title bar. */
+.ox-properties .properties-tab-area {
+  margin: 0 16px 0 16px;
+}
+.ox-properties notebook.properties-notebook {
+  margin: 0;
+  background: none;
+}
+.ox-properties .properties-tab-area notebook.properties-notebook {
+  margin: 0;
+}
+.ox-folder-options .properties-tab-area {
+  margin: 6px 8px 0 8px;
+}
+.ox-properties tabrows.properties-tabs {
+  background-color: @ox_chrome;
+  border-bottom: 1px solid @ox_border;
+  margin: 0;
+}
+.ox-properties tabrows.properties-tabs > button.properties-tab {
+  min-height: 26px;
+  min-width: 0;
+  padding: 6px 8px 7px 8px;
+  margin: 0 0 -1px 0;
+  border: none;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background-color: transparent;
+  color: @ox_muted;
   box-shadow: none;
   outline-offset: -3px;
-  font-weight: normal;
+  font-weight: 500;
 }
-.ox-properties tabrows.properties-tabs > button.properties-tab:hover { background-color: @ox_hover; }
+.ox-properties tabrows.properties-tabs > button.properties-tab.properties-icon-tab {
+  padding: 10px 6px 9px 6px;
+}
+.ox-properties tabrows.properties-tabs > button.properties-tab:hover {
+  background-color: @ox_hover;
+  color: @ox_text;
+}
 .ox-properties tabrows.properties-tabs > button.properties-tab:checked {
-  background-color: @ox_bg;
-  margin-top: 0;
-  padding-top: 3px;
+  background-color: transparent;
+  color: @ox_text;
+  font-weight: 600;
+  border-bottom: 3px solid @ox_accent;
   box-shadow: none;
+}
+.ox-properties tabrows.properties-tabs > button.properties-tab image.properties-tab-icon {
+  color: @ox_muted;
+}
+.ox-properties tabrows.properties-tabs > button.properties-tab:hover image.properties-tab-icon {
+  color: @ox_text;
+}
+.ox-properties tabrows.properties-tabs > button.properties-tab:checked image.properties-tab-icon {
+  color: @ox_accent;
 }
 .ox-properties notebook.properties-notebook > header {
   background: none;
@@ -60,61 +118,71 @@ window.ox.ox-properties:backdrop .properties-titlebar { color: @ox_text_tertiary
   box-shadow: none;
   padding: 0;
 }
-.ox-properties notebook.properties-notebook > header > tabs { margin: 0; }
-.ox-properties notebook.properties-notebook > header tab {
-  min-height: 20px;
-  padding: 1px 6px;
-  margin: 2px 0 0 0;
-  border: 1px solid @ox_border;
-  border-bottom-width: 0;
-  border-radius: 0;
-  background-color: @ox_chrome;
-  color: @ox_text;
-  box-shadow: none;
-  outline-offset: -3px;
-}
-.ox-properties notebook.properties-notebook > header tab + tab { border-left-width: 0; }
-.ox-properties notebook.properties-notebook > header tab:hover { background-color: @ox_hover; }
-.ox-properties notebook.properties-notebook > header tab:checked {
-  background-color: @ox_bg;
-  margin-top: 0;
-  padding-top: 3px;
-  box-shadow: none;
-}
 .ox-properties notebook.properties-notebook > stack {
-  background-color: @ox_bg;
-  border: 1px solid @ox_border;
+  background-color: transparent;
+  border: none;
 }
-.ox-properties .properties-page { padding: 11px 11px 8px 11px; }
-.ox-properties .properties-page > * { margin-bottom: 0; }
+.ox-properties .properties-page {
+  padding: 12px 0 8px 0;
+}
+.ox-properties .properties-page > * {
+  margin-bottom: 0;
+}
 
-/* The General tab: picture and name, groups of rows between dividers. */
-.ox-properties .properties-header { border-spacing: 14px; margin: 3px 0 10px 4px; }
-.ox-properties entry.properties-name {
-  min-height: 21px;
-  padding: 0 4px;
-  border-radius: 0;
-  border: 1px solid @ox_border;
-  background-color: @ox_bg;
-  box-shadow: none;
+/* General tab & icon-prefixed property grids. */
+.ox-properties .properties-header {
+  border-spacing: 14px;
+  margin: 2px 0 10px 0;
 }
-.ox-properties entry.properties-name:focus-within { border-color: @ox_accent; }
 .ox-properties separator.properties-divider {
   min-height: 1px;
   background-color: @ox_border;
-  margin: 6px 0;
+  margin: 8px 0;
 }
-.ox-properties grid.properties-rows { border-spacing: 14px 7px; margin: 5px 0 5px 4px; }
-.ox-properties .properties-rows .property-name { min-width: 76px; }
-.ox-properties .properties-attributes { border-spacing: 14px 6px; }
+.ox-properties grid.properties-rows {
+  border-spacing: 14px 6px;
+  margin: 3px 0;
+}
+.ox-properties .properties-rows .property-name {
+  min-width: 82px;
+  color: @ox_muted;
+}
+.ox-properties .property-name-with-icon .property-name {
+  min-width: 86px;
+}
+.ox-properties image.property-row-icon {
+  color: @ox_muted;
+}
+.ox-properties .properties-attributes {
+  border-spacing: 14px 6px;
+}
 
-/* A drive's General tab: Used space and Free space after their colours,
-   bytes and the short size in right-aligned columns, then the ring
-   (src/properties/space_ring.rs) with the drive's name under it. Used is
-   the accent, free a light grey, as Windows draws them. */
+/* Modern borderless icon-headed sections (Sharing, Customize). */
+.ox-properties .properties-section {
+  margin: 2px 0;
+}
+.ox-properties .properties-section-header {
+  margin-bottom: 6px;
+}
+.ox-properties image.properties-section-icon {
+  color: @ox_muted;
+}
+.ox-properties .properties-section-title {
+  font-weight: 600;
+  color: @ox_text;
+}
+.ox-properties .properties-section-content {
+  margin-left: 28px;
+  border-spacing: 6px;
+}
+.ox-properties .properties-sharing-folder {
+  font-weight: 600;
+}
+
+/* A drive's General tab: Used space, Free space, and space ring. */
 .ox-properties grid.drive-space { border-spacing: 8px 7px; }
 .ox-properties grid.drive-space .property-name { min-width: 68px; }
-.ox-properties .drive-swatch { min-width: 12px; min-height: 12px; }
+.ox-properties .drive-swatch { min-width: 12px; min-height: 12px; border-radius: 3px; }
 .ox-properties .drive-swatch.used,
 .ox-properties .drive-swatch.free { box-shadow: inset 0 0 0 1px alpha(@ox_text, .2); }
 .ox-properties .drive-swatch.used { background-color: @ox_accent; }
@@ -123,114 +191,221 @@ window.ox.ox-properties:backdrop .properties-titlebar { color: @ox_text_tertiary
 .ox-properties spacering .space-free { color: alpha(@ox_text, .14); }
 .ox-properties spacering.drive-ring { margin: 10px 0 6px 0; }
 .ox-properties .drive-name-row { margin: 0 0 4px 0; min-height: 23px; }
-.ox-properties checkbutton { padding: 0; min-height: 18px; }
+.ox-properties checkbutton { padding: 0; min-height: 20px; }
 
-/* Buttons: Windows' push buttons, at least 75 wide and 23 high. */
+/* Rounded Fluent push buttons and footer bar. */
 .ox-properties button.properties-button {
-  min-width: 61px;
-  min-height: 21px;
-  padding: 0 6px;
-  border-radius: 4px;
+  min-width: 78px;
+  min-height: 30px;
+  padding: 0 14px;
+  border-radius: 6px;
   border: 1px solid @ox_control_stroke;
   border-bottom-color: @ox_control_stroke_bottom;
   background-color: @ox_control_fill;
   color: @ox_text;
   box-shadow: none;
 }
-.ox-properties button.properties-button:hover { background-color: @ox_control_fill_hover; }
-.ox-properties button.properties-button:active { background-color: @ox_control_fill_pressed; }
-.ox-properties button.properties-button:disabled { color: @ox_text_disabled; }
-/* OK is the default button: Windows draws it with an accent border, not
-   filled. */
-.ox-properties button.properties-button.suggested-action {
-  border-color: @ox_accent;
-  box-shadow: inset 0 0 0 1px @ox_accent;
+.ox-properties button.properties-button:hover {
+  background-color: @ox_control_fill_hover;
 }
-.ox-properties .properties-footer { border-spacing: 8px; margin: 10px 11px 11px 11px; }
-.ox-properties .properties-button-row { border-spacing: 10px; margin: 8px 0; }
+.ox-properties button.properties-button:active {
+  background-color: @ox_control_fill_pressed;
+}
+.ox-properties button.properties-button:disabled {
+  color: @ox_text_disabled;
+  opacity: 0.72;
+}
+/* Primary OK button: solid accent fill with white text. */
+.ox-properties button.properties-button.suggested-action {
+  background-color: @ox_accent;
+  border-color: @ox_accent;
+  color: @ox_on_accent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.ox-properties button.properties-button.suggested-action:hover {
+  background-color: shade(@ox_accent, 1.08);
+  border-color: shade(@ox_accent, 1.08);
+}
+.ox-properties button.properties-button.suggested-action:active {
+  background-color: shade(@ox_accent, 0.92);
+  border-color: shade(@ox_accent, 0.92);
+}
+.ox-properties separator.properties-footer-divider {
+  min-height: 1px;
+  background-color: @ox_border;
+  margin: 0 16px;
+}
+.ox-properties .properties-footer {
+  border-spacing: 10px;
+  margin: 12px 16px 14px 16px;
+}
+.ox-properties .properties-button-row {
+  border-spacing: 10px;
+  margin: 6px 0;
+}
 
-/* Group boxes (Sharing, Customize, Advanced Sharing). */
+/* Group boxes (Advanced Sharing dialog, Folder Options). */
 .ox-properties frame.properties-group {
   border: 1px solid @ox_border;
-  border-radius: 0;
-  margin: 4px 0 10px 0;
+  border-radius: 6px;
+  margin: 6px 0 10px 0;
   padding: 0;
 }
-.ox-properties frame.properties-group > label { margin: 0 6px; padding: 0 2px; }
-.ox-properties .properties-group-content { padding: 6px 10px 10px 10px; border-spacing: 6px; }
-/* The title sits on the box's top line, as Windows draws a group box: it
-   is lifted by half its height onto the line, whose stroke its own
-   background hides behind the text. The lift (half the title's line, past
-   the box's 1-pixel line) and the room above the box are in em, so they
-   follow the text size: 9 and 4 pixels at 100 %, 18 and 8 at 200 %.
-   Folder Options keeps its own rules. */
-window.ox-properties:not(.ox-folder-options) frame.properties-group { margin-top: 0.34em; }
+.ox-properties frame.properties-group > label {
+  margin: 0 8px;
+  padding: 0 4px;
+  font-weight: 600;
+}
+.ox-properties .properties-group-content {
+  padding: 8px 12px 12px 12px;
+  border-spacing: 6px;
+}
+window.ox-properties:not(.ox-folder-options) frame.properties-group {
+  margin-top: 0.4em;
+}
 window.ox-properties:not(.ox-folder-options) frame.properties-group > label {
-  margin: -0.75em 4px 0 4px;
-  padding: 0 3px;
+  margin: -0.75em 6px 0 6px;
+  padding: 0 4px;
   background-color: @ox_bg;
 }
-.ox-properties .properties-text { margin: 2px 0; }
+.ox-properties .properties-text {
+  margin: 2px 0;
+  color: @ox_muted;
+}
 
-/* Lists in a sunken frame: names, permissions, versions. */
+/* Rounded list and table frames: Security names, permissions, Previous Versions. */
 .ox-properties frame.properties-list-frame {
   border: 1px solid @ox_border;
-  border-radius: 0;
+  border-radius: 6px;
   background-color: @ox_bg;
-  margin: 2px 0 6px 0;
+  margin: 4px 0 6px 0;
 }
-.ox-properties .properties-caption { margin: 6px 0 2px 0; }
-.ox-properties list.properties-names { background-color: @ox_bg; min-height: 64px; }
-.ox-properties list.properties-names > row { padding: 1px 4px; min-height: 18px; }
+.ox-properties .properties-caption {
+  margin: 8px 0 4px 0;
+  font-weight: 500;
+}
+.ox-properties list.properties-names {
+  background-color: transparent;
+  min-height: 76px;
+}
+.ox-properties list.properties-names > row {
+  padding: 5px 10px;
+  min-height: 24px;
+}
 .ox-properties list.properties-names > row:selected {
-  background-color: @ox_accent;
-  color: @ox_on_accent;
-}
-.ox-properties grid.properties-permission-heading { margin-top: 8px; }
-.ox-properties .properties-permission-column { min-width: 52px; }
-.ox-properties grid.properties-permissions { padding: 3px 4px; border-spacing: 0 1px; }
-.ox-properties .properties-permission-cell { min-width: 52px; }
-.ox-properties image.properties-allowed { color: @ox_muted; }
-.ox-properties grid.properties-entries { padding: 3px 6px; border-spacing: 18px 3px; }
-.ox-properties .properties-entries-heading { color: @ox_muted; }
-
-/* The Previous Versions tab. */
-.ox-properties .versions-intro { margin: 2px 0 12px 0; }
-.ox-properties image.versions-intro-glyph { color: @ox_success; }
-.ox-properties .version-columns {
-  padding: 2px 6px;
-  border-bottom: 1px solid @ox_border;
+  background-color: @ox_selected;
   color: @ox_text;
 }
-.ox-properties .version-date { min-width: 120px; }
-.ox-properties list.versions-rows { background-color: @ox_bg; }
-.ox-properties list.versions-rows > row { padding: 1px 6px; }
-.ox-properties .versions-group { color: @ox_accent; margin: 4px 0 2px 0; font-weight: 400; }
-.ox-properties .version-row { border-spacing: 6px; }
-.ox-properties .versions-empty-heading { color: @ox_muted; }
-.ox-properties .snapshot-warnings { margin-top: 6px; color: @ox_muted; }
-.ox-properties .snapshot-source-actions { border-spacing: 8px; margin-top: 16px; }
+.ox-properties .properties-permission-bar {
+  margin: 2px 0 4px 0;
+}
+.ox-properties .properties-permission-title {
+  font-weight: 500;
+}
+.ox-properties grid.properties-permission-columns {
+  padding: 6px 10px;
+  border-bottom: 1px solid @ox_border;
+  color: @ox_muted;
+  font-weight: 500;
+}
+.ox-properties .properties-permission-column {
+  min-width: 58px;
+}
+.ox-properties grid.properties-permissions {
+  padding: 6px 10px;
+  border-spacing: 0 4px;
+}
+.ox-properties .properties-permission-cell {
+  min-width: 58px;
+}
+.ox-properties image.properties-allowed {
+  color: @ox_accent;
+}
+.ox-properties grid.properties-entries {
+  padding: 6px 10px;
+  border-spacing: 18px 4px;
+}
+.ox-properties .properties-entries-heading {
+  color: @ox_muted;
+}
 
-/* Customize, and its Change Icon dialog's grid of icons
-   (src/properties/change_icon.rs). */
-.ox-properties .properties-icon-preview { margin: 0 8px 4px 0; }
-.ox-properties flowbox.properties-icon-grid { padding: 4px; background-color: @ox_bg; }
-.ox-properties flowbox.properties-icon-grid > flowboxchild { padding: 6px; border-radius: 0; }
-.ox-properties flowbox.properties-icon-grid > flowboxchild:hover { background-color: @ox_hover; }
+/* Previous Versions tab. */
+.ox-properties .versions-intro {
+  margin: 2px 0 10px 0;
+}
+.ox-properties image.versions-intro-glyph {
+  color: @ox_muted;
+}
+.ox-properties .version-columns {
+  padding: 6px 10px;
+  border-bottom: 1px solid @ox_border;
+  color: @ox_muted;
+  font-weight: 500;
+}
+.ox-properties .version-date {
+  min-width: 128px;
+}
+.ox-properties list.versions-rows {
+  background-color: transparent;
+}
+.ox-properties list.versions-rows > row {
+  padding: 4px 10px;
+}
+.ox-properties .versions-group {
+  color: @ox_accent;
+  margin: 4px 0 2px 0;
+  font-weight: 500;
+}
+.ox-properties .version-row {
+  border-spacing: 6px;
+}
+.ox-properties .versions-empty-state {
+  padding: 28px 16px;
+}
+.ox-properties image.versions-empty-icon {
+  color: alpha(@ox_accent, 0.55);
+}
+.ox-properties .versions-empty-heading {
+  color: @ox_text;
+  font-weight: 600;
+}
+.ox-properties .snapshot-warnings {
+  margin-top: 8px;
+  color: @ox_muted;
+}
+.ox-properties .snapshot-source-actions {
+  border-spacing: 8px;
+  margin-top: 16px;
+}
+
+/* Customize tab and Change Icon grid. */
+.ox-properties .properties-icon-preview {
+  margin: 0 4px 2px 0;
+}
+.ox-properties flowbox.properties-icon-grid {
+  padding: 6px;
+  background-color: @ox_bg;
+}
+.ox-properties flowbox.properties-icon-grid > flowboxchild {
+  padding: 6px;
+  border-radius: 6px;
+}
+.ox-properties flowbox.properties-icon-grid > flowboxchild:hover {
+  background-color: @ox_hover;
+}
 .ox-properties flowbox.properties-icon-grid > flowboxchild:selected {
   background-color: @ox_selected;
   color: @ox_text;
 }
-/* The template list, then the folder picture's stacked
-   buttons beside its preview, as Windows 11 spaces them. */
-.ox-properties dropdown.folder-template { margin: 2px 0 6px 0; }
-/* Windows' combo box: a push button's frame around the choice and its
-   chevron. */
+.ox-properties dropdown.folder-template {
+  margin: 4px 0 8px 0;
+}
 .ox-properties dropdown.folder-template > button,
 .ox-properties dropdown.properties-combo > button {
-  min-height: 21px;
-  padding: 0 6px 0 8px;
-  border-radius: 4px;
+  min-height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 6px;
   border: 1px solid @ox_control_stroke;
   border-bottom-color: @ox_control_stroke_bottom;
   background-color: @ox_control_fill;
@@ -238,35 +413,45 @@ window.ox-properties:not(.ox-folder-options) frame.properties-group > label {
   box-shadow: none;
 }
 .ox-properties dropdown.folder-template > button:hover,
-.ox-properties dropdown.properties-combo > button:hover { background-color: @ox_control_fill_hover; }
+.ox-properties dropdown.properties-combo > button:hover {
+  background-color: @ox_control_fill_hover;
+}
 .ox-properties dropdown.folder-template > button:checked,
-.ox-properties dropdown.folder-template > button:active { background-color: @ox_control_fill_pressed; }
+.ox-properties dropdown.folder-template > button:active {
+  background-color: @ox_control_fill_pressed;
+}
 .ox-properties dropdown.properties-combo > button arrow,
-.ox-properties dropdown.folder-template > button arrow { -gtk-icon-size: 12px; color: @ox_muted; }
-.ox-properties .properties-button-column { border-spacing: 6px; margin: 8px 0 2px 0; }
-.ox-properties .folder-picture-preview { margin: 0 8px 0 0; }
+.ox-properties dropdown.folder-template > button arrow {
+  -gtk-icon-size: 12px;
+  color: @ox_muted;
+}
+.ox-properties .properties-button-column {
+  border-spacing: 6px;
+  margin: 8px 0 2px 0;
+}
+.ox-properties .folder-picture-preview {
+  margin: 0 4px 0 0;
+}
 
-/* Forms inside a tab or a Properties dialog (Snapshot source, Location,
-   the mount assistant, Advanced Sharing, several items' Security): the
-   captions, notes, check rows and name-value grids the dialogs share
-   (dialog/fields.rs), spaced as the tab pages are. */
+/* Forms inside tabs or Properties dialogs. */
 .ox-properties .field-label { margin: 10px 0 4px 0; }
 .ox-properties .quiet { color: @ox_muted; margin-bottom: 4px; }
 .ox-properties .note {
   color: @ox_muted;
   background-color: @ox_chrome;
   border: 1px solid @ox_border;
+  border-radius: 6px;
   padding: 8px 10px;
   margin-top: 10px;
 }
 .ox-properties checkbutton.checkbox-row { margin-top: 8px; }
 .ox-properties .dialog-error { color: @ox_error; margin-top: 8px; }
 .ox-properties entry {
-  min-height: 23px;
-  padding: 0 4px;
-  border-radius: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
   border: 1px solid @ox_border;
-  background-color: @ox_bg;
+  background-color: @ox_control_fill;
   box-shadow: none;
 }
 .ox-properties entry:focus-within { border-color: @ox_accent; }
@@ -275,30 +460,30 @@ window.ox-properties:not(.ox-folder-options) frame.properties-group > label {
 .ox-properties .properties-form-field { margin-bottom: 2px; }
 .ox-properties dropdown.properties-form-field { margin-top: 10px; }
 
-/* The Details tab: a sunken list under Property and Value, blue headings
-   with a thin line to the right edge, and two columns of names and values,
-   as Windows 11's Details list. */
+/* The Details tab (for files). */
 .ox-properties .details-columns {
-  padding: 2px 0 2px 6px;
+  padding: 6px 0 6px 10px;
   border-bottom: 1px solid @ox_border;
+  color: @ox_muted;
+  font-weight: 500;
 }
-.ox-properties .details-name { min-width: 128px; margin-right: 6px; }
+.ox-properties .details-name { min-width: 136px; margin-right: 6px; }
 .ox-properties .details-columns .details-name { margin-right: 0; padding-right: 6px; }
 .ox-properties separator.details-column-rule {
   min-width: 1px;
   background-color: @ox_border;
   margin-right: 6px;
 }
-.ox-properties list.details-rows { background-color: @ox_bg; }
-.ox-properties list.details-rows > row { padding: 1px 6px; min-height: 18px; }
-.ox-properties list.details-rows > row.details-heading-row { padding-top: 6px; }
+.ox-properties list.details-rows { background-color: transparent; }
+.ox-properties list.details-rows > row { padding: 3px 10px; min-height: 22px; }
+.ox-properties list.details-rows > row.details-heading-row { padding-top: 8px; }
 .ox-properties list.details-rows > row:selected {
   background-color: @ox_selected;
   box-shadow: inset 0 0 0 1px @ox_selected_edge;
   color: @ox_text;
 }
 .ox-properties list.details-rows > row:selected label { color: @ox_text; }
-.ox-properties .details-heading { color: @ox_accent; }
+.ox-properties .details-heading { color: @ox_accent; font-weight: 600; }
 .ox-properties separator.details-heading-rule {
   min-height: 1px;
   background-color: alpha(@ox_accent, .35);
@@ -306,21 +491,13 @@ window.ox-properties:not(.ox-folder-options) frame.properties-group > label {
 }
 .ox-properties .details-stars image { color: @ox_muted; }
 
-/* Folder Options (src/window/folder_options.rs), as Windows 11 draws it at
-   100 %: about 380 by 483 pixels, group boxes with a 32-pixel picture at
-   their left, option rows about 16 pixels apart, sub-choices indented 16,
-   and Restore Defaults at the bottom right of each tab. */
+/* Folder Options (src/window/folder_options.rs). */
 .ox-folder-options notebook.properties-notebook { margin: 6px 8px 0 8px; }
-/* Windows' property sheet pages keep one height whatever they hold, which
-   makes Folder Options about 483 pixels tall with its title bar. */
 .ox-folder-options notebook.properties-notebook > stack { min-height: 360px; }
-.ox-folder-options .properties-page { padding: 6px 7px 7px 7px; }
+.ox-folder-options .properties-page { padding: 8px 7px 7px 7px; }
 .ox-folder-options .properties-footer { margin: 8px 8px 8px 8px; }
 .ox-folder-options .options-open-to { margin: 1px 0 5px 2px; }
 .ox-folder-options frame.properties-group { margin: 8px 0 5px 0; }
-/* The title sits on the box's top line, as Windows draws a group box: it
-   is lifted by half its height onto the line, whose stroke its own
-   background hides behind the text. */
 .ox-folder-options frame.properties-group > label {
   margin: -8px 4px 0 4px;
   padding: 0 3px;

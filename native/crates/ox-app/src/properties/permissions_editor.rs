@@ -27,9 +27,8 @@ use ox_core::permissions::{
 use ox_core::transfer::Cancellation;
 use ox_core::versions::PreviousVersions;
 
-use super::window::glyph_button;
-use super::window::{ApplyFuture, Pending, PropertiesWindow};
-use crate::dialog::{check_row, PropertyGrid};
+use super::window::{divider, glyph_button, wrap_check_label, ApplyFuture, Pending, PropertiesWindow, Rows};
+use crate::dialog::check_row;
 use crate::icons::Icon;
 use advanced::AdvancedBits;
 pub(super) use choices::AccountChoice as SharedAccountChoice;
@@ -179,40 +178,45 @@ impl Controls {
     }
 }
 
-/// Adds the row `name` holding `control` to `grid`.
-fn add_control_row(grid: &PropertyGrid, name: &str, control: &impl IsA<gtk::Widget>) {
-    let value = grid.add_row(name, "");
-    // The control takes the place of the empty value.
-    let (column, line, _, _) = grid.widget().query_child(&value);
-    grid.widget().remove(&value);
-    grid.widget().attach(control, column, line, 1, 1);
-}
-
 /// The editor for `items`, and its change for the window's OK and Apply.
 pub(super) fn permissions_editor(
     items: EditedItems,
     versions: Arc<PreviousVersions>,
 ) -> (gtk::Box, Rc<EditorChange>) {
-    let editor = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let editor = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let has_files = items.items.iter().any(|item| !item.is_folder);
     let has_folders = items.items.iter().any(|item| item.is_folder);
-    let grid = PropertyGrid::new();
-    let access = |name: &str, class: PermissionClass| {
+    let rows = Rows::new();
+    let style_combo = |dropdown: &gtk::DropDown| {
+        dropdown.add_css_class("properties-combo");
+        dropdown.set_hexpand(true);
+    };
+    let access = |icon: Icon, name: &str, class: PermissionClass| {
         let label = ox_core::i18n::format_message("{name} access", &[("name", name)]);
         let choice = AccessChoice::new(&label, items.common(|item| Some(Access::of(item.mode, class))));
-        add_control_row(&grid, &label, &choice.choice);
+        style_combo(&choice.choice);
+        rows.add_control_with_icon(icon, &label, &choice.choice);
         choice
     };
-    let owner = access(ox_core::i18n::gettext_static("Owner"), PermissionClass::Owner);
-    let group = access(ox_core::i18n::gettext_static("Group"), PermissionClass::Group);
-    let others = access(ox_core::i18n::gettext_static("Others"), PermissionClass::Others);
+    let owner = access(Icon::Home, ox_core::i18n::gettext_static("Owner"), PermissionClass::Owner);
+    let group = access(
+        Icon::Organization,
+        ox_core::i18n::gettext_static("Group"),
+        PermissionClass::Group,
+    );
+    let others = access(
+        Icon::Organization,
+        ox_core::i18n::gettext_static("Others"),
+        PermissionClass::Others,
+    );
     let owner_account = current_user_is_superuser().then(|| {
         let choice = AccountChoice::new(
             ox_core::i18n::gettext_static("Owner"),
             items.owner.as_ref(),
             user_choices(),
         );
-        add_control_row(&grid, &ox_core::i18n::gettext("Owner"), &choice.choice);
+        style_combo(&choice.choice);
+        rows.add_control_with_icon(Icon::Home, &ox_core::i18n::gettext("Owner"), &choice.choice);
         choice
     });
     let group_account = AccountChoice::new(
@@ -220,36 +224,53 @@ pub(super) fn permissions_editor(
         items.group.as_ref(),
         group_choices(),
     );
-    add_control_row(&grid, &ox_core::i18n::gettext("Group"), &group_account.choice);
-    editor.append(grid.widget());
+    style_combo(&group_account.choice);
+    rows.add_control_with_icon(
+        Icon::Organization,
+        &ox_core::i18n::gettext("Group"),
+        &group_account.choice,
+    );
+    editor.append(rows.widget());
+    editor.append(&divider());
     let executable = has_files.then(|| {
         let is_executable = items.common(|item| (!item.is_folder).then_some(item.mode & 0o100 != 0));
-        StateCheck::new(ox_core::i18n::gettext_static("Is executable"), is_executable)
+        let check = StateCheck::new(ox_core::i18n::gettext_static("Is executable"), is_executable);
+        wrap_check_label(&check.check);
+        check
     });
     let owners_only_delete = has_folders.then(|| {
         let is_sticky = items.common(|item| item.is_folder.then_some(item.mode & 0o1000 != 0));
-        StateCheck::new(
+        let check = StateCheck::new(
             ox_core::i18n::gettext_static("Only owner can rename and delete folder content"),
             is_sticky,
-        )
+        );
+        wrap_check_label(&check.check);
+        check
     });
+    let checks_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
     for check in executable.iter().chain(&owners_only_delete) {
-        editor.append(&check.check);
+        checks_box.append(&check.check);
     }
     let recursive = has_folders.then(|| {
-        check_row(
+        let check = check_row(
             &ox_core::i18n::gettext("Apply changes to all subfolders and their contents"),
             false,
-        )
+        );
+        wrap_check_label(&check);
+        check
     });
     let advanced = items.common_mode().map(|mode| {
         let advanced = AdvancedBits::new(mode);
-        editor.append(advanced.widget());
+        checks_box.append(advanced.widget());
         (advanced, mode)
     });
     if let Some(recursive) = &recursive {
-        editor.append(recursive);
+        checks_box.append(recursive);
     }
+    editor.append(&checks_box);
     let controls = Controls {
         owner,
         group,
@@ -276,8 +297,10 @@ pub(super) fn permissions_editor(
             }
         });
     }
+    editor.append(&divider());
     let uris = items.items.into_iter().map(|item| item.uri).collect();
     let (apply, change) = apply_button(&controls, uris, versions);
+    apply.set_halign(gtk::Align::End);
     editor.append(&apply);
     (editor, change)
 }

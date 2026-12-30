@@ -43,10 +43,10 @@ use ox_core::versions::PreviousVersions;
 use super::folder_count::FolderCountRows;
 use super::metadata::{ItemProperties, MountFacts};
 use super::window::{divider, push_button, ApplyFuture, Pending, PropertiesWindow, Rows};
-use crate::icons::Art;
+use crate::icons::Icon;
 
-/// The size of the item's picture beside its name.
-pub(super) const HEADER_ART_SIZE: i32 = 32;
+/// The size of the item's picture in the title bar.
+pub(super) const HEADER_ART_SIZE: i32 = 20;
 
 /// A file's Opens with row without a default application.
 const NO_DEFAULT_APP: &str = crate::i18n::message_id("No default application");
@@ -67,7 +67,6 @@ pub(super) struct GeneralRights {
 /// The General tab's page and the rows a folder count updates.
 pub(super) struct GeneralTab {
     pub page: gtk::Box,
-    pub icon: gtk::Box,
     pub folder_rows: Option<FolderCountRows>,
     /// The Opens with value, read again when the window comes back to
     /// the front after Change....
@@ -91,23 +90,30 @@ pub(super) fn general_tab(
     let is_folder = entry.is_dir;
     let page = super::window::page();
     let edits = GeneralEdits::new(window, properties, rights, Rc::clone(uri), Arc::clone(versions));
-    let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    page.append(&header(properties, &edits, &icon));
-    page.append(&divider());
 
     let kind = Rows::new();
+    kind.add_control_with_icon(
+        Icon::Rename,
+        &ox_core::i18n::gettext("Name"),
+        &edits.name,
+    );
     let mut opens_with = None;
     if properties.mount.is_some() {
-        kind.add(
+        kind.add_with_icon(
+            Icon::HardDrive,
             &ox_core::i18n::gettext("Type"),
             &ox_core::i18n::gettext("Mounted Volume"),
         );
     } else if is_folder {
-        kind.add(&ox_core::i18n::gettext("Type"), &entry.type_label);
+        kind.add_with_icon(Icon::Folder, &ox_core::i18n::gettext("Type"), &entry.type_label);
     } else {
-        kind.add(&ox_core::i18n::gettext("Type of file"), &type_of_file(entry));
+        kind.add_with_icon(
+            Icon::Document,
+            &ox_core::i18n::gettext("Type of file"),
+            &type_of_file(entry),
+        );
         let (row, value) = opens_with_row(properties, rights.can_change_app, uri);
-        kind.add_control(&ox_core::i18n::gettext("Opens with"), &row);
+        kind.add_control_with_icon(Icon::Apps, &ox_core::i18n::gettext("Opens with"), &row);
         opens_with = Some(value);
     }
     page.append(kind.widget());
@@ -115,20 +121,25 @@ pub(super) fn general_tab(
 
     let place = Rows::new();
     let container = properties.parent_uri.as_deref().unwrap_or(&entry.uri);
-    place.add_line(
+    place.add_line_with_icon(
+        Icon::Pin,
         &ox_core::i18n::gettext("Location"),
         &locations.display_location(container),
     );
     if let Some(target) = &properties.link_target {
-        place.add_line(&ox_core::i18n::gettext("Target"), target);
+        place.add_line_with_icon(Icon::Link, &ox_core::i18n::gettext("Target"), target);
     }
     let folder_rows = if let Some(mount) = &properties.mount {
-        place.add_control(&ox_core::i18n::gettext("Target"), &volume_row(mount, uri));
+        place.add_control_with_icon(
+            Icon::HardDrive,
+            &ox_core::i18n::gettext("Target"),
+            &volume_row(mount, uri),
+        );
         None
     } else if is_folder {
-        let size = place.add(&ox_core::i18n::gettext("Size"), "");
-        let on_disk = place.add(&ox_core::i18n::gettext("Size on disk"), "");
-        let contains = place.add(&ox_core::i18n::gettext("Contains"), "");
+        let size = place.add_with_icon(Icon::HardDrive, &ox_core::i18n::gettext("Size"), "");
+        let on_disk = place.add_with_icon(Icon::HardDrive, &ox_core::i18n::gettext("Size on disk"), "");
+        let contains = place.add_with_icon(Icon::Grid, &ox_core::i18n::gettext("Contains"), "");
         Some(FolderCountRows {
             size,
             on_disk,
@@ -136,28 +147,35 @@ pub(super) fn general_tab(
         })
     } else {
         let size = entry.size.map(format::exact_size_text).unwrap_or_default();
-        place.add(&ox_core::i18n::gettext("Size"), &size);
+        place.add_with_icon(Icon::HardDrive, &ox_core::i18n::gettext("Size"), &size);
         let on_disk = properties
             .size_on_disk
             .map(format::exact_size_text)
             .unwrap_or_default();
-        place.add(&ox_core::i18n::gettext("Size on disk"), &on_disk);
+        place.add_with_icon(
+            Icon::HardDrive,
+            &ox_core::i18n::gettext("Size on disk"),
+            &on_disk,
+        );
         None
     };
     page.append(place.widget());
     page.append(&divider());
 
     let dates = Rows::new();
-    dates.add(
+    dates.add_with_icon(
+        Icon::Clock,
         &ox_core::i18n::gettext("Created"),
         &format::weekday_date_time_text(properties.created),
     );
     if !is_folder {
-        dates.add(
+        dates.add_with_icon(
+            Icon::Clock,
             &ox_core::i18n::gettext("Modified"),
             &format::weekday_date_time_text(entry.modified),
         );
-        dates.add(
+        dates.add_with_icon(
+            Icon::Clock,
             &ox_core::i18n::gettext("Accessed"),
             &format::long_date_time_text(properties.accessed),
         );
@@ -166,12 +184,15 @@ pub(super) fn general_tab(
     page.append(&divider());
 
     let attributes = Rows::new();
-    attributes.add_control(&ox_core::i18n::gettext("Attributes"), &edits.attribute_boxes());
+    attributes.add_control_with_icon(
+        Icon::Settings,
+        &ox_core::i18n::gettext("Attributes"),
+        &edits.attribute_boxes(),
+    );
     page.append(attributes.widget());
     window.add_pending(Rc::<GeneralEdits>::clone(&edits));
     GeneralTab {
         page,
-        icon,
         folder_rows,
         opens_with,
         edits,
@@ -276,24 +297,6 @@ fn volume_row(mount: &MountFacts, uri: &Rc<RefCell<String>>) -> gtk::Box {
     });
     row.append(&properties);
     row
-}
-
-/// The item's picture and its name: a field when it can be renamed,
-/// where Enter presses OK.
-fn header(properties: &ItemProperties, edits: &GeneralEdits, icon: &gtk::Box) -> gtk::Box {
-    let header = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .css_classes(["properties-header"])
-        .build();
-    super::custom_icon::show_preview(
-        icon,
-        Art::for_entry(&properties.entry),
-        HEADER_ART_SIZE,
-        &properties.custom_icon,
-    );
-    header.append(icon);
-    header.append(&edits.name);
-    header
 }
 
 /// A folder's Read-only box cycles through three states, as Windows'

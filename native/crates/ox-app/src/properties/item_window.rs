@@ -43,7 +43,7 @@ use super::versions_panel::VersionsPanel;
 use super::window::{page, PropertiesWindow};
 use super::{PropertiesTab, PropertiesTarget, READING};
 use crate::dialog::{note, quiet_text};
-use crate::icons::Art;
+use crate::icons::{Art, Icon};
 use crate::window::BrowserWindow;
 
 /// What a Properties window needs from the window that opens it.
@@ -109,44 +109,53 @@ pub(crate) fn open_item_properties(
     window.set_shows_drive(target.as_drive);
     let general = page();
     general.append(&quiet_text(ox_core::i18n::gettext_static(READING)));
-    window.add_tab(
+    window.add_icon_tab(
         PropertiesTab::General.page_name(),
         PropertiesTab::General.label(),
+        Icon::Info,
         &general,
     );
-    let hardware = is_drive.then(|| add_hardware_tab(&window));
+    let hardware = (is_drive && initial == PropertiesTab::Hardware).then(|| add_hardware_tab(&window));
     let mut share_folder = None;
     if let Some((folder, usershares)) = local_folder.clone().zip(context.usershares.as_ref()) {
         let (sharing, follow) = sharing_panel(folder, usershares.clone());
-        window.add_tab(
+        window.add_icon_tab(
             PropertiesTab::Sharing.page_name(),
             PropertiesTab::Sharing.label(),
+            Icon::Share,
             &sharing,
         );
         share_folder = Some(follow);
     }
     let security = page();
-    window.add_tab(
+    window.add_icon_tab(
         PropertiesTab::Security.page_name(),
         PropertiesTab::Security.label(),
+        Icon::ShieldLock,
         &security,
     );
-    if let Some(folder) = target.known_folder {
-        let location = LocationPanel::new(folder, Arc::clone(&context.relocation), context.brave.clone());
-        window.add_pending_last(location.pending());
-        window.add_tab(
-            PropertiesTab::Location.page_name(),
-            PropertiesTab::Location.label(),
-            &location,
-        );
+    if initial == PropertiesTab::Location {
+        if let Some(folder) = target.known_folder {
+            let location = LocationPanel::new(folder, Arc::clone(&context.relocation), context.brave.clone());
+            window.add_pending_last(location.pending());
+            window.add_icon_tab(
+                PropertiesTab::Location.page_name(),
+                PropertiesTab::Location.label(),
+                Icon::Pin,
+                &location,
+            );
+        }
     }
     let details = add_details_tab(&window, &target, &context);
     let versions = VersionsPanel::new(&target, Arc::clone(&context.versions), context.locations.clone());
-    window.add_tab(
-        PropertiesTab::PreviousVersions.page_name(),
-        PropertiesTab::PreviousVersions.label(),
-        &versions,
-    );
+    if initial == PropertiesTab::PreviousVersions {
+        window.add_icon_tab(
+            PropertiesTab::PreviousVersions.page_name(),
+            PropertiesTab::PreviousVersions.label(),
+            Icon::History,
+            &versions,
+        );
+    }
     let is_read_only =
         context.locations.is_snapshot_location(&target.uri) || is_conventional_snapshot(&target.uri);
     // As in Windows 11, the system drive has no Customize tab; another
@@ -154,9 +163,10 @@ pub(crate) fn open_item_properties(
     let can_customize = !is_drive || drive_keeps_customization(&target.uri);
     let customize = (local_folder.is_some() && !is_read_only && can_customize).then(|| {
         let customize = page();
-        window.add_tab(
+        window.add_icon_tab(
             PropertiesTab::Customize.page_name(),
             PropertiesTab::Customize.label(),
+            Icon::Options24,
             &customize,
         );
         customize
@@ -202,9 +212,10 @@ pub(crate) fn open_item_properties(
 /// Sharing, Security.
 fn add_hardware_tab(window: &PropertiesWindow) -> gtk::Box {
     let hardware = page();
-    window.add_tab(
+    window.add_icon_tab(
         PropertiesTab::Hardware.page_name(),
         PropertiesTab::Hardware.label(),
+        Icon::HardDrive,
         &hardware,
     );
     hardware
@@ -220,9 +231,10 @@ fn add_details_tab(
         return None;
     }
     let details = DetailsPanel::new(context.locations.clone());
-    window.add_tab(
+    window.add_icon_tab(
         PropertiesTab::Details.page_name(),
         PropertiesTab::Details.label(),
+        Icon::TextBulletList,
         details.page(),
     );
     details.follow_window(window);
@@ -371,7 +383,13 @@ impl ItemPages {
             self.fill_customize(window, &properties, None);
             return;
         }
-        window.set_art(Art::for_entry(&properties.entry));
+        let title_art = window.title_art();
+        super::custom_icon::show_preview(
+            &title_art,
+            Art::for_entry(&properties.entry),
+            super::general_tab::HEADER_ART_SIZE,
+            &properties.custom_icon,
+        );
         let is_read_only = self.context.locations.is_snapshot_location(&properties.entry.uri)
             || is_conventional_snapshot(&properties.entry.uri);
         let rights = GeneralRights {
@@ -405,7 +423,7 @@ impl ItemPages {
         if let Some(opens_with) = general.opens_with {
             follow_default_app(window, &opens_with, properties.entry.content_type.as_deref().map(str::to_owned));
         }
-        self.fill_customize(window, &properties, Some(general.icon));
+        self.fill_customize(window, &properties, Some(title_art));
     }
 
     fn fill_customize(

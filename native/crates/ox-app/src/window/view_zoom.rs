@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
+use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 
 use super::folder_pane::FolderPane;
@@ -75,6 +76,16 @@ impl BrowserWindow {
     /// saves it. Unlike choosing a view in the menu, zooming keeps the
     /// selected item in sight instead of going back to the top.
     pub(crate) fn zoom_view(&self, steps: i32) {
+        if self.is_on_this_pc() {
+            let view = self.this_pc_view();
+            let zoomed = view.zoomed(steps);
+            if zoomed != view {
+                self.imp().this_pc_view.set(Some(zoomed));
+                self.show_layout_state();
+                self.render_landing();
+            }
+            return;
+        }
         let pane = self.folder_pane();
         let view = pane.view();
         let zoomed = view.zoomed(steps);

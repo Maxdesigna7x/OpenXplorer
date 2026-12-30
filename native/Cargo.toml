@@ -6,7 +6,7 @@ resolver = "2"
 members = ["crates/ox-core", "crates/ox-app"]
 
 [workspace.package]
-version = "2.0.33"
+version = "2.0.34"
 edition = "2021"
 license = "AGPL-3.0-only"
 # The oldest Rust the locked GTK, GIO and sevenz-rust2 crates build with.

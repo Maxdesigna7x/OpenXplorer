@@ -14,7 +14,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use ox_core::settings::FolderTemplate;
 
-use super::super::window::{group, ApplyFuture, Pending, PropertiesWindow};
+use super::super::window::{section, ApplyFuture, Pending, PropertiesWindow};
+use crate::icons::Icon;
 
 /// The list's names for the templates, in [`FolderTemplate::ALL`]'s order.
 fn template_name(template: FolderTemplate) -> String {
@@ -81,9 +82,12 @@ impl Pending for TemplateChoice {
     }
 }
 
-/// The "What kind of folder do you want?" group of the folder at `uri`.
-pub(super) fn folder_type_group(window: &PropertiesWindow, uri: &Rc<RefCell<String>>) -> gtk::Frame {
-    let (frame, content) = group(&ox_core::i18n::gettext("What kind of folder do you want?"));
+/// The "What kind of folder do you want?" section of the folder at `uri`.
+pub(super) fn folder_type_group(window: &PropertiesWindow, uri: &Rc<RefCell<String>>) -> gtk::Box {
+    let (frame, content) = section(
+        Icon::Options24,
+        &ox_core::i18n::gettext("What kind of folder do you want?"),
+    );
     let caption = gtk::Label::builder()
         .label(ox_core::i18n::gettext("Optimize this folder for:"))
         .xalign(0.0)

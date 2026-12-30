@@ -11,14 +11,14 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use super::super::window::{group, paragraph, push_button, ApplyFuture, Pending, PropertiesWindow};
+use super::super::window::{paragraph, push_button, section, ApplyFuture, Pending, PropertiesWindow};
 use super::{choose_picture, set_metadata};
 use crate::folder_view::cells::folder_picture_of;
 use crate::folder_view::{icon_texture, FolderPicture, FOLDER_PICTURE};
-use crate::icons::{Art, ArtImage};
+use crate::icons::{Art, ArtImage, Icon};
 
-/// The size of the preview: the folder as Large icons draw it.
-const PREVIEW_SIZE: i32 = 96;
+/// The size of the preview: clean fit beside the two buttons.
+const PREVIEW_SIZE: i32 = 72;
 
 /// The picture chosen, until OK or Apply.
 struct PictureChoice {
@@ -96,9 +96,9 @@ impl Pending for PictureChoice {
     }
 }
 
-/// The "Folder pictures" group of the local folder at `uri`.
-pub(super) fn folder_picture_group(window: &PropertiesWindow, uri: &Rc<RefCell<String>>) -> gtk::Frame {
-    let (frame, content) = group(&ox_core::i18n::gettext("Folder pictures"));
+/// The "Folder pictures" section of the local folder at `uri`.
+pub(super) fn folder_picture_group(window: &PropertiesWindow, uri: &Rc<RefCell<String>>) -> gtk::Box {
+    let (frame, content) = section(Icon::Image, &ox_core::i18n::gettext("Folder pictures"));
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
     text.set_hexpand(true);

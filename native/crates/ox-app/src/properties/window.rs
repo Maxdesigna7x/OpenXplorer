@@ -32,20 +32,16 @@ use ox_core::transfer::Cancellation;
 use crate::icons::{self, Art, ArtImage, Icon};
 use crate::window::BrowserWindow;
 
-/// The width of a Properties window, as Windows 11 draws it at 100 %.
-const WINDOW_WIDTH: i32 = 400;
-/// The height of every Properties window under its title bar, whatever
-/// it shows: Windows sizes a property sheet once, for its largest page,
-/// and never changes it. This holds the tallest page here, a folder's
-/// Customize, under two rows of tabs (a standard folder's six tabs, or
-/// five in a wider font) at the default text size in Noto Sans; shorter
-/// pages leave room at the bottom, as in Windows, and taller ones (at a
-/// larger text size) scroll.
-const WINDOW_HEIGHT: i32 = 556;
-/// The space around the tabs and their page (`.properties-notebook`).
-const PAGE_MARGIN: i32 = 11;
+/// The width of a Properties window, matching the compact original width
+/// with up to four equal icon tabs on one row.
+const WINDOW_WIDTH: i32 = 416;
+/// The height of every Properties window under its title bar: tall enough
+/// for the Security tab to fit completely without scrolling.
+const WINDOW_HEIGHT: i32 = 600;
+/// The space around the page content (`.properties-tab-area`).
+const PAGE_MARGIN: i32 = 16;
 /// The size of the item's picture in the title bar.
-const TITLE_ART: i32 = 16;
+const TITLE_ART: i32 = 20;
 /// The room kept above and below a window as tall as its screen, for the
 /// desktop's panels.
 const SCREEN_MARGIN: i32 = 48;
@@ -98,6 +94,9 @@ mod imp {
         pub(super) tab_buttons: RefCell<Vec<gtk::ToggleButton>>,
         /// Whether a single tab still shows its tab.
         pub(super) shows_single_tab: Cell<bool>,
+        /// Whether each tab page scrolls independently inside the fixed
+        /// sheet height (set by [`super::PropertiesWindow::hold_sheet_size`]).
+        pub(super) per_page_scroll: Cell<bool>,
         /// Scrolls the tabs when they are taller than the screen.
         pub(super) scroller: gtk::ScrolledWindow,
         /// How tall the window may be, once it is realized on a screen.
@@ -270,12 +269,8 @@ impl PropertiesWindow {
         if holder.height() > 0 {
             return;
         }
-        let Some(tab_area) = imp.notebook.parent().and_downcast::<gtk::Box>() else {
-            return;
-        };
-        tab_area.remove(&imp.notebook);
-        imp.scroller.set_child(Some(&imp.notebook));
-        tab_area.append(&imp.scroller);
+        imp.per_page_scroll.set(true);
+        imp.tab_strip.set_equal_width(true);
         let height = imp.tallest.get().map_or(WINDOW_HEIGHT, |tallest| {
             WINDOW_HEIGHT.min(tallest - self.title_bar_height() - 2)
         });
@@ -306,22 +301,26 @@ impl PropertiesWindow {
         imp.notebook.set_scrollable(false);
         imp.notebook.set_show_tabs(false);
         imp.notebook.set_vexpand(true);
+        self.build_tab_strip();
+        column.append(&imp.tab_strip);
         let tab_area = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["properties-tab-area"])
             .vexpand(true)
             .build();
-        self.build_tab_strip();
-        tab_area.append(&imp.tab_strip);
         imp.scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         imp.scroller.set_propagate_natural_height(true);
         imp.scroller.set_vexpand(true);
         // The tabs move into the scroller only once they outgrow the screen
-        // (Self::scroll_tabs), or for an item's Properties, which keep
-        // Windows' one size (Self::hold_sheet_size): a window that holds a
-        // scroller no longer grows to the rows a tab reads after it shows.
+        // (Self::scroll_tabs); item Properties scroll each page independently
+        // (Self::hold_sheet_size).
         tab_area.append(&imp.notebook);
         column.append(&tab_area);
+        let footer_divider = gtk::Separator::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .css_classes(["properties-footer-divider"])
+            .build();
+        column.append(&footer_divider);
         column.append(&self.footer());
         // A long name, location or value wraps or ends in "…" instead of
         // widening the window.
@@ -443,6 +442,12 @@ impl PropertiesWindow {
         holder.append(&ArtImage::new(art, TITLE_ART));
     }
 
+    /// The title bar's icon container, so item Properties can show custom
+    /// icons (and update them live from Customize) directly in the title bar.
+    pub(crate) fn title_art(&self) -> gtk::Box {
+        self.imp().art.clone()
+    }
+
     /// Sets the title bar's text and the window's title.
     pub(crate) fn set_title_text(&self, title: &str) {
         self.imp().title.set_text(title);
@@ -483,16 +488,53 @@ impl PropertiesWindow {
 
     /// Adds the tab `label`, named `name`, showing `page`.
     pub(crate) fn add_tab(&self, name: &str, label: &str, page: &impl IsA<gtk::Widget>) {
-        let notebook = &self.imp().notebook;
+        self.add_tab_inner(name, label, None, page);
+    }
+
+    /// Adds the tab `label` with a leading `icon` above it, named `name`,
+    /// showing `page`.
+    pub(crate) fn add_icon_tab(
+        &self,
+        name: &str,
+        label: &str,
+        icon: Icon,
+        page: &impl IsA<gtk::Widget>,
+    ) {
+        self.add_tab_inner(name, label, Some(icon), page);
+    }
+
+    fn add_tab_inner(
+        &self,
+        name: &str,
+        label: &str,
+        icon: Option<Icon>,
+        page: &impl IsA<gtk::Widget>,
+    ) {
+        let imp = self.imp();
+        let notebook = &imp.notebook;
         page.add_css_class("properties-page");
         // Windows' Properties keep their width; a page's wrapped rows are
         // measured at it, never at the width of a short tab row.
         page.set_size_request(self.window_width() - 2 * PAGE_MARGIN - 2, -1);
         page.set_widget_name(name);
         let tab = gtk::Label::new(Some(label));
-        notebook.append_page(page, Some(&tab));
+        let notebook_child: gtk::Widget = if imp.per_page_scroll.get() {
+            let scroller = gtk::ScrolledWindow::builder()
+                .child(page)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .vscrollbar_policy(gtk::PolicyType::Automatic)
+                .propagate_natural_height(false)
+                .vexpand(true)
+                .name(name)
+                .css_classes(["properties-page-scroller"])
+                .build();
+            scroller.upcast()
+        } else {
+            page.clone().upcast()
+        };
+        notebook.append_page(&notebook_child, Some(&tab));
         notebook.set_show_border(true);
-        self.add_tab_button(label, page.upcast_ref());
+        self.add_tab_button(label, icon, &notebook_child);
     }
 
     /// Gives the window `width` instead of Properties' own, for a dialog
@@ -602,7 +644,14 @@ impl PropertiesWindow {
             .tab_buttons
             .borrow()
             .iter()
-            .filter_map(|button| button.label().map(String::from))
+            .filter_map(|button| {
+                button.label().map(String::from).or_else(|| {
+                    crate::test_support::harness::descendants::<gtk::Label>(button)
+                        .into_iter()
+                        .next()
+                        .map(|label| label.text().to_string())
+                })
+            })
             .collect()
     }
 
@@ -615,9 +664,20 @@ impl PropertiesWindow {
     /// The page of the tab named `name`.
     pub(crate) fn tab_page(&self, name: &str) -> Option<gtk::Widget> {
         let notebook = &self.imp().notebook;
-        (0..notebook.n_pages())
+        let child = (0..notebook.n_pages())
             .filter_map(|page| notebook.nth_page(Some(page)))
-            .find(|page| page.widget_name() == name)
+            .find(|page| page.widget_name() == name)?;
+        if let Some(scroller) = child.downcast_ref::<gtk::ScrolledWindow>() {
+            if let Some(viewport) = scroller.child().and_downcast::<gtk::Viewport>() {
+                if let Some(inner) = viewport.child() {
+                    return Some(inner);
+                }
+            }
+            if let Some(inner) = scroller.child() {
+                return Some(inner);
+            }
+        }
+        Some(child)
     }
 
     /// Runs `shown` each time another tab is shown, with its name.
@@ -841,17 +901,12 @@ impl Rows {
 
     /// Adds `name:` and the selectable `value`; returns the value.
     pub(crate) fn add(&self, name: &str, value: &str) -> gtk::Label {
-        let value = gtk::Label::builder()
-            .label(value)
-            .xalign(0.0)
-            .hexpand(true)
-            .selectable(true)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .css_classes(["property-value"])
-            .build();
-        self.add_control(name, &value);
-        value
+        self.add_row(None, name, value, false)
+    }
+
+    /// Adds a leading symbolic `icon`, `name:` and selectable `value`.
+    pub(crate) fn add_with_icon(&self, icon: Icon, name: &str, value: &str) -> gtk::Label {
+        self.add_row(Some(icon), name, value, false)
     }
 
     /// Adds `name:` and the selectable `value` on one line, ending in "…"
@@ -860,17 +915,42 @@ impl Rows {
     /// Object name, which keep the window's size. Selecting it copies
     /// the whole value.
     pub(crate) fn add_line(&self, name: &str, value: &str) -> gtk::Label {
-        let value = gtk::Label::builder()
-            .label(value)
-            .xalign(0.0)
-            .hexpand(true)
-            .selectable(true)
-            .single_line_mode(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .tooltip_text(value)
-            .css_classes(["property-value"])
-            .build();
-        self.add_control(name, &value);
+        self.add_row(None, name, value, true)
+    }
+
+    /// Adds a leading symbolic `icon`, `name:` and one-line selectable `value`.
+    pub(crate) fn add_line_with_icon(&self, icon: Icon, name: &str, value: &str) -> gtk::Label {
+        self.add_row(Some(icon), name, value, true)
+    }
+
+    fn add_row(&self, icon: Option<Icon>, name: &str, value: &str, single_line: bool) -> gtk::Label {
+        let value = if single_line {
+            gtk::Label::builder()
+                .label(value)
+                .xalign(0.0)
+                .hexpand(true)
+                .selectable(true)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .tooltip_text(value)
+                .css_classes(["property-value"])
+                .build()
+        } else {
+            gtk::Label::builder()
+                .label(value)
+                .xalign(0.0)
+                .hexpand(true)
+                .selectable(true)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .css_classes(["property-value"])
+                .build()
+        };
+        if let Some(icon) = icon {
+            self.add_control_with_icon(icon, name, &value);
+        } else {
+            self.add_control(name, &value);
+        }
         value
     }
 
@@ -892,6 +972,73 @@ impl Rows {
         self.line.set(line + 1);
         label
     }
+
+    /// Adds a leading symbolic `icon` and `name:` before `control`.
+    pub(crate) fn add_control_with_icon(
+        &self,
+        icon: Icon,
+        name: &str,
+        control: &impl IsA<gtk::Widget>,
+    ) -> gtk::Label {
+        let line = self.line.get();
+        let leading = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Start)
+            .css_classes(["property-name-with-icon"])
+            .build();
+        let glyph = icons::image(icon, 18);
+        glyph.set_valign(gtk::Align::Center);
+        glyph.add_css_class("property-row-icon");
+        let label = gtk::Label::builder()
+            .label(ox_core::i18n::format_message("{name}:", &[("name", name)]))
+            .xalign(0.0)
+            .yalign(0.0)
+            .valign(gtk::Align::Center)
+            .css_classes(["property-name"])
+            .build();
+        leading.append(&glyph);
+        leading.append(&label);
+        self.grid.attach(&leading, 0, line, 1, 1);
+        self.grid.attach(control, 1, line, 1, 1);
+        control
+            .upcast_ref::<gtk::Widget>()
+            .update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
+        self.line.set(line + 1);
+        label
+    }
+}
+
+/// A modern borderless section with a leading symbolic icon and bold title
+/// (used by Sharing and Customize). Returns `(section_box, content_box)`.
+pub(crate) fn section(icon: Icon, title: &str) -> (gtk::Box, gtk::Box) {
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["properties-section"])
+        .build();
+    let header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .css_classes(["properties-section-header"])
+        .build();
+    let glyph = icons::image(icon, 18);
+    glyph.set_valign(gtk::Align::Center);
+    glyph.add_css_class("properties-section-icon");
+    let heading = gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["properties-section-title"])
+        .build();
+    header.append(&glyph);
+    header.append(&heading);
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["properties-section-content"])
+        .build();
+    container.append(&header);
+    container.append(&content);
+    (container, content)
 }
 
 /// A group box with a title, as Windows' Sharing and Customize tabs draw

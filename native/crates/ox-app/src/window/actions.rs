@@ -411,6 +411,12 @@ impl BrowserWindow {
     /// view of every tab and new window (`changeView` in app.js), or of
     /// the folder when each folder keeps its own (VIEW-020).
     fn change_view(&self, view: FolderView) {
+        if self.is_on_this_pc() {
+            self.imp().this_pc_view.set(Some(view));
+            self.show_layout_state();
+            self.render_landing();
+            return;
+        }
         if self.choose_opening_layout(view) {
             return;
         }

@@ -15,7 +15,11 @@ mod imp {
 
     /// Private state of [`super::TabRows`].
     #[derive(Debug, Default)]
-    pub(crate) struct TabRows {}
+    pub(crate) struct TabRows {
+        /// When true and all tabs fit on one row, divide the full width
+        /// evenly across every tab (modern full-width icon tab bar).
+        pub(super) equal_width: std::cell::Cell<bool>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for TabRows {
@@ -71,10 +75,24 @@ mod imp {
                 rows.push(row);
             }
             let stretch = rows.len() > 1;
+            let equal_single = rows.len() == 1 && self.equal_width.get();
             let mut y = 0;
             for row in &rows {
                 let row_height = row.iter().map(|&at| tabs[at].height).max().unwrap_or(0);
                 let count = i32::try_from(row.len()).unwrap_or(1).max(1);
+                if equal_single {
+                    let mut x = 0;
+                    for (place, &at) in row.iter().enumerate() {
+                        let place = i32::try_from(place).unwrap_or(0);
+                        let tab_width = width / count + i32::from(place < width % count);
+                        tabs[at]
+                            .widget
+                            .size_allocate(&gtk::Allocation::new(x, y, tab_width, row_height), -1);
+                        x += tab_width;
+                    }
+                    y += row_height;
+                    continue;
+                }
                 // A tab after another overlaps it by a pixel, so
                 // neighbours share one border line.
                 let used: i32 = row.iter().map(|&at| tabs[at].width).sum::<i32>() - (count - 1);
@@ -122,6 +140,13 @@ struct Tab {
 }
 
 impl TabRows {
+    /// Divides the full bar width evenly across all tabs when they fit on one row.
+    pub(crate) fn set_equal_width(&self, equal: bool) {
+        use gtk::subclass::prelude::ObjectSubclassIsExt;
+        self.imp().equal_width.set(equal);
+        self.queue_allocate();
+    }
+
     /// Adds `tab` after the others.
     pub(crate) fn append(&self, tab: &impl IsA<gtk::Widget>) {
         tab.set_parent(self);

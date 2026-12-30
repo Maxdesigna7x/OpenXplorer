@@ -28,12 +28,12 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use super::window::{group, paragraph, push_button, ApplyFuture, Pending, PropertiesWindow};
+use super::window::{divider, paragraph, push_button, section, ApplyFuture, Pending, PropertiesWindow};
 use crate::folder_view::{CustomIcon, CUSTOM_ICON, CUSTOM_ICON_NAME};
-use crate::icons::{Art, ArtImage};
+use crate::icons::{Art, ArtImage, Icon};
 
 /// The size of the icon preview.
-const PREVIEW_SIZE: i32 = 32;
+const PREVIEW_SIZE: i32 = 48;
 
 /// The icon chosen, until OK or Apply.
 struct IconChoice {
@@ -126,8 +126,10 @@ pub(super) fn customize_tab(
 ) -> gtk::Box {
     let page = super::window::page();
     page.append(&folder_type::folder_type_group(window, uri));
+    page.append(&divider());
     page.append(&folder_picture::folder_picture_group(window, uri));
-    let (frame, content) = group(&ox_core::i18n::gettext("Folder icons"));
+    page.append(&divider());
+    let (frame, content) = section(Icon::Folder, &ox_core::i18n::gettext("Folder icons"));
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
     text.set_hexpand(true);

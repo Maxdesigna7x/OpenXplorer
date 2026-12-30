@@ -18,6 +18,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 
 use super::PropertiesWindow;
+use crate::icons::{self, Icon};
 
 impl PropertiesWindow {
     /// Sets up the row of tabs, empty and hidden until a second tab.
@@ -37,25 +38,51 @@ impl PropertiesWindow {
         self.imp().notebook.connect_switch_page(glib::clone!(
             #[weak(rename_to = window)]
             self,
-            move |_, _, page| {
-                // Every page scrolls in one scroller: a page shown opens
-                // at its top, not where the last one was scrolled to.
+            move |_, child, page| {
+                // A page shown opens at its top, not where it was scrolled to.
                 window.imp().scroller.vadjustment().set_value(0.0);
+                if let Some(scroller) = child.downcast_ref::<gtk::ScrolledWindow>() {
+                    scroller.vadjustment().set_value(0.0);
+                }
                 window.show_selected_tab(page);
             }
         ));
     }
 
-    /// Adds the tab `label` for `page`.
-    pub(super) fn add_tab_button(&self, label: &str, page: &gtk::Widget) {
+    /// Adds the tab `label` (with optional `icon` above it) for `page`.
+    pub(super) fn add_tab_button(&self, label: &str, icon: Option<Icon>, page: &gtk::Widget) {
         let imp = self.imp();
-        let button = gtk::ToggleButton::builder()
-            .label(label)
-            .css_classes(["properties-tab"])
-            // The tab clicked takes the keyboard once it is the one shown
-            // (below): only the tab shown can hold it.
-            .focus_on_click(false)
-            .build();
+        let button = if let Some(icon) = icon {
+            let content = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .build();
+            let glyph = icons::image(icon, 22);
+            glyph.add_css_class("properties-tab-icon");
+            let text = gtk::Label::builder()
+                .label(label)
+                .css_classes(["properties-tab-label"])
+                .build();
+            content.append(&glyph);
+            content.append(&text);
+            let button = gtk::ToggleButton::builder()
+                .child(&content)
+                .css_classes(["properties-tab", "properties-icon-tab"])
+                .focus_on_click(false)
+                .build();
+            button.update_property(&[gtk::accessible::Property::Label(label)]);
+            button
+        } else {
+            gtk::ToggleButton::builder()
+                .label(label)
+                .css_classes(["properties-tab"])
+                // The tab clicked takes the keyboard once it is the one shown
+                // (below): only the tab shown can hold it.
+                .focus_on_click(false)
+                .build()
+        };
         button.set_accessible_role(gtk::AccessibleRole::Tab);
         if let Some(first) = imp.tab_buttons.borrow().first() {
             button.set_group(Some(first));

@@ -221,6 +221,10 @@ pub(crate) struct BrowserWindow {
     /// The header class of This PC's group whose heading menu opened
     /// last, which its Collapse group and Expand group act on.
     pub(super) this_pc_menu_group: Cell<Option<&'static str>>,
+    /// The layout mode shown on This PC (defaults to Tiles when `None`),
+    /// kept independent of normal folder views so trying layouts on This PC
+    /// does not overwrite regular folder views.
+    pub(super) this_pc_view: Cell<Option<super::folder_pane::FolderView>>,
     /// The group heading whose row shows the keyboard ring.
     pub(super) focused_row: RefCell<Option<crate::folder_view::grid::GroupSlot>>,
     /// The group heading last clicked or moved to, which keeps the

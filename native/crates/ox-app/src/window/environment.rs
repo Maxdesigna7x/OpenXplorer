@@ -326,6 +326,7 @@ impl BrowserWindow {
             self.skin().drawn_text_size(),
             quick_access_expanded,
             preferences.appearance_options.file_icons,
+            self.this_pc_view(),
         );
     }
 }

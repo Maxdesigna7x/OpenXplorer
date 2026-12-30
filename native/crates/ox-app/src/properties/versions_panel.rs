@@ -48,7 +48,9 @@ const LAYOUTS_NOTE: &str = crate::i18n::message_id(
                             cached search result is not a previous version.",
 );
 /// The intro's glyph.
-const INTRO_GLYPH: i32 = 32;
+const INTRO_GLYPH: i32 = 20;
+/// The large muted glyph shown when no previous versions exist.
+const EMPTY_GLYPH: i32 = 44;
 /// The least height of the list, which grows to fill the tab as Windows'
 /// list does; it leaves room for two rows of tabs at the default text
 /// size.
@@ -186,6 +188,7 @@ impl VersionsPanel {
             .build();
         self.append(&caption);
         let frame = gtk::Frame::builder()
+            .overflow(gtk::Overflow::Hidden)
             .css_classes(["properties-list-frame", "versions-frame"])
             .tooltip_text(ox_core::i18n::gettext_static(LAYOUTS_NOTE))
             .build();
@@ -558,19 +561,31 @@ fn column_titles() -> gtk::Box {
 
 /// "There are no previous versions available." and why.
 fn show_empty(list: &gtk::Box, message: &str) {
+    let empty = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .vexpand(true)
+        .css_classes(["versions-empty-state"])
+        .build();
+    let glyph = icons::image(Icon::History, EMPTY_GLYPH);
+    glyph.add_css_class("versions-empty-icon");
+    empty.append(&glyph);
     let heading = gtk::Label::builder()
         .label(ox_core::i18n::gettext_static(NO_VERSIONS))
         .wrap(true)
+        .justify(gtk::Justification::Center)
         .css_classes(["versions-empty-heading"])
         .build();
-    heading.set_margin_top(24);
-    list.append(&heading);
+    empty.append(&heading);
     if !message.is_empty() {
         let reason = quiet_text(message);
         reason.set_halign(gtk::Align::Center);
         reason.set_justify(gtk::Justification::Center);
-        list.append(&reason);
+        empty.append(&reason);
     }
+    list.append(&empty);
 }
 
 /// Removes every child of `container`.
