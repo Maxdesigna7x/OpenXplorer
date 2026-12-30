@@ -9,13 +9,16 @@
 //! tells the views the same changes GTK's model does: the smallest range
 //! holding everything that moved.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
 
 use super::sorters::{self, SortRules};
+use crate::folder_view::filter::FilterState;
 use crate::folder_view::item::FileItem;
 
 /// How many times as many items the list holds as were added for each to
@@ -24,12 +27,14 @@ const FEW_ADDED: usize = 32;
 
 mod imp {
     use std::cell::{Cell, OnceCell, RefCell};
+    use std::rc::Rc;
 
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
     use gtk::{gio, glib};
 
     use crate::folder_view::file_store::FileStore;
+    use crate::folder_view::filter::FilterState;
     use crate::folder_view::item::FileItem;
     use crate::folder_view::model::sorters::SortRules;
 
@@ -37,11 +42,19 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct SortedItems {
         pub(super) rules: OnceCell<SortRules>,
+        /// Optional shared filter predicate evaluated directly on `Entry`
+        /// slices so `FileStore` stays virtualized even when filtering.
+        pub(super) filter_state: OnceCell<Option<Rc<RefCell<FilterState>>>>,
+        /// The underlying `FileStore` when `source` wraps one.
+        pub(super) source_store: RefCell<Option<glib::WeakRef<FileStore>>>,
+        /// Cached full sorted order of indices into `source_store` so filter
+        /// changes can re-project visible rows without re-sorting.
+        pub(super) full_order: RefCell<Option<Vec<u32>>>,
         /// The items in the order the source lists them (materialized fallback path).
         pub(super) listed: RefCell<Vec<FileItem>>,
         /// The same items in the order they are sorted (materialized fallback path).
         pub(super) sorted: RefCell<Vec<FileItem>>,
-        /// Virtualized fast path: sorted `u32` indices into an unfiltered [`FileStore`],
+        /// Virtualized fast path: sorted & filtered `u32` indices into [`FileStore`],
         /// avoiding constructing 100,000 [`FileItem`] GObjects off-screen.
         pub(super) virtual_order: RefCell<Option<(glib::WeakRef<FileStore>, Vec<u32>)>>,
         /// Whether the items are sorted; until the rules are complete they
@@ -101,13 +114,29 @@ fn as_index(position: u32) -> usize {
 impl SortedItems {
     /// The items of `source`, which `rules` will sort once
     /// [`SortedItems::sort`] is called.
+    #[cfg(test)]
     pub(super) fn new(source: &impl IsA<gio::ListModel>, rules: SortRules) -> Self {
+        Self::new_filtered(source, rules, None)
+    }
+
+    /// The items of `source`, sorted by `rules` and optionally filtered
+    /// directly on `Entry` slices via `filter_state` to preserve virtualization.
+    pub(super) fn new_filtered(
+        source: &impl IsA<gio::ListModel>,
+        rules: SortRules,
+        filter_state: Option<Rc<RefCell<FilterState>>>,
+    ) -> Self {
         let model: Self = glib::Object::new();
         model
             .imp()
             .rules
             .set(rules)
             .expect("a new model has no rules yet");
+        model
+            .imp()
+            .filter_state
+            .set(filter_state)
+            .expect("a new model has no filter yet");
         source.as_ref().connect_items_changed(glib::clone!(
             #[weak]
             model,
@@ -169,39 +198,141 @@ impl SortedItems {
     pub(super) fn sort(&self) {
         let imp = self.imp();
         imp.sorts.set(true);
-        let virtual_store = imp
-            .virtual_order
+        imp.full_order.replace(None);
+        let store = imp
+            .source_store
             .borrow()
             .as_ref()
-            .and_then(|(w, _)| w.upgrade());
-        if let Some(store) = virtual_store {
-            let order = store.with_entries(|entries| sorters::order_of_entries(entries, self.rules()));
-            if let Some(new_order) = order {
-                let old_len = imp
-                    .virtual_order
-                    .borrow()
-                    .as_ref()
-                    .map_or(0, |(_, v)| v.len());
-                let new_len = new_order.len();
-                imp.virtual_order
-                    .replace(Some((store.downgrade(), new_order)));
-                if old_len > 0 || new_len > 0 {
-                    self.items_changed(0, as_position(old_len), as_position(new_len));
-                }
-                return;
-            }
-            // Fall back to materialized path when rules need full FileItem (e.g. grouping).
-            let items: Vec<FileItem> = (0..store.n_items())
-                .filter_map(|p| store.item_at(p as usize))
-                .collect();
-            imp.virtual_order.replace(None);
-            *imp.listed.borrow_mut() = items.clone();
-            *imp.sorted.borrow_mut() = items;
+            .and_then(glib::WeakRef::upgrade);
+        if let Some(store) = store {
+            self.rebuild_from_store(&store);
+            return;
         }
         let changed = sorters::sort(&mut imp.sorted.borrow_mut(), self.rules());
         if let Some((first, last)) = changed {
             let count = as_position(last + 1 - first);
             self.items_changed(as_position(first), count, count);
+        }
+    }
+
+    /// Re-evaluates the shared [`FilterState`] over the current [`FileStore`],
+    /// reusing the cached sort order on the virtualized fast path.
+    pub(super) fn refilter(&self) {
+        let imp = self.imp();
+        let Some(store) = imp
+            .source_store
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+        else {
+            return;
+        };
+        let cached = imp.full_order.borrow().clone();
+        if let Some(full) = cached {
+            let visible = self.project_visible(&store, &full);
+            let old_len = self.current_len();
+            let new_len = visible.len();
+            imp.virtual_order
+                .replace(Some((store.downgrade(), visible)));
+            if old_len > 0 || new_len > 0 {
+                self.items_changed(0, as_position(old_len), as_position(new_len));
+            }
+            return;
+        }
+        self.rebuild_from_store(&store);
+    }
+
+    fn current_len(&self) -> usize {
+        let imp = self.imp();
+        imp.virtual_order
+            .borrow()
+            .as_ref()
+            .map_or_else(|| imp.sorted.borrow().len(), |(_, v)| v.len())
+    }
+
+    fn project_visible(
+        &self,
+        store: &crate::folder_view::file_store::FileStore,
+        full_order: &[u32],
+    ) -> Vec<u32> {
+        let filter_rc = self.imp().filter_state.get().and_then(Option::as_ref);
+        let Some(filter_rc) = filter_rc else {
+            return full_order.to_vec();
+        };
+        let filter = filter_rc.borrow();
+        if filter.accepts_all() {
+            return full_order.to_vec();
+        }
+        store.with_entries(|entries| {
+            full_order
+                .iter()
+                .copied()
+                .filter(|&idx| {
+                    entries
+                        .get(idx as usize)
+                        .is_some_and(|entry| filter.matches_entry(entry))
+                })
+                .collect()
+        })
+    }
+
+    fn rebuild_from_store(&self, store: &crate::folder_view::file_store::FileStore) {
+        let imp = self.imp();
+        let maybe_order = if imp.sorts.get() {
+            store.with_entries(|entries| sorters::order_of_entries(entries, self.rules()))
+        } else {
+            Some((0..store.n_items()).collect())
+        };
+        if let Some(full) = maybe_order {
+            let visible = self.project_visible(store, &full);
+            let old_len = self.current_len();
+            let new_len = visible.len();
+            imp.listed.borrow_mut().clear();
+            imp.sorted.borrow_mut().clear();
+            imp.full_order.replace(Some(full));
+            imp.virtual_order
+                .replace(Some((store.downgrade(), visible)));
+            if old_len > 0 || new_len > 0 {
+                self.items_changed(0, as_position(old_len), as_position(new_len));
+            }
+            return;
+        }
+        // Fallback when rules need full FileItem (e.g., grouping): still filter
+        // raw entries first so hidden/non-matching items are never materialized.
+        let matching_indices: Vec<usize> = {
+            let filter_rc = imp.filter_state.get().and_then(Option::as_ref);
+            store.with_entries(|entries| match filter_rc {
+                Some(filter_rc) => {
+                    let filter = filter_rc.borrow();
+                    if filter.accepts_all() {
+                        (0..entries.len()).collect()
+                    } else {
+                        entries
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, entry)| filter.matches_entry(entry).then_some(i))
+                            .collect()
+                    }
+                }
+                None => (0..entries.len()).collect(),
+            })
+        };
+        let old_len = self.current_len();
+        let items: Vec<FileItem> = matching_indices
+            .into_iter()
+            .filter_map(|idx| store.item_at(idx))
+            .collect();
+        imp.full_order.replace(None);
+        imp.virtual_order.replace(None);
+        *imp.listed.borrow_mut() = items.clone();
+        let mut sorted = items;
+        if imp.sorts.get() {
+            sorters::sort(&mut sorted, self.rules());
+        }
+        let new_len = sorted.len();
+        *imp.sorted.borrow_mut() = sorted;
+        if old_len > 0 || new_len > 0 {
+            self.items_changed(0, as_position(old_len), as_position(new_len));
         }
     }
 
@@ -227,26 +358,12 @@ impl SortedItems {
         }
         let imp = self.imp();
         if let Some(store) = Self::unfiltered_file_store(source) {
-            let maybe_order = if imp.sorts.get() {
-                store.with_entries(|entries| sorters::order_of_entries(entries, self.rules()))
-            } else {
-                Some((0..store.n_items()).collect())
-            };
-            if let Some(new_order) = maybe_order {
-                let old_len = imp
-                    .virtual_order
-                    .borrow()
-                    .as_ref()
-                    .map_or_else(|| imp.sorted.borrow().len(), |(_, v)| v.len());
-                let new_len = new_order.len();
-                imp.listed.borrow_mut().clear();
-                imp.sorted.borrow_mut().clear();
-                imp.virtual_order
-                    .replace(Some((store.downgrade(), new_order)));
-                self.items_changed(0, as_position(old_len), as_position(new_len));
-                return;
-            }
+            imp.source_store.replace(Some(store.downgrade()));
+            self.rebuild_from_store(&store);
+            return;
         }
+        imp.source_store.replace(None);
+        imp.full_order.replace(None);
         // Leaving virtualized mode (e.g., filter became active): clear virtual_order first.
         if let Some((_, old_indices)) = imp.virtual_order.take() {
             let old_len = old_indices.len();

@@ -171,7 +171,7 @@ impl FolderModel {
         });
         let filter_model = gtk::FilterListModel::new(None::<FileStore>, None::<gtk::Filter>);
         let rules = SortRules::default();
-        let sort_model = SortedItems::new(&filter_model, rules.clone());
+        let sort_model = SortedItems::new_filtered(&filter_model, rules.clone(), Some(Rc::clone(&filter_state)));
         let item_sorter = ItemSorter::default();
         let tree = FolderTree::new(&sort_model, &item_sorter, &filter);
         // Folders do not expand yet, so the selection shows the sorted items directly.
@@ -422,41 +422,28 @@ impl FolderModel {
         }
         let has_hidden = store.is_some_and(|store| any_hidden(store, 0, store.n_items()));
         self.hidden.set(has_hidden);
-        let needed = needs_filter(&self.filter_state.borrow(), has_hidden);
-        if needed != self.filter_model.filter().is_some() {
-            // Let go of the old store first, so it is not filtered again
-            // on its way out.
+        let Some(store) = store else {
             self.filter_model.set_model(None::<&FileStore>);
-            self.apply_filter_need();
-        }
-        let Some(store) = store else { return };
-        // The filter model takes the store first, so its handler runs
-        // before this one.
+            return;
+        };
+        // Root filtering is performed directly in `SortedItems` over `Entry`
+        // slices, so `filter_model` keeps no GTK filter attached and never
+        // materializes off-screen `FileItem`s.
         self.filter_model.set_model(Some(store));
         let hidden = Rc::clone(&self.hidden);
-        let state = Rc::clone(&self.filter_state);
-        let filter_model = self.filter_model.clone();
-        let filter = self.filter.clone();
         let handler = store.connect_items_changed(move |store, position, _, added| {
             if !hidden.get() && any_hidden(store, position, added) {
                 hidden.set(true);
-                if needs_filter(&state.borrow(), true) {
-                    filter_model.set_filter(Some(&filter));
-                }
             } else if hidden.get() && store.n_items() == 0 {
                 // Emptied to list another folder in the same tab.
                 hidden.set(false);
-                if !needs_filter(&state.borrow(), false) {
-                    filter_model.set_filter(None::<&gtk::Filter>);
-                }
             }
         });
         self.hidden_watch.replace(Some((store.downgrade(), handler)));
     }
 
-    /// Gives the items the filter before hidden items are added to
-    /// `store`, while it is the store shown, so they are never handed
-    /// through even for a moment.
+    /// Marks `store` as containing hidden items before they are added, so
+    /// `listed_count` stays accurate while `SortedItems` filters them out.
     pub(crate) fn expect_hidden_items(&self, store: &FileStore) {
         let watched = self
             .hidden_watch
@@ -465,16 +452,6 @@ impl FolderModel {
             .and_then(|(store, _)| store.upgrade());
         if watched.as_ref() == Some(store) && !self.hidden.get() {
             self.hidden.set(true);
-            self.apply_filter_need();
-        }
-    }
-
-    /// Gives the filter model its filter while items must be left out, and
-    /// none while every item is shown.
-    fn apply_filter_need(&self) {
-        let needed = needs_filter(&self.filter_state.borrow(), self.hidden.get());
-        if needed != self.filter_model.filter().is_some() {
-            self.filter_model.set_filter(needed.then_some(&self.filter));
         }
     }
 
@@ -570,10 +547,8 @@ impl FolderModel {
     pub(crate) fn set_query(&self, query: &str) -> bool {
         let change = self.filter_state.borrow_mut().set_query_change(query);
         if let Some(change) = change {
-            let was_filtering = self.filter_model.filter().is_some();
-            self.apply_filter_need();
-            let is_filtering = self.filter_model.filter().is_some();
-            if (was_filtering && is_filtering) || self.tree.model().is_some() {
+            self.sort_model.refilter();
+            if self.tree.model().is_some() {
                 self.filter.changed(change);
             }
             true
@@ -611,10 +586,8 @@ impl FolderModel {
         // filter's callback, which borrows the state too.
         let changed = update(&mut self.filter_state.borrow_mut());
         if changed {
-            let was_filtering = self.filter_model.filter().is_some();
-            self.apply_filter_need();
-            let is_filtering = self.filter_model.filter().is_some();
-            if (was_filtering && is_filtering) || self.tree.model().is_some() {
+            self.sort_model.refilter();
+            if self.tree.model().is_some() {
                 self.filter.changed(gtk::FilterChange::Different);
             }
         }

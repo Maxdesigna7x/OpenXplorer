@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use gio::prelude::*;
 
+use super::activity::ActivitySignal;
 use super::error::SearchError;
 use super::index::SearchIndex;
 use super::limits::ServiceLimits;
@@ -181,6 +182,7 @@ pub(super) struct Shared {
     pub(super) reader: Box<dyn FolderReader>,
     listener: ChangeListener,
     pub(super) limits: ServiceLimits,
+    pub(super) activity: ActivitySignal,
     state: Mutex<ServiceState>,
 }
 
@@ -202,12 +204,14 @@ impl Shared {
         listener: ChangeListener,
         limits: ServiceLimits,
         ownership: Ownership,
+        activity: ActivitySignal,
     ) -> Self {
         Self {
             index,
             reader,
             listener,
             limits,
+            activity,
             state: Mutex::new(ServiceState::new(ownership)),
         }
     }

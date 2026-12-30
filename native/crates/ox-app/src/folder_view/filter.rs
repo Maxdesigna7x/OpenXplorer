@@ -178,6 +178,30 @@ impl FilterState {
     pub(crate) fn accepts(&self, lowercase_name: &str, visibility: Visibility) -> bool {
         self.lists(visibility) && self.pattern.matches_lowercase(lowercase_name, "")
     }
+
+    /// Evaluates the complete filter predicate directly on a raw [`Entry`]
+    /// without constructing a [`FileItem`] GObject. Lower-casing is skipped
+    /// completely when no search text is active.
+    pub(crate) fn matches_entry(&self, entry: &Entry) -> bool {
+        let visibility = if entry.is_hidden {
+            Visibility::Hidden
+        } else {
+            Visibility::Visible
+        };
+        if !self.lists(visibility) || !self.passes_chooser(entry) || !self.passes_facets(entry) {
+            return false;
+        }
+        if self.pattern.is_empty() {
+            return true;
+        }
+        let lower = entry.name.to_lowercase();
+        self.pattern.matches_lowercase(&lower, "")
+    }
+
+    /// True when every entry passes without evaluating per-entry predicates.
+    pub(crate) fn accepts_all(&self) -> bool {
+        self.show_hidden && !self.narrows()
+    }
 }
 
 /// The local time now; the epoch should the clock be unreadable.

@@ -254,13 +254,6 @@
                                                 </style>
                                               </object>
                                             </child>
-                                            <child>
-                                              <object class="OxFolderPane" id="split_pane">
-                                                <style>
-                                                  <class name="folder-pane-host"/>
-                                                </style>
-                                              </object>
-                                            </child>
                                           </object>
                                         </property>
                                       </object>

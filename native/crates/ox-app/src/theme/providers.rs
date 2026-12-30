@@ -6,6 +6,8 @@
 //! skin so the desktop theme (Zorin's) cannot leak into it; only this
 //! application's GTK settings change, never GNOME's.
 
+use std::cell::Cell;
+
 use gtk::gdk;
 use ox_core::settings::AppearanceOptions;
 
@@ -60,6 +62,9 @@ pub(super) struct Providers {
     /// The GTK settings of the display the skin is installed on, whose
     /// dark variant follows the palette; `None` when detached.
     settings: Option<gtk::Settings>,
+    /// Secondary rules (Settings, Properties, dialogs), loaded lazily.
+    secondary: gtk::CssProvider,
+    secondary_loaded: Cell<bool>,
     /// The colour tokens of the drawn [`Appearance`].
     palette: gtk::CssProvider,
     /// Font sizes and heights for the text size.
@@ -73,19 +78,23 @@ pub(super) struct Providers {
 
 impl Providers {
     /// Forces GTK's built-in theme on `display` and adds the skin over it
-    /// starting in `appearance`, so dark mode does not load Light then Dark.
+    /// starting directly in `appearance`, avoiding any intermediate light
+    /// transition or duplicate dark-preference write on startup.
     pub(super) fn install_for(display: &gdk::Display, appearance: Appearance) -> Self {
         let settings = gtk::Settings::for_display(display);
-        force_builtin_theme(&settings);
-        settings.set_gtk_application_prefer_dark_theme(appearance == Appearance::Dark);
+        force_builtin_theme(&settings, appearance);
         let providers = Self::starting(Some(settings), appearance);
-        add_to_display(display, &provider_with(stylesheets::RULES), Layer::Rules);
+        add_to_display(display, &provider_with(stylesheets::CORE_RULES), Layer::Rules);
+        add_to_display(display, &providers.secondary, Layer::Rules);
+        add_to_display(display, &provider_with(stylesheets::BREAKPOINTS_RULES), Layer::Rules);
         add_to_display(display, &provider_with(&icons::tint_stylesheet()), Layer::Rules);
         add_to_display(display, &providers.text_size, Layer::TextSize);
         add_to_display(display, &providers.palette, Layer::Palette);
         add_to_display(display, &providers.accent, Layer::Accent);
         add_to_display(display, &providers.custom, Layer::Custom);
         add_to_display(display, &providers.high_contrast, Layer::HighContrast);
+        #[cfg(test)]
+        providers.ensure_secondary();
         providers
     }
 
@@ -103,11 +112,20 @@ impl Providers {
     fn starting(settings: Option<gtk::Settings>, appearance: Appearance) -> Self {
         Self {
             settings,
+            secondary: provider_with(""),
+            secondary_loaded: Cell::new(false),
             palette: provider_with(stylesheets::palette(appearance)),
             text_size: provider_with(&css_for_text_size(TextSize::DEFAULT)),
             accent: provider_with(""),
             high_contrast: provider_with(""),
             custom: provider_with(""),
+        }
+    }
+
+    /// Loads secondary stylesheets (Settings, Properties, dialogs) once.
+    pub(super) fn ensure_secondary(&self) {
+        if !self.secondary_loaded.replace(true) {
+            self.secondary.load_from_string(stylesheets::SECONDARY_RULES);
         }
     }
 
@@ -118,7 +136,7 @@ impl Providers {
         // it switches variant too. These are the settings of the skin's own
         // display in this application; GNOME's are never changed.
         if let Some(settings) = &self.settings {
-            settings.set_gtk_application_prefer_dark_theme(appearance == Appearance::Dark);
+            apply_prefer_dark(settings, appearance, false);
         }
     }
 
@@ -154,11 +172,22 @@ impl Providers {
     }
 }
 
-/// Uses GTK's own theme under the skin, in its light variant until the
-/// skin draws dark.
-fn force_builtin_theme(settings: &gtk::Settings) {
-    settings.set_gtk_theme_name(Some("Default"));
-    settings.set_gtk_application_prefer_dark_theme(false);
+/// Uses GTK's own theme under the skin, setting the target variant once so
+/// dark startup never transitions through Light first.
+fn force_builtin_theme(settings: &gtk::Settings, appearance: Appearance) {
+    if settings.gtk_theme_name().as_deref() != Some("Default") {
+        settings.set_gtk_theme_name(Some("Default"));
+    }
+    apply_prefer_dark(settings, appearance, true);
+}
+
+/// Applies `appearance` to `settings`, skipping redundant writes when
+/// `force` is false and the setting already matches.
+fn apply_prefer_dark(settings: &gtk::Settings, appearance: Appearance, force: bool) {
+    let want_dark = appearance == Appearance::Dark;
+    if force || settings.is_gtk_application_prefer_dark_theme() != want_dark {
+        settings.set_gtk_application_prefer_dark_theme(want_dark);
+    }
 }
 
 /// A provider loaded with `css`.

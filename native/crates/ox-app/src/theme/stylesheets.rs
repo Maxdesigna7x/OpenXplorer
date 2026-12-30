@@ -10,9 +10,40 @@
 
 use super::Appearance;
 
-/// The skin's rules, one stylesheet per region of the window (ui-spec.md
-/// §4), in cascade order: later files may override earlier ones, and the
-/// narrow-window rules come last.
+/// Core window rules parsed immediately at startup so the first frame paints
+/// without parsing styles for dialogs, Settings, or Properties.
+pub(super) const CORE_RULES: &str = concat!(
+    include_str!("../../resources/skin/base.css"),
+    include_str!("../../resources/skin/icons.css"),
+    include_str!("../../resources/skin/title-bar.css"),
+    include_str!("../../resources/skin/navigation.css"),
+    include_str!("../../resources/skin/command-bar.css"),
+    include_str!("../../resources/skin/sidebar.css"),
+    include_str!("../../resources/skin/folder-views.css"),
+    include_str!("../../resources/skin/search.css"),
+    include_str!("../../resources/skin/details-pane.css"),
+    include_str!("../../resources/skin/status-bar.css"),
+    include_str!("../../resources/skin/landing.css"),
+    include_str!("../../resources/skin/menus.css"),
+    include_str!("../../resources/skin/in-window-dialogs.css"),
+);
+
+/// Secondary UI rules (Settings, Properties, Picker, and modal dialogs),
+/// loaded lazily on first idle or when any secondary UI opens.
+pub(super) const SECONDARY_RULES: &str = concat!(
+    include_str!("../../resources/skin/picker.css"),
+    include_str!("../../resources/skin/dialogs.css"),
+    include_str!("../../resources/skin/integration-dialogs.css"),
+    include_str!("../../resources/skin/settings.css"),
+    include_str!("../../resources/skin/network-dialogs.css"),
+    include_str!("../../resources/skin/properties.css"),
+);
+
+/// Narrow-window breakpoint rules, kept last in the `Rules` cascade.
+pub(super) const BREAKPOINTS_RULES: &str = include_str!("../../resources/skin/breakpoints.css");
+
+/// All rules concatenated, kept for stylesheet token verification tests.
+#[cfg(test)]
 pub(super) const RULES: &str = concat!(
     include_str!("../../resources/skin/base.css"),
     include_str!("../../resources/skin/icons.css"),

@@ -13,6 +13,7 @@ use super::error::{check_cancelled, SearchError};
 use super::policy::{IndexScope, RootStorage};
 use super::root::{IndexRoot, RootOrigin, ScanGeneration};
 use super::scan::{ListedItem, ScanOutcome};
+use super::service::ScanTrigger;
 use super::state::Shared;
 use super::text::unix_now;
 
@@ -33,6 +34,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(800);
 pub(super) struct ScanJob {
     pub(super) root: IndexRoot,
     pub(super) cancellable: gio::Cancellable,
+    pub(super) trigger: ScanTrigger,
 }
 
 /// Runs `job`, records its outcome and ends its bookkeeping.
@@ -232,6 +234,10 @@ impl Crawl<'_> {
         });
         while let Some(folder) = self.pending.pop() {
             check_cancelled(&self.job.cancellable)?;
+            if self.job.trigger == ScanTrigger::Automatic && self.job.root.uri.starts_with("file:") {
+                self.shared.activity.yield_if_active(&self.job.cancellable);
+                check_cancelled(&self.job.cancellable)?;
+            }
             if !self.visited.insert(folder.uri.clone()) {
                 continue;
             }

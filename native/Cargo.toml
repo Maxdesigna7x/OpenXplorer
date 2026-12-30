@@ -6,7 +6,7 @@ resolver = "2"
 members = ["crates/ox-core", "crates/ox-app"]
 
 [workspace.package]
-version = "2.0.34"
+version = "2.0.35"
 edition = "2021"
 license = "AGPL-3.0-only"
 # The oldest Rust the locked GTK, GIO and sevenz-rust2 crates build with.
@@ -57,6 +57,8 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2"] }
 # The CRC-32 every extracted or previewed ZIP member is checked against.
 crc32fast = "1.5"
+# Hardware-accelerated SHA-256 for native executable identity checks on reopen.
+sha2 = "0.10"
 tempfile = "3"
 # The Details tab of Properties reads a video's or audio file's streams and
 # tags with GStreamer's discoverer (gst-pbutils), as the GNOME file managers

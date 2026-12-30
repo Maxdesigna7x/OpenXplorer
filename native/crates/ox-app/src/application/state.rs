@@ -123,8 +123,8 @@ impl AppState {
     pub(super) fn new(app: &gtk::Application, settings: Settings) -> Option<Self> {
         crate::volume_monitor::start();
         let display = gtk::gdk::Display::default()?;
-        // Installing the skin forces GTK's dark preference off, so it is
-        // read first.
+        // Installing the skin sets GTK's dark preference to the app's resolved
+        // appearance, so the desktop's initial preference is read first.
         let gtk_preference = system::gtk_preference(&display);
         let skin = Skin::install_for(&display, settings.data().preferences.theme, gtk_preference);
         Some(Self::with_skin(app, skin, gtk_preference, settings))
@@ -158,6 +158,7 @@ impl AppState {
                 #[upgrade_or]
                 glib::ControlFlow::Break,
                 move || {
+                    context.skin().ensure_secondary_rules();
                     context.start_search_cache(CacheLocation::UserCache);
                     context.export_pins_to(ox_core::places::bookmarks_file(&host_config_dir()));
                     glib::ControlFlow::Break
@@ -188,6 +189,7 @@ impl AppState {
 
     /// Opens a window whose first tab shows `start`, or the startup folder.
     fn open_window(&self, app: &gtk::Application, start: Option<&str>) -> BrowserWindow {
+        self.context.search_cache().note_user_activity();
         open_window(app, &self.context, start)
     }
 
@@ -206,6 +208,14 @@ impl AppState {
     ) -> BrowserWindow {
         if let Some(theme) = request.theme {
             self.context.skin().set_theme(theme);
+        }
+        if request.settings.is_some()
+            || request.settings_search.is_some()
+            || request.properties.is_some()
+            || request.dialog
+            || request.save_dialog
+        {
+            self.context.skin().ensure_secondary_rules();
         }
         let window = self.build_window(app, request.start.as_deref());
         if request.save_dialog {

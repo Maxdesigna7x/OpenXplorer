@@ -233,6 +233,7 @@ impl PropertiesWindow {
         // The window joins no application, so the browser window's
         // keyboard shortcuts never reach it.
         if let Some(opener) = opener {
+            opener.skin().ensure_secondary_rules();
             window.imp().opener.set(Some(opener));
         }
         window

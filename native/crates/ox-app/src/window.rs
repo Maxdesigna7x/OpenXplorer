@@ -289,7 +289,7 @@ impl BrowserWindow {
             .expect("BrowserWindow::new sets the context")
     }
 
-    fn skin(&self) -> &Skin {
+    pub(crate) fn skin(&self) -> &Skin {
         self.context().skin()
     }
 

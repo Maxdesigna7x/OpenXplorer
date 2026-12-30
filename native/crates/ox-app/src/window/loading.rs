@@ -119,6 +119,9 @@ impl LoadRun {
 impl BrowserWindow {
     /// Lists tab `id`'s location.
     pub(super) fn load_tab(&self, id: TabId, mode: LoadMode) {
+        if mode == LoadMode::Navigate {
+            self.context().search_cache().note_user_activity();
+        }
         let mode = if self.leave_home_page_while_off(id) {
             LoadMode::Navigate
         } else {

@@ -174,6 +174,11 @@ impl Skin {
         self.imp().theme.get()
     }
 
+    /// Ensures secondary CSS rules (Settings, Properties, dialogs) are loaded.
+    pub(crate) fn ensure_secondary_rules(&self) {
+        self.providers().ensure_secondary();
+    }
+
     /// Applies a shared theme choice and synchronizes all window palettes.
     /// Windows hear `appearance-changed` even when the drawn appearance
     /// stays the same, so every window's Appearance menu shows the new

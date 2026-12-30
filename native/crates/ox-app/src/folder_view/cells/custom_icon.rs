@@ -155,8 +155,11 @@ impl FileCell {
     /// A lookup still running for the item shown before is dropped.
     pub(crate) fn look_up_picture(&self, item: &FileItem, previews: PreviewPolicy) {
         self.cancel_picture_lookup();
-        self.set_hover_video(item, previews);
         let imp = self.imp();
+        let is_details_row = imp.is_details_row.get();
+        if !is_details_row {
+            self.set_hover_video(item, previews);
+        }
         if let Some(folder_picture) = imp.folder_picture.get() {
             folder_picture.show_texture(None);
         }
@@ -195,7 +198,9 @@ impl FileCell {
             .folder_color
             .unwrap_or(crate::icons::folder_art::DEFAULT_FOLDER_COLOR);
 
-        let preview = previews.request(entry, pixels);
+        let preview = (!is_details_row)
+            .then(|| previews.request(entry, pixels))
+            .flatten();
         let cached = preview.as_ref().and_then(thumbnails::cached_preview);
         let cached_folder = want_folder_preview
             .then(|| thumbnails::folder_preview::cached(&uri, modified, folder_rgb, pixels))

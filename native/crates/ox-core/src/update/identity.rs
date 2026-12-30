@@ -4,13 +4,18 @@
 //! `identity`, `PROTOCOL` and `same_build` in `v2.0.0:desktop/runtime_guard.py`,
 //! and the `runtime-info` action state of `v2.0.0:desktop/winspace.py`.
 
+use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::release::sha256_checksum;
+
+/// Read buffer size for streaming executable SHA-256 identity checks.
+const EXECUTABLE_HASH_BUFFER: usize = 256 * 1024;
 
 /// The version of the identity format and of the single-instance D-Bus
 /// protocol.
@@ -71,9 +76,26 @@ impl RuntimeIdentity {
     ///
     /// Any error reading the file.
     pub fn of_executable(path: &Path, version: &str) -> io::Result<Self> {
-        let mut checksum = sha256_checksum();
-        add_file_contents(&mut checksum, path)?;
-        Ok(Self::with_digest(version, checksum))
+        let mut file = File::open(path)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; EXECUTABLE_HASH_BUFFER];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let digest = hasher.finalize();
+        let mut build = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            let _ = write!(&mut build, "{byte:02x}");
+        }
+        Ok(Self {
+            version: version.to_owned(),
+            protocol: RUNTIME_PROTOCOL,
+            build,
+        })
     }
 
     /// Reads the state of a running instance's `runtime-info` action;

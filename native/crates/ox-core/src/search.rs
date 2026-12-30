@@ -57,6 +57,7 @@
 //! | `text` | Folding, display paths and URI containment | `search_index.py` |
 //! | `error` | The error of every operation | both |
 
+mod activity;
 mod commands;
 mod compact;
 mod contents;
@@ -99,6 +100,7 @@ mod service_tests;
 
 pub use contents::SearchIn;
 pub use disks::search_disk_paths;
+pub use activity::ActivitySignal;
 pub use error::SearchError;
 pub use facets::{DateFacet, FacetMatcher, KindFacet, SearchFacets, SizeFacet};
 pub use frequent::FrequentIndexing;

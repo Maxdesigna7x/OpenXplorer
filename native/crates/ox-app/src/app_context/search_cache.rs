@@ -31,6 +31,7 @@ impl AppContext {
             location,
             settings: IndexSettings::from_preferences(&data.preferences),
             pins: data.pins,
+            activity: self.search_cache().activity_signal(),
         };
         self.search_cache().start(start);
         self.connect_places_changed(glib::clone!(

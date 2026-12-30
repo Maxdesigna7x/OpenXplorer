@@ -134,7 +134,9 @@ impl BrowserWindow {
                 panes.push(pane);
             }
         }
-        panes.push(&*imp.split_pane);
+        if let Some(split) = imp.split_pane.get() {
+            panes.push(split);
+        }
         panes
     }
 
@@ -277,8 +279,8 @@ impl BrowserWindow {
     }
 
     /// Connects all per-pane window controllers, signals, and current
-    /// preferences to a newly allocated pooled `FolderPane`.
-    fn wire_pooled_pane(&self, pane: &FolderPane) {
+    /// preferences to a newly allocated `FolderPane` (pooled or split).
+    pub(super) fn wire_pooled_pane(&self, pane: &FolderPane) {
         self.wire_pane_input(pane);
         self.zoom_with_wheel(pane);
         self.follow_selection_of(pane);

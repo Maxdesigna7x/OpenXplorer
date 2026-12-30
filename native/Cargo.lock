@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "ox-app"
-version = "2.0.34"
+version = "2.0.35"
 dependencies = [
  "async-channel",
  "gdk4-wayland",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "ox-core"
-version = "2.0.34"
+version = "2.0.35"
 dependencies = [
  "blake3",
  "bzip2",
@@ -1517,6 +1517,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sevenz-rust2",
+ "sha2 0.10.9",
  "soup3",
  "tar",
  "tempfile",

@@ -18,6 +18,20 @@ use crate::app_context::AppContext;
 use crate::settings_page::SettingsView;
 use crate::window::{BrowserWindow, QUIT_WHILE_WRITING, WAIT_FOR_FORMAT};
 
+/// True when `location` names an existing local directory that can open
+/// directly as the window's first tab without first building This PC.
+fn is_direct_local_folder(location: &str) -> bool {
+    if location.starts_with("file:") {
+        gtk::gio::File::for_uri(location)
+            .path()
+            .is_some_and(|path| path.is_dir())
+    } else if !location.contains("://") && !location.starts_with("ox:") {
+        std::path::Path::new(location).is_dir()
+    } else {
+        false
+    }
+}
+
 impl AppState {
     /// Does what `request` asks.
     pub(super) fn run_command(&self, app: &gtk::Application, request: CommandRequest) -> glib::ExitCode {
@@ -77,6 +91,7 @@ impl AppState {
     /// Opens Settings in the active window, or in a new window when none
     /// is open (`open_settings`, SET-002).
     pub(super) fn open_settings(&self, app: &gtk::Application) {
+        self.context().skin().ensure_secondary_rules();
         let window = active_window(app).unwrap_or_else(|| open_window(app, self.context(), None));
         window.present();
         window.open_settings(None::<SettingsView>);
@@ -99,12 +114,26 @@ impl AppState {
     }
 
     /// Locations from the command line or another app (NAV-042). With no
-    /// window open, the first window shows them. Otherwise they open in new
+    /// window open, a direct local folder opens straight as the first tab
+    /// without building and discarding This PC; files, shares and other
+    /// targets fall back to `open_locations`. Otherwise they open in new
     /// tabs of the active window, or in a new window when Settings asks
     /// for that, so the tab in use stays where it is, as in Dolphin.
     pub(super) fn open_in_active_window(&self, app: &gtk::Application, locations: Vec<String>) {
         let locations = resolve_external_home_launch(self.context(), locations);
         let Some(window) = active_window(app) else {
+            if let Some(first_folder) = locations
+                .first()
+                .filter(|uri| is_direct_local_folder(uri))
+                .cloned()
+            {
+                let window = open_window(app, self.context(), Some(&first_folder));
+                let rest: Vec<String> = locations.into_iter().skip(1).collect();
+                if !rest.is_empty() {
+                    window.open_locations_as_tabs(rest);
+                }
+                return;
+            }
             open_window(app, self.context(), None).open_locations(locations);
             return;
         };

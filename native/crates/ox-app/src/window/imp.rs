@@ -120,9 +120,9 @@ pub(crate) struct BrowserWindow {
     /// The folder pane, on the left of a split tab.
     #[template_child]
     pub(super) folder_pane: TemplateChild<FolderPane>,
-    /// The folder pane on the right of a split tab (VIEW-059).
-    #[template_child]
-    pub(super) split_pane: TemplateChild<FolderPane>,
+    /// The folder pane on the right of a split tab (VIEW-059), created lazily
+    /// on the first split so single-pane startup avoids building ~160 hidden widgets.
+    pub(super) split_pane: OnceCell<FolderPane>,
     /// The two folder panes side by side.
     #[template_child]
     pub(super) pane_split: TemplateChild<gtk::Paned>,
@@ -450,13 +450,17 @@ impl WidgetImpl for BrowserWindow {
         // allocations. Skip internal relayouts at the same window size.
         let animation = if resized && window.is_mapped() && window.settings().is_gtk_enable_animations() {
             window.context().resize_animation_ms().map(|ms| {
-                window.folder_panes().map(|pane| {
-                    if pane.view() == FolderView::Details {
-                        None
-                    } else {
-                        pane.capture_zoom(ms)
-                    }
-                })
+                window
+                    .folder_panes()
+                    .into_iter()
+                    .filter_map(|pane| {
+                        if pane.view() == FolderView::Details {
+                            None
+                        } else {
+                            pane.capture_zoom(ms).map(|zoom| (pane.clone(), zoom))
+                        }
+                    })
+                    .collect::<Vec<_>>()
             })
         } else {
             None
@@ -465,10 +469,8 @@ impl WidgetImpl for BrowserWindow {
         crate::resize_edges::allocate(&*window, width, height);
         window.follow_width(width);
         if let Some(animation) = animation {
-            for (pane, zoom) in window.folder_panes().into_iter().zip(animation) {
-                if let Some(zoom) = zoom {
-                    pane.animate_resize(zoom);
-                }
+            for (pane, zoom) in animation {
+                pane.animate_resize(zoom);
             }
         }
     }

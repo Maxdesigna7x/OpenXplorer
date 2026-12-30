@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 
+use super::activity::ActivitySignal;
 use super::crawl::{run_scan, ScanJob};
 use super::error::SearchError;
 use super::index::SearchIndex;
@@ -140,8 +141,23 @@ impl IndexService {
         reader: impl FolderReader + 'static,
         listener: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, SearchError> {
+        Self::start_with_activity(index, reader, listener, ActivitySignal::new())
+    }
+
+    /// [`Self::start`] with a shared [`ActivitySignal`] that paces automatic
+    /// local scans while the user is interacting with the UI.
+    ///
+    /// # Errors
+    ///
+    /// As [`IndexService::start`].
+    pub fn start_with_activity(
+        index: SearchIndex,
+        reader: impl FolderReader + 'static,
+        listener: impl Fn() + Send + Sync + 'static,
+        activity: ActivitySignal,
+    ) -> Result<Self, SearchError> {
         let limits = ServiceLimits::default();
-        Self::start_with_limits(index, Box::new(reader), Box::new(listener), limits)
+        Self::start_with_limits_and_activity(index, Box::new(reader), Box::new(listener), limits, activity)
     }
 
     /// [`IndexService::start`] with other `limits`, so that tests can
@@ -156,8 +172,18 @@ impl IndexService {
         listener: ChangeListener,
         limits: ServiceLimits,
     ) -> Result<Self, SearchError> {
+        Self::start_with_limits_and_activity(index, reader, listener, limits, ActivitySignal::new())
+    }
+
+    fn start_with_limits_and_activity(
+        index: SearchIndex,
+        reader: Box<dyn FolderReader>,
+        listener: ChangeListener,
+        limits: ServiceLimits,
+        activity: ActivitySignal,
+    ) -> Result<Self, SearchError> {
         let ownership = Ownership::open(index.directory())?;
-        let shared = Arc::new(Shared::new(index, reader, listener, limits, ownership));
+        let shared = Arc::new(Shared::new(index, reader, listener, limits, ownership, activity));
         let (jobs, queue) = mpsc::channel();
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -264,6 +290,12 @@ impl IndexService {
         let Some(root) = self.shared.index.enabled_root(root)? else {
             return Ok(false);
         };
+        if trigger == ScanTrigger::Automatic
+            && root.uri.starts_with("file:")
+            && self.shared.activity.should_defer_automatic()
+        {
+            return Ok(false);
+        }
         let cancellable = gio::Cancellable::new();
         {
             let mut state = self.shared.state();
@@ -288,7 +320,11 @@ impl IndexService {
             state.scans.insert(root.uri.clone(), cancellable.clone());
             state.started.insert(root.uri.clone());
         }
-        Ok(self.queue(Job::Scan(ScanJob { root, cancellable })))
+        Ok(self.queue(Job::Scan(ScanJob {
+            root,
+            cancellable,
+            trigger,
+        })))
     }
 
     /// Queues a live update of `folder` below `root` (`update` in Python)

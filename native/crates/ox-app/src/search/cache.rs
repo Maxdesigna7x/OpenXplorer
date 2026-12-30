@@ -63,7 +63,7 @@ mod imp {
     use gtk::glib;
     use gtk::glib::subclass::Signal;
     use gtk::subclass::prelude::*;
-    use ox_core::search::CacheStatus;
+    use ox_core::search::{ActivitySignal, CacheStatus};
 
     use super::super::indexer::Indexer;
     use super::super::pin_sync::PinnedFolders;
@@ -87,6 +87,9 @@ mod imp {
         pub(super) change_timer: RefCell<Option<glib::SourceId>>,
         /// The five-second status poll.
         pub(super) poll_timer: RefCell<Option<glib::SourceId>>,
+        /// Shared user-activity signal passed to the indexer so automatic
+        /// background scans pause briefly during active UI interaction.
+        pub(super) activity: ActivitySignal,
         /// The Quick access pins as last read (SRCH-040).
         pub(super) pinned: RefCell<PinnedFolders>,
         /// The folders the service read again after the app wrote into
@@ -130,6 +133,16 @@ impl Default for SearchCache {
 }
 
 impl SearchCache {
+    /// Clone of the shared user-activity signal passed to the indexer.
+    pub(crate) fn activity_signal(&self) -> ox_core::search::ActivitySignal {
+        self.imp().activity.clone()
+    }
+
+    /// Notes a user interaction so automatic local indexing yields briefly.
+    pub(crate) fn note_user_activity(&self) {
+        self.imp().activity.mark_activity();
+    }
+
     /// Starts the index service as `start` says. Until it is started, every
     /// operation fails with [`CacheError::NotStarted`] and no folder counts
     /// as indexed.

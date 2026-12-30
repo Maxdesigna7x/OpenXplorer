@@ -51,17 +51,42 @@ struct BesideView {
 }
 
 impl BrowserWindow {
-    /// The folder pane on `side`.
+    /// The split pane if it has already been constructed, without creating it.
+    pub(super) fn existing_split_pane(&self) -> Option<&FolderPane> {
+        self.imp().split_pane.get()
+    }
+
+    /// Returns the split pane, constructing and wiring it once on first split.
+    pub(super) fn ensure_split_pane(&self) -> &FolderPane {
+        let imp = self.imp();
+        if let Some(pane) = imp.split_pane.get() {
+            return pane;
+        }
+        let pane = FolderPane::new();
+        pane.add_css_class("folder-pane-host");
+        imp.end_pane_column.append(&pane);
+        let _ = imp.split_pane.set(pane);
+        let pane_ref = imp.split_pane.get().expect("split_pane just initialized");
+        self.wire_pooled_pane(pane_ref);
+        pane_ref
+    }
+
+    /// The folder pane on `side`, constructing the split pane lazily on `End`.
     pub(super) fn pane_on(&self, side: PaneSide) -> &FolderPane {
         match side {
             PaneSide::Start => self.active_start_pane(),
-            PaneSide::End => &self.imp().split_pane,
+            PaneSide::End => self.ensure_split_pane(),
         }
     }
 
-    /// Both folder panes, the left one first.
-    pub(super) fn folder_panes(&self) -> [&FolderPane; 2] {
-        [self.pane_on(PaneSide::Start), self.pane_on(PaneSide::End)]
+    /// Active folder panes currently constructed (1 when unsplit, 2 once split).
+    pub(super) fn folder_panes(&self) -> Vec<&FolderPane> {
+        let mut panes = Vec::with_capacity(2);
+        panes.push(self.active_start_pane());
+        if let Some(split) = self.existing_split_pane() {
+            panes.push(split);
+        }
+        panes
     }
 
     /// The column that holds the folder pane on `side` and its caption.

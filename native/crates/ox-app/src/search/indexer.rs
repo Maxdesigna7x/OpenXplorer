@@ -18,7 +18,9 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use gtk::glib;
-use ox_core::search::{AutoIndex, GioFolderReader, IndexService, IndexSettings, SearchError, SearchIndex};
+use ox_core::search::{
+    ActivitySignal, AutoIndex, GioFolderReader, IndexService, IndexSettings, SearchError, SearchIndex,
+};
 use ox_core::settings::Bookmark;
 use ox_core::LOG_DOMAIN;
 
@@ -54,6 +56,8 @@ pub(crate) struct IndexerStart {
     /// The Quick access pins at start-up, for the one-time indexing of
     /// folders pinned before pinned folders were indexed (SRCH-040).
     pub pins: Vec<Bookmark>,
+    /// Shared user-activity signal that paces automatic local scans.
+    pub activity: ActivitySignal,
 }
 
 /// The index service once its thread has started it, or why it could not
@@ -175,7 +179,9 @@ fn run(
     updates: &Receiver<IndexSettings>,
     observer: Option<&Sender<Observed>>,
 ) {
-    let service = observed(observer, false, || start_service(&start.location, on_change));
+    let service = observed(observer, false, || {
+        start_service(&start.location, on_change, start.activity.clone())
+    });
     let service = match service {
         Ok(service) => Arc::new(service),
         Err(error) => {
@@ -195,13 +201,14 @@ fn run(
 fn start_service(
     location: &CacheLocation,
     on_change: impl Fn() + Send + Sync + 'static,
+    activity: ActivitySignal,
 ) -> Result<IndexService, SearchError> {
     let index = match location {
         CacheLocation::UserCache => SearchIndex::open_default()?,
         #[cfg(test)]
         CacheLocation::Directory(directory) => SearchIndex::open(directory)?,
     };
-    IndexService::start(index, GioFolderReader, on_change)
+    IndexService::start_with_activity(index, GioFolderReader, on_change, activity)
 }
 
 /// Indexes the folders pinned before pinned folders were indexed, once per
@@ -287,6 +294,7 @@ mod tests {
             location: CacheLocation::Directory(directory.path().join("cache")),
             settings: IndexSettings::default(),
             pins: Vec::new(),
+            activity: ActivitySignal::new(),
         };
         let (observer, events) = mpsc::channel();
         let indexer = Indexer::spawn(start, || {}, Some(observer)).expect("the thread starts");
