@@ -233,6 +233,7 @@ mod imp {
             self.scroller.set_child(Some(&self.grid));
             self.scroller.set_parent(&*self.obj());
             self.obj().fit_lines_to_size();
+            self.obj().scroll_compact_with_wheel();
         }
 
         fn dispose(&self) {
@@ -610,6 +611,42 @@ impl IconView {
             self,
             move || view.fit_lines()
         ));
+    }
+
+    /// Scrolls the compact (List) layout horizontally when the user turns a
+    /// plain vertical mouse wheel, matching Windows Explorer: GTK4 only maps
+    /// vertical wheel events to `hadjustment` when Shift is held.
+    fn scroll_compact_with_wheel(&self) {
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.connect_scroll(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |wheel, _, delta_y| {
+                if view.layout() != GridLayout::Compact
+                    || delta_y == 0.0
+                    || wheel
+                        .current_event_state()
+                        .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                {
+                    return glib::Propagation::Proceed;
+                }
+                let adjustment = view.imp().scroller.hadjustment();
+                let max = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+                if max <= adjustment.lower() {
+                    return glib::Propagation::Proceed;
+                }
+                let delta = match wheel.unit() {
+                    gtk::gdk::ScrollUnit::Surface => delta_y,
+                    _ => delta_y * (adjustment.step_increment().max(48.0) * 2.0),
+                };
+                let next = (adjustment.value() + delta).clamp(adjustment.lower(), max);
+                adjustment.set_value(next);
+                glib::Propagation::Stop
+            }
+        ));
+        self.imp().scroller.add_controller(wheel);
     }
 }
 

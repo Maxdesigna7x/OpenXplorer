@@ -152,13 +152,25 @@ pub(super) fn scroll_sideways_with_wheel(scroller: &gtk::ScrolledWindow) {
         scroller,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_, _, delta_y| {
-            let adjustment = scroller.hadjustment();
-            if adjustment.upper() <= adjustment.page_size() {
+        move |wheel, _, delta_y| {
+            if delta_y == 0.0
+                || wheel
+                    .current_event_state()
+                    .contains(gdk::ModifierType::CONTROL_MASK)
+            {
                 return glib::Propagation::Proceed;
             }
-            let step = adjustment.step_increment().max(MIN_WHEEL_STEP);
-            adjustment.set_value(adjustment.value() + delta_y * step);
+            let adjustment = scroller.hadjustment();
+            let max = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+            if max <= adjustment.lower() {
+                return glib::Propagation::Proceed;
+            }
+            let delta = match wheel.unit() {
+                gdk::ScrollUnit::Surface => delta_y,
+                _ => delta_y * adjustment.step_increment().max(MIN_WHEEL_STEP),
+            };
+            let next = (adjustment.value() + delta).clamp(adjustment.lower(), max);
+            adjustment.set_value(next);
             glib::Propagation::Stop
         }
     ));

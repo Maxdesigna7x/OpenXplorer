@@ -454,14 +454,24 @@ fn show_infotip_below(cell: &gtk::Widget, raw_text: &str) {
         .and_then(|v| v.downcast::<gtk::ScrolledWindow>().ok())
         .map(|sw| sw.downgrade());
     let pop_scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-    pop_scroll.connect_scroll(move |_, _, dy| {
+    pop_scroll.connect_scroll(move |wheel, _, dy| {
         hide_infotip();
         if let Some(sw) = scroller.as_ref().and_then(glib::WeakRef::upgrade) {
-            let adj = sw.vadjustment();
-            let step = (adj.step_increment().max(48.0)) * 2.0;
-            let next = (adj.value() + dy * step)
-                .clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower()));
-            adj.set_value(next);
+            let vadj = sw.vadjustment();
+            let adj = if vadj.upper() > vadj.page_size() {
+                vadj
+            } else {
+                sw.hadjustment()
+            };
+            let max = (adj.upper() - adj.page_size()).max(adj.lower());
+            if max > adj.lower() {
+                let delta = match wheel.unit() {
+                    gtk::gdk::ScrollUnit::Surface => dy,
+                    _ => dy * (adj.step_increment().max(48.0) * 2.0),
+                };
+                let next = (adj.value() + delta).clamp(adj.lower(), max);
+                adj.set_value(next);
+            }
         }
         glib::Propagation::Stop
     });

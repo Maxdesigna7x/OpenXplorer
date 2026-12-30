@@ -123,6 +123,7 @@ mod imp {
     use std::cell::{Cell, OnceCell, RefCell};
 
     use gtk::glib;
+    use gtk::prelude::*;
     use gtk::subclass::prelude::*;
 
     /// Private state of [`super::CommandBar`].
@@ -226,6 +227,13 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             crate::i18n::translate_template(&*self.obj(), "command-bar.ui");
+            if let Some(scroller) = self
+                .file_commands
+                .ancestor(gtk::ScrolledWindow::static_type())
+                .and_downcast::<gtk::ScrolledWindow>()
+            {
+                crate::window::gestures::scroll_sideways_with_wheel(&scroller);
+            }
             let bar = self.obj();
             bar.add_file_commands();
             bar.finish_right_commands();
