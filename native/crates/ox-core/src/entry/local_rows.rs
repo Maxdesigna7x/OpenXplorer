@@ -63,7 +63,8 @@ pub(super) struct LocalRows {
     can_delete: Option<bool>,
     /// The home folder and the user's Documents, Pictures and so on,
     /// which have icons of their own.
-    own_folders: Vec<PathBuf>,
+    own_folders: Vec<OsString>,
+    is_home: bool,
     /// The names the enumerator has not listed.
     names: Vec<OsString>,
 }
@@ -122,12 +123,17 @@ impl LocalRows {
             folder_uri_prefix,
             euid,
             handle,
+            is_home: path == glib::home_dir(),
+            own_folders: own_folders()
+                .into_iter()
+                .filter(|dir| dir.parent() == Some(path.as_path()))
+                .filter_map(|dir| dir.file_name().map(OsStr::to_owned))
+                .collect(),
             path,
             attributes: attributes.join(","),
             can_rename: first.can_rename,
             can_trash: first.can_trash,
             can_delete: first.can_delete,
-            own_folders: own_folders(),
             names: Vec::new(),
         };
         let mut learned = Learned::default();
@@ -325,7 +331,7 @@ impl LocalRows {
     /// own: any folder in the home folder is asked about, as newer GIOs
     /// know more of them than this one can name.
     fn may_be_own_folder(&self, name: &OsStr) -> bool {
-        self.path == glib::home_dir() || self.own_folders.contains(&self.path.join(name))
+        self.is_home || self.own_folders.iter().any(|own| own == name)
     }
 
     /// The row of `child` as GIO describes it.
@@ -473,7 +479,22 @@ fn child_uri(prefix: &str, name: &str) -> String {
         if b.is_ascii_alphanumeric()
             || matches!(
                 b,
-                b'-' | b'.' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b':' | b'@'
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
             )
         {
             out.push(b as char);
@@ -597,9 +618,7 @@ impl Learned {
                 gio::Cancellable::NONE,
             )
             .ok()?;
-        let name = |attribute: &str| {
-            super::attributes::string_attribute(&info, attribute).map(Arc::from)
-        };
+        let name = |attribute: &str| super::attributes::string_attribute(&info, attribute).map(Arc::from);
         let owner = (name("owner::user"), name("owner::group"));
         self.owners.insert((user, group), owner.clone());
         Some(owner)

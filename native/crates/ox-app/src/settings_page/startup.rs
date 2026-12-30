@@ -9,7 +9,7 @@ use ox_core::i18n::gettext;
 use ox_core::location::normalise_navigation;
 use ox_core::settings::PreferencesUpdate;
 
-use super::bindings::PreferenceBinding;
+use super::bindings::{Choice, PreferenceBinding};
 use super::group::SettingsGroup;
 use super::parts;
 use super::row::{ControlName, RowLayout, SettingRow};
@@ -19,6 +19,24 @@ use super::SettingsPage;
 use crate::icons::{self, Icon};
 use crate::locations::{self, Page};
 use crate::window::ButtonStyle;
+
+const RENDERER: RowText = RowText {
+    title: "Graphics renderer",
+    description:
+        "Cairo uses the CPU. Vulkan uses the GPU. Quit OpenXplorer completely and reopen it to apply changes.",
+    keywords: "graphics renderer cairo vulkan hardware acceleration software gpu cpu performance restart",
+};
+
+const RENDERERS: [Choice<bool>; 2] = [
+    Choice {
+        value: false,
+        label: crate::i18n::message_id("Cairo (default)"),
+    },
+    Choice {
+        value: true,
+        label: crate::i18n::message_id("Vulkan"),
+    },
+];
 
 const STAY_READY: RowText = RowText {
     title: "Keep OpenXplorer ready",
@@ -150,6 +168,20 @@ pub(super) fn startup_group(page: &SettingsPage) -> SettingsGroup {
     };
     ready.add_control(&page.preference_switch(stay_ready), ControlName::RowTitle);
     group.add_row(&ready);
+
+    let renderer = SettingRow::new(RENDERER);
+    let binding = PreferenceBinding {
+        read: |preferences| preferences.use_vulkan,
+        write: |use_vulkan| PreferencesUpdate {
+            use_vulkan: Some(use_vulkan),
+            ..PreferencesUpdate::default()
+        },
+    };
+    renderer.add_control(
+        &page.preference_choice(&RENDERERS, binding),
+        ControlName::RowTitle,
+    );
+    group.add_row(&renderer);
     group
 }
 

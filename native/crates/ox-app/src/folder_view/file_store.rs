@@ -18,7 +18,7 @@ const HOT_CACHE_LIMIT: usize = 256;
 
 mod imp {
     use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::HashMap;
 
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
@@ -37,8 +37,8 @@ mod imp {
         pub(super) weak: RefCell<HashMap<usize, glib::WeakRef<FileItem>>>,
         /// Amortized threshold for pruning dead weak references (prevents O(N²) when many items are alive).
         pub(super) weak_prune_at: Cell<usize>,
-        /// Small ring buffer keeping recently requested visible items alive.
-        pub(super) hot: RefCell<VecDeque<FileItem>>,
+        /// Direct slots for adjacent visible rows. Each slot carries its full index.
+        pub(super) hot: RefCell<Vec<Option<(usize, FileItem)>>>,
         /// Optional pinned strong items (used when callers insert pre-built
         /// [`FileItem`]s with mutated state such as measured folder sizes).
         pub(super) pinned: RefCell<HashMap<usize, FileItem>>,
@@ -111,6 +111,12 @@ impl FileStore {
     /// Materializes (or reuses) the [`FileItem`] at `index`.
     pub(crate) fn item_at(&self, index: usize) -> Option<FileItem> {
         let imp = self.imp();
+        let slot = index % HOT_CACHE_LIMIT;
+        if let Some(Some((position, item))) = imp.hot.borrow().get(slot) {
+            if *position == index {
+                return Some(item.clone());
+            }
+        }
         if let Some(item) = imp.pinned.borrow().get(&index) {
             return Some(item.clone());
         }
@@ -128,10 +134,10 @@ impl FileStore {
         }
         weak.insert(index, item.downgrade());
         let mut hot = imp.hot.borrow_mut();
-        if hot.len() >= HOT_CACHE_LIMIT {
-            hot.pop_front();
+        if hot.is_empty() {
+            hot.resize_with(HOT_CACHE_LIMIT, || None);
         }
-        hot.push_back(item.clone());
+        hot[slot] = Some((index, item.clone()));
         Some(item)
     }
 
@@ -158,7 +164,11 @@ impl FileStore {
             // entries from LocalRows) arrives after a tiny first batch (200):
             // absorb the existing small prefix into `new_entries` instead of
             // allocating a second 30 MiB buffer for `entries`.
-            if old_len > 0 && old_len <= HOT_CACHE_LIMIT && new_entries.len() > old_len * 8 {
+            if old_len == 0 {
+                let added = new_entries.len();
+                *entries = new_entries;
+                (0, 0, u32::try_from(added).unwrap_or(u32::MAX))
+            } else if old_len <= HOT_CACHE_LIMIT && new_entries.len() > old_len * 8 {
                 new_entries.extend(entries.drain(..));
                 let new_len = new_entries.len();
                 *entries = new_entries;
@@ -264,6 +274,7 @@ impl FileStore {
             let actual_rem = end - pos;
             let new_entries = additions.iter().map(|i| i.entry().clone());
             entries.splice(pos..end, new_entries);
+            imp.hot.borrow_mut().clear();
             // Shift index-keyed caches so surviving items keep their exact GObject identity.
             let mut weak = imp.weak.borrow_mut();
             let mut pinned = imp.pinned.borrow_mut();
@@ -319,5 +330,31 @@ impl FileStore {
         if let Ok(pos) = u32::try_from(index) {
             self.items_changed(pos, 1, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::file_entry;
+
+    #[gtk::test]
+    fn visible_slots_preserve_identity_after_collision_and_splice() {
+        let store = FileStore::new();
+        store.extend_entries(
+            (0..=HOT_CACHE_LIMIT)
+                .map(|i| file_entry(&format!("f{i}")))
+                .collect(),
+        );
+        let first = store.item_at(0).unwrap();
+        let last = store.item_at(HOT_CACHE_LIMIT).unwrap();
+        assert_ne!(first, last);
+        assert_eq!(store.item_at(0), Some(first));
+        store.remove(0);
+        assert_eq!(store.item_at(HOT_CACHE_LIMIT - 1), Some(last));
+        assert!(store.item_at(HOT_CACHE_LIMIT).is_none());
+        let new = FileItem::new(file_entry("other"));
+        store.splice(0, 1, &[new.clone()]);
+        assert_eq!(store.item_at(0), Some(new));
     }
 }

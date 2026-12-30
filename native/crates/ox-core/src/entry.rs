@@ -91,7 +91,7 @@ pub(crate) fn listing_attributes_for(uri: &str) -> &'static str {
 }
 
 /// What GIO says an item is (`standard::type`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     /// A folder.
     Directory,

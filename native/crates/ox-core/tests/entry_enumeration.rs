@@ -61,7 +61,7 @@ fn listing_preserves_file_and_folder_metadata() {
     let directory = find(&entries, "Projects");
     assert!(directory.is_dir);
     assert_eq!(directory.size, None);
-    assert_eq!(directory.type_label, "File folder");
+    assert_eq!(directory.type_label.as_ref(), "File folder");
 }
 
 /// A file of the demo Documents folder and the Type column text it must
@@ -114,7 +114,7 @@ fn documents_are_listed_with_the_windows_type_names() {
 
     for case in cases {
         assert_eq!(
-            find(&entries, case.name).type_label,
+            find(&entries, case.name).type_label.as_ref(),
             case.type_label,
             "{}",
             case.name

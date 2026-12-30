@@ -73,7 +73,7 @@ impl SizeRun {
 /// The window's measured folder sizes and its running scan.
 #[derive(Debug, Default)]
 pub(super) struct SizeScans {
-    /// The bar at the bottom; set by `install_size_scans`.
+    /// The bar at the bottom; built on the first scan.
     strip: OnceCell<SizeScanStrip>,
     /// What every scan of this window found.
     measured: RefCell<FolderSizes>,
@@ -90,20 +90,17 @@ impl BrowserWindow {
 
     /// The bar at the bottom of the window.
     pub(super) fn size_strip(&self) -> &SizeScanStrip {
-        self.size_scans()
-            .strip
-            .get()
-            .expect("BrowserWindow::new installs the size-scan bar")
+        self.size_scans().strip.get_or_init(|| {
+            let strip = SizeScanStrip::default();
+            if let Some(column) = self.status_bar().parent().and_downcast::<gtk::Box>() {
+                column.insert_child_after(&strip, self.status_bar().prev_sibling().as_ref());
+            }
+            strip
+        })
     }
 
-    /// Puts the size-scan bar above the status bar and adds the
-    /// folder-size actions.
+    /// Register actions before the first scan.
     pub(super) fn install_size_scans(&self) {
-        let strip = SizeScanStrip::default();
-        if let Some(column) = self.status_bar().parent().and_downcast::<gtk::Box>() {
-            column.insert_child_after(&strip, self.status_bar().prev_sibling().as_ref());
-        }
-        self.size_scans().strip.set(strip).expect("installed once");
         self.add_action_entries([
             plain_action(WindowAction::CalculateFolderSize, |window| {
                 let selected = window.folder_pane().model().selected_items();

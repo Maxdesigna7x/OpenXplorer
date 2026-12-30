@@ -40,7 +40,7 @@ const UPSERT_ENTRY: &str = "
 ///
 /// Virtual items (shares and shortcuts, the only ones with a target URI)
 /// are never indexed, so no target is kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is a separate GIO attribute that the index rules read on its own"
@@ -404,9 +404,12 @@ impl SearchIndex {
         let root_uri = root.uri.as_str();
         let seen = unix_now();
         if is_local_root(root_uri) {
-            let (new_folders, count) =
+            let Some((new_folders, count)) =
                 self.compact()
-                    .replace_folder_contents(root_uri, generation.as_str(), folder, &children)?;
+                    .replace_folder_contents(root_uri, generation.as_str(), folder, &children)?
+            else {
+                return Ok(Vec::new());
+            };
             set_root_count(&transaction, root_uri, count)?;
             bump_revision(&transaction)?;
             transaction.execute("UPDATE roots SET last_event=?1 WHERE uri=?2", (seen, root_uri))?;

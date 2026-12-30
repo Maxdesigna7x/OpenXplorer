@@ -82,7 +82,19 @@ pub(super) async fn for_executable(executable: PathBuf) -> UpdateService {
 ///
 /// Any error reading the running executable.
 pub(crate) fn running_identity(version: ReleaseVersion) -> io::Result<RuntimeIdentity> {
-    RuntimeIdentity::of_executable(Path::new(RUNNING_EXECUTABLE), &version.to_string())
+    // /proc/self/exe stays bound to this image across package upgrades.
+    // Cache only successful digests. Never cache the installed path's identity.
+    static IMAGE: std::sync::OnceLock<RuntimeIdentity> = std::sync::OnceLock::new();
+    let version = version.to_string();
+    if let Some(identity) = IMAGE.get() {
+        return Ok(RuntimeIdentity {
+            version,
+            ..identity.clone()
+        });
+    }
+    let identity = RuntimeIdentity::of_executable(Path::new(RUNNING_EXECUTABLE), &version)?;
+    let _ = IMAGE.set(identity.clone());
+    Ok(identity)
 }
 
 /// An identity that matches no build: this version, without a digest.

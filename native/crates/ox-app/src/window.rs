@@ -251,7 +251,6 @@ impl BrowserWindow {
         window.install_split_view();
         window.install_size_scans();
         window.install_item_dialogs();
-        window.install_network_info_bar();
         window.install_archive_actions();
         window.install_send_to_actions();
         window.install_input();

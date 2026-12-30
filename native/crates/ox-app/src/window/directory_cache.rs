@@ -75,6 +75,15 @@ impl DirectoryCache {
             return;
         }
         self.invalidate(uri);
+        // Recency order differs from insertion order after a cache hit.
+        // Release every expired snapshot, even if it is never visited again.
+        self.folders.retain(|folder| {
+            let fresh = now.saturating_duration_since(folder.cached_at) <= ENTRY_TTL;
+            if !fresh {
+                self.total_entries -= folder.entries.len();
+            }
+            fresh
+        });
         self.total_entries += entries.len();
         self.folders.push_back(CachedFolder {
             uri: uri.to_owned(),
@@ -152,6 +161,24 @@ mod tests {
 
         cache.invalidate("file:///tmp/docs");
         assert!(cache.get_at("file:///tmp/docs", now).is_none());
+    }
+
+    #[test]
+    fn a_new_listing_releases_expired_snapshots_even_after_a_recent_hit() {
+        let mut cache = DirectoryCache::default();
+        let start = Instant::now();
+        let later = start + ENTRY_TTL;
+        cache.put_at("file:///tmp/old", vec![sample_entry("a")], start);
+        cache.put_at("file:///tmp/fresh", vec![sample_entry("b")], later);
+        assert!(cache.get_at("file:///tmp/old", later).is_some());
+        cache.put_at(
+            "file:///tmp/new",
+            vec![sample_entry("c")],
+            later + Duration::from_secs(1),
+        );
+        assert_eq!(cache.total_entries, 2);
+        assert_eq!(cache.folders.len(), 2);
+        assert_eq!(cache.folders.front().unwrap().uri, "file:///tmp/fresh");
     }
 
     #[test]

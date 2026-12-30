@@ -118,7 +118,7 @@ fn the_application_is_looked_up_by_content_type_never_by_uri_scheme() {
     let content_type = prepared.entry.content_type.clone().unwrap_or_default();
     let asked = applications.asked_types();
     assert!(!asked.is_empty());
-    assert!(asked.iter().all(|asked| *asked == content_type), "{asked:?}");
+    assert!(asked.iter().all(|asked| asked.as_str() == content_type.as_ref()), "{asked:?}");
     assert!(
         asked.iter().all(|asked| !asked.starts_with("x-scheme-handler/")),
         "{asked:?}"
@@ -157,7 +157,7 @@ fn an_executable_script_opens_in_its_editor_and_is_never_run() {
     // application/x-shellscript (alias text/x-sh).
     assert!(
         matches!(
-            content_type.as_str(),
+            content_type.as_ref(),
             "application/x-shellscript" | "text/x-shellscript"
         ),
         "{content_type:?}"
@@ -166,7 +166,7 @@ fn an_executable_script_opens_in_its_editor_and_is_never_run() {
     // name to the applications registered under both.
     let asked = applications.asked_types();
     assert!(!asked.is_empty());
-    assert!(asked.iter().all(|asked| *asked == content_type), "{asked:?}");
+    assert!(asked.iter().all(|asked| asked.as_str() == content_type.as_ref()), "{asked:?}");
     assert!(!ran_marker.exists());
 }
 

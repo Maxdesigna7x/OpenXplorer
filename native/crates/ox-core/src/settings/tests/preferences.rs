@@ -8,6 +8,21 @@ use super::*;
 use crate::grouping::GroupBy;
 
 #[test]
+fn graphics_renderer_defaults_to_cairo_and_round_trips() {
+    let root = temporary_folder();
+    let mut store = Settings::open(root.path());
+    assert!(!store.data().preferences.use_vulkan);
+    for selected in [true, false] {
+        save_preferences(&mut store, &json!({"useVulkan": selected}));
+        save_preferences(&mut store, &json!({"theme": "dark"}));
+        assert_eq!(
+            Settings::open(root.path()).data().preferences.use_vulkan,
+            selected
+        );
+    }
+}
+
+#[test]
 fn folder_zoom_uses_defaults_and_persists_valid_changes() {
     let root = temporary_folder();
     let mut store = Settings::open(root.path());

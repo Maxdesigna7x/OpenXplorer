@@ -57,7 +57,7 @@ fn a_folder_named_like_a_zip_opens_as_a_folder() {
 #[test]
 fn a_zip_by_content_type_is_browsed() {
     let archive = Entry {
-        content_type: Some("application/zip".to_owned()),
+        content_type: Some("application/zip".into()),
         ..item(EntryKind::File, "a")
     };
 

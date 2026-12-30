@@ -8,17 +8,17 @@
 //! `u32` parent folder index, size, modification time and flags. Full paths
 //! and URIs are reconstructed on demand only for matching hits.
 //!
-//! On disk, the store is persisted atomically as a single private `0600` file
-//! (`search-index.oxdb`) using prefix-delta name encoding inside a Deflate
-//! stream protected by a CRC-32 checksum.
+//! The private snapshot combines a compressed base and transactional directory
+//! segments. Legacy single-stream snapshots are readable until the next write.
+
+mod segments;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, Metadata};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::fs::{self, Metadata};
+use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use crc32fast::Hasher as Crc32;
 use flate2::read::DeflateDecoder;
@@ -68,9 +68,6 @@ const FLAG_HAS_SIZE: u8 = 1 << 1;
 const FLAG_IMPLICIT: u8 = 1 << 2;
 const KIND_SHIFT: u8 = 3;
 const KIND_MASK: u8 = 0b111 << KIND_SHIFT;
-
-/// Monotonic counter for unique temporary snapshot filenames within a process.
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Whether `uri` is a local filesystem root handled by [`CompactStore`].
 pub(super) fn is_local_root(uri: &str) -> bool {
@@ -166,6 +163,7 @@ fn encode_flags(hidden: bool, has_size: bool, implicit: bool, kind: EntryKind) -
 /// Contiguous arena of names and folded names with fixed-size row metadata.
 #[derive(Debug, Default, Clone)]
 struct NameTable {
+    by_parent: OnceLock<Vec<u32>>,
     names: String,
     folded: String,
     rows: Vec<CompactRow>,
@@ -188,6 +186,21 @@ impl NameTable {
             .checked_sub(1)
             .map_or(0, |prev| self.rows[prev].folded_end as usize);
         &self.folded[start..self.rows[index].folded_end as usize]
+    }
+
+    /// Only polling needs this secondary order. Keep four bytes per row,
+    /// built once on the immutable table, and leave search order untouched.
+    fn children(&self, parent: u32) -> impl Iterator<Item = usize> + '_ {
+        let order = self.by_parent.get_or_init(|| {
+            let mut ids: Vec<_> = (0..u32::try_from(self.len()).expect("bounded compact table")).collect();
+            ids.sort_unstable_by_key(|&i| self.rows[i as usize].parent);
+            ids
+        });
+        let first = order.partition_point(|&i| self.rows[i as usize].parent < parent);
+        order[first..]
+            .iter()
+            .map(|&i| i as usize)
+            .take_while(move |&i| self.rows[i].parent == parent)
     }
 
     fn push(
@@ -234,6 +247,7 @@ fn push_folded(target: &mut String, text: &str) {
 /// One local root stored in compact Everything-style arenas.
 #[derive(Debug, Clone)]
 struct CompactRoot {
+    folder_order: OnceLock<Vec<usize>>,
     uri: String,
     root_path: PathBuf,
     generation: String,
@@ -248,6 +262,7 @@ impl CompactRoot {
         Self {
             uri: uri.to_owned(),
             root_path,
+            folder_order: OnceLock::new(),
             generation: generation.to_owned(),
             seen,
             folders: NameTable::default(),
@@ -349,19 +364,56 @@ impl CompactRoot {
         allowed
     }
 
-    /// Replaces the direct children of `folder_uri` with `children` and prunes
-    /// any removed folder subtrees. Returns newly added folder URIs.
-    fn replace_folder_contents(
-        &mut self,
-        folder_uri: &str,
-        children: &BTreeMap<String, &ListedItem>,
-        generation: &str,
-        seen: u64,
-    ) -> Result<Vec<String>, SearchError> {
-        let mut builder = RootBuilder::from_compact(self, generation, seen);
-        let new_folders = builder.replace_folder(folder_uri, children)?;
-        *self = builder.finalize()?;
-        Ok(new_folders)
+    /// A polling pass may report the same directory many times. Compare the
+    /// persisted fields directly, without rebuilding or sorting the whole root.
+    /// Only reconstruct URIs for direct children. An unknown parent, implicit
+    /// child, or ambiguous name falls back to the normal replacement path.
+    fn matches_listing(&self, folder: &str, children: &BTreeMap<String, &ListedItem>) -> bool {
+        let Some(path) = local_path(folder) else {
+            return false;
+        };
+        let parent = if is_same_folder(folder, &self.uri) {
+            NO_PARENT
+        } else {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                return false;
+            };
+            let Some(index) = (0..self.folders.len())
+                .find(|&i| self.folders.name(i) == name && self.folder_path(i).as_ref() == Some(&path))
+            else {
+                return false;
+            };
+            let Ok(id) = u32::try_from(index) else {
+                return false;
+            };
+            id
+        };
+        let mut matched = 0;
+        for (table, directory) in [(&self.folders, true), (&self.files, false)] {
+            for index in table.children(parent) {
+                let row = &table.rows[index];
+                let name = table.name(index);
+                let Some(item) = children.get(&file_uri(&path.join(name))) else {
+                    return false;
+                };
+                if item.is_dir != directory
+                    || item.name != name
+                    || row.flags
+                        != encode_flags(
+                            item.is_hidden,
+                            !directory && item.size.is_some(),
+                            false,
+                            item.kind,
+                        )
+                    || (!directory && row.size != item.size.unwrap_or_default())
+                    || row.modified != item.modified.unwrap_or_default()
+                {
+                    return false;
+                }
+                matched += 1;
+            }
+        }
+        matched == children.len()
     }
 }
 
@@ -749,6 +801,7 @@ impl RootBuilder {
         }
 
         Ok(CompactRoot {
+            folder_order: OnceLock::new(),
             uri: self.uri.clone(),
             root_path: self.root_path.clone(),
             generation: self.generation.clone(),
@@ -879,30 +932,78 @@ impl CompactStore {
         Ok(count)
     }
 
-    /// Applies a live directory update to `root` and persists the snapshot.
+    /// A live replacement returns the new subfolders and count. An identical
+    /// persisted listing needs neither a snapshot nor a SQLite revision.
+    /// The caller holds the SQLite writer transaction across this operation.
     pub(super) fn replace_folder_contents(
         &self,
         root: &str,
         generation: &str,
         folder: &str,
         children: &BTreeMap<String, &ListedItem>,
-    ) -> Result<(Vec<String>, u64), SearchError> {
+    ) -> Result<Option<(Vec<String>, u64)>, SearchError> {
         self.reload_if_changed();
-        let (new_folders, count, snapshot) = {
-            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            state.staged_cache.remove(root);
-            let seen = unix_now_secs();
-            let mut updated = state
-                .roots
-                .get(root)
-                .map_or_else(|| CompactRoot::empty(root, generation, seen), |r| (**r).clone());
-            let new_folders = updated.replace_folder_contents(folder, children, generation, seen)?;
-            let count = updated.entry_count();
-            state.roots.insert(root.to_owned(), Arc::new(updated));
-            (new_folders, count, state.roots.clone())
+        let (current, revision) = {
+            let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            (state.roots.get(root).cloned(), state.revision)
         };
-        self.save_snapshot(&snapshot)?;
-        Ok((new_folders, count))
+        let seen = unix_now_secs();
+        let mut builder = if let Some(existing) = current {
+            if existing.generation == generation
+                && revision.is_some()
+                && existing.matches_listing(folder, children)
+                && fs::symlink_metadata(&self.path)
+                    .ok()
+                    .as_ref()
+                    .map(FileRevision::from)
+                    == revision
+            {
+                return Ok(None);
+            }
+            RootBuilder::from_compact(&existing, generation, seen)
+        } else {
+            RootBuilder::new(root, generation, seen)
+        };
+        let new_folders = builder.replace_folder(folder, children)?;
+        let updated = Arc::new(builder.finalize()?);
+        let count = updated.entry_count();
+        let mut snapshot = self
+            .state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .roots
+            .clone();
+        snapshot.insert(root.to_owned(), Arc::clone(&updated));
+        // A failed write must not make a retry look like an unchanged listing.
+        let appended = {
+            let _guard = self.save_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let same_generation = {
+                let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+                state
+                    .roots
+                    .get(root)
+                    .is_some_and(|old| old.generation == generation)
+            };
+            same_generation
+                && revision.is_some()
+                && fs::symlink_metadata(&self.path)
+                    .ok()
+                    .as_ref()
+                    .map(FileRevision::from)
+                    == revision
+                && segments::append(&self.path, &updated, folder, children)?
+        };
+        if !appended {
+            self.save_snapshot(&snapshot)?;
+        }
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        state.staged_cache.remove(root);
+        state.roots.insert(root.to_owned(), updated);
+        state.revision = fs::symlink_metadata(&self.path)
+            .ok()
+            .as_ref()
+            .map(FileRevision::from);
+        Ok(Some((new_folders, count)))
     }
 
     /// Removes `root` from memory and updates the snapshot on disk.
@@ -958,20 +1059,23 @@ impl CompactStore {
         let Some(compact) = state.roots.get(root) else {
             return Vec::new();
         };
-        let mut uris = Vec::new();
-        for index in 0..compact.folders.len() {
-            if compact.folders.rows[index].is_implicit() {
-                continue;
-            }
-            if let Some(uri) = compact.folder_uri(index) {
-                if uri.as_str() > after {
-                    uris.push(uri);
-                }
-            }
-        }
-        uris.sort_unstable();
-        uris.truncate(limit);
-        uris
+        // Polling takes only a handful of folders per tick. Keep the order
+        // for this immutable generation without retaining absolute paths.
+        let order = compact.folder_order.get_or_init(|| {
+            let mut folders: Vec<_> = (0..compact.folders.len())
+                .filter(|&i| !compact.folders.rows[i].is_implicit())
+                .filter_map(|i| compact.folder_uri(i).map(|uri| (uri, i)))
+                .collect();
+            folders.sort_unstable();
+            folders.into_iter().map(|(_, i)| i).collect()
+        });
+        let start =
+            order.partition_point(|&i| compact.folder_uri(i).is_some_and(|uri| uri.as_str() <= after));
+        order[start..]
+            .iter()
+            .take(limit)
+            .filter_map(|&i| compact.folder_uri(i))
+            .collect()
     }
 
     /// Searches all selected local roots in memory.
@@ -1144,10 +1248,15 @@ impl CompactStore {
     fn reload_if_changed(&self) {
         let meta = match fs::symlink_metadata(&self.path) {
             Ok(meta) if meta.is_file() => meta,
-            _ => {
-                // File doesn't exist yet; nothing to reload.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+                if state.revision.is_some() && !self.path.try_exists().unwrap_or(true) {
+                    state.roots.clear();
+                    state.revision = None;
+                }
                 return;
             }
+            _ => return,
         };
         let disk_rev = FileRevision::from(&meta);
         {
@@ -1160,7 +1269,13 @@ impl CompactStore {
             return;
         };
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        if state.revision != Some(disk_rev) {
+        if state.revision != Some(disk_rev)
+            && fs::symlink_metadata(&self.path)
+                .as_ref()
+                .map(FileRevision::from)
+                .ok()
+                == Some(disk_rev)
+        {
             state.roots = loaded;
             state.revision = Some(disk_rev);
         }
@@ -1172,23 +1287,16 @@ impl CompactStore {
     fn save_snapshot(&self, roots: &BTreeMap<String, Arc<CompactRoot>>) -> Result<(), SearchError> {
         let _guard = self.save_lock.lock().unwrap_or_else(PoisonError::into_inner);
         private_directory(&self.directory)?;
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = self
-            .directory
-            .join(format!("{SNAPSHOT_FILE}.tmp.{}.{seq}", std::process::id()));
-        let create = PrivateFileOptions {
-            create: true,
-            writable: true,
-            allow_unlinked: false,
-        };
-        let file = private_file(&tmp_path, create)?;
-        if let Err(error) = write_snapshot(file, roots) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(SearchError::Io {
-                path: tmp_path,
-                error,
-            });
-        }
+        let tmp = tempfile::NamedTempFile::new_in(&self.directory).map_err(|error| SearchError::Io {
+            path: self.directory.clone(),
+            error,
+        })?;
+        let tmp_path = tmp.into_temp_path();
+        let base = encode_snapshot(roots).map_err(|error| SearchError::Io {
+            path: tmp_path.to_path_buf(),
+            error,
+        })?;
+        segments::create(&tmp_path, &base)?;
         fs::rename(&tmp_path, &self.path).map_err(|error| SearchError::Io {
             path: self.path.clone(),
             error,
@@ -1596,6 +1704,7 @@ fn read_table(input: &mut impl Read, max_parent: usize) -> io::Result<NameTable>
         return Err(io::Error::new(io::ErrorKind::InvalidData, "too many entries"));
     }
     let mut table = NameTable {
+        by_parent: OnceLock::new(),
         names: String::new(),
         folded: String::new(),
         rows: Vec::with_capacity(count.min(65_536)),
@@ -1636,10 +1745,10 @@ fn read_table(input: &mut impl Read, max_parent: usize) -> io::Result<NameTable>
     Ok(table)
 }
 
-fn write_snapshot(file: File, roots: &BTreeMap<String, Arc<CompactRoot>>) -> io::Result<()> {
+fn encode_snapshot(roots: &BTreeMap<String, Arc<CompactRoot>>) -> io::Result<Vec<u8>> {
     // Compress into memory buffer or stream; buffering compressed bytes lets us
     // write the exact CRC-32 in the fixed 16-byte header without seeking.
-    let mut compressed = Vec::new();
+    let mut compressed = vec![0; 16];
     let crc = {
         let encoder = DeflateEncoder::new(&mut compressed, Compression::fast());
         let mut writer = CrcWriter {
@@ -1659,18 +1768,20 @@ fn write_snapshot(file: File, roots: &BTreeMap<String, Arc<CompactRoot>>) -> io:
         crc
     };
 
-    let mut out = BufWriter::with_capacity(256 * 1024, file);
-    out.write_all(&MAGIC)?;
-    out.write_all(&crc.to_le_bytes())?;
-    out.write_all(&0u32.to_le_bytes())?;
-    out.write_all(&compressed)?;
-    out.flush()?;
-    Ok(())
+    compressed[..8].copy_from_slice(&MAGIC);
+    compressed[8..12].copy_from_slice(&crc.to_le_bytes());
+    Ok(compressed)
 }
 
 fn read_snapshot(path: &Path) -> io::Result<BTreeMap<String, Arc<CompactRoot>>> {
-    let file = File::open(path)?;
-    let mut input = BufReader::with_capacity(256 * 1024, file);
+    if segments::is_segmented(path)? {
+        return segments::load(path);
+    }
+    let file = private_file(path, PrivateFileOptions::default()).map_err(io::Error::other)?;
+    decode_snapshot(BufReader::with_capacity(256 * 1024, file))
+}
+
+fn decode_snapshot(mut input: impl Read) -> io::Result<BTreeMap<String, Arc<CompactRoot>>> {
     let mut header = [0u8; 16];
     input.read_exact(&mut header)?;
     if header[..8] != MAGIC {
@@ -1708,6 +1819,7 @@ fn read_snapshot(path: &Path) -> io::Result<BTreeMap<String, Arc<CompactRoot>>> 
         roots.insert(
             uri.clone(),
             Arc::new(CompactRoot {
+                folder_order: OnceLock::new(),
                 uri,
                 root_path,
                 generation,
@@ -1858,6 +1970,168 @@ mod tests {
     }
 
     #[test]
+    fn polling_pages_are_sorted_and_invalidated_after_an_external_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CompactStore::open(dir.path());
+        let root = "file:///work";
+        let items = ["z", "a", "b"].map(|name| listed_folder(root, name));
+        store.begin_scan(root, "g");
+        store.store_scanned(root, "g", &items).unwrap();
+        store.finish_scan(root, "g", true).unwrap();
+        let reader = CompactStore::open(dir.path());
+        assert_eq!(
+            reader.cached_folders_after(root, "", 2),
+            [items[1].uri.clone(), items[2].uri.clone()]
+        );
+        assert_eq!(
+            reader.cached_folders_after(root, &items[2].uri, 2),
+            [items[0].uri.clone()]
+        );
+        store.clear_all().unwrap();
+        assert!(!reader.has_root(root));
+    }
+
+    #[test]
+    fn directory_segments_preserve_the_base_and_replay_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CompactStore::open(dir.path());
+        let root = "file:///work";
+        let folder = listed_folder(root, "sub");
+        let leaf = listed_file(&folder.uri, "old.txt");
+        store.begin_scan(root, "g1");
+        store.store_scanned(root, "g1", &[folder.clone(), leaf]).unwrap();
+        store.finish_scan(root, "g1", true).unwrap();
+        let observer = CompactStore::open(dir.path());
+        let db = rusqlite::Connection::open(&store.path).unwrap();
+        let base = || {
+            db.query_row("SELECT payload FROM segments WHERE seq=0", [], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .unwrap()
+        };
+        let initial = base();
+        let inode = fs::metadata(&store.path).unwrap().ino();
+        store
+            .replace_folder_contents(root, "g1", root, &BTreeMap::new())
+            .unwrap();
+        assert_eq!(observer.cached_folders_after(root, "", 2), Vec::<String>::new());
+        store
+            .replace_folder_contents(root, "g1", root, &BTreeMap::from([(folder.uri.clone(), &folder)]))
+            .unwrap();
+        let new_file = listed_file(&folder.uri, "new.txt");
+        store
+            .replace_folder_contents(
+                root,
+                "g1",
+                &folder.uri,
+                &BTreeMap::from([(new_file.uri.clone(), &new_file)]),
+            )
+            .unwrap();
+        assert_eq!(inode, fs::metadata(&store.path).unwrap().ino());
+        assert_eq!(initial, base());
+        let roots = read_snapshot(&store.path).unwrap();
+        assert_eq!(roots[root].entry_count(), 2);
+        assert_eq!(roots[root].files.name(0), "new.txt");
+        db.execute("UPDATE segments SET crc=crc+1 WHERE seq=2", [])
+            .unwrap();
+        assert!(read_snapshot(&store.path).is_err());
+    }
+
+    #[test]
+    fn legacy_snapshot_migrates_on_change_and_compacts_bounded_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = "file:///work";
+        let mut file = listed_file(root, "notes.txt");
+        let mut builder = RootBuilder::new(root, "g", 1);
+        builder.ingest_items(&[file.clone()]).unwrap();
+        let old = encode_snapshot(&BTreeMap::from([(
+            root.to_owned(),
+            Arc::new(builder.finalize().unwrap()),
+        )]))
+        .unwrap();
+        let path = dir.path().join(SNAPSHOT_FILE);
+        fs::write(&path, &old).unwrap();
+        let store = CompactStore::open(dir.path());
+        assert!(store.has_root(root));
+        assert_eq!(fs::read(&path).unwrap(), old);
+        for size in 100..=230 {
+            file.size = Some(size);
+            store
+                .replace_folder_contents(root, "g", root, &BTreeMap::from([(file.uri.clone(), &file)]))
+                .unwrap();
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM segments", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            read_snapshot(&path).unwrap()[root].files.rows[0].size_opt(),
+            Some(230)
+        );
+    }
+
+    #[test]
+    fn unchanged_listing_keeps_snapshot_and_real_changes_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CompactStore::open(dir.path());
+        let root = "file:///work";
+        let folder = "file:///work/sub";
+        let mut file = listed_file(folder, "keep.txt");
+        let sub = listed_folder(root, "sub");
+        store.begin_scan(root, "g1");
+        store
+            .store_scanned(root, "g1", &[sub.clone(), file.clone()])
+            .unwrap();
+        store.finish_scan(root, "g1", true).unwrap();
+        let revision = || FileRevision::from(&fs::metadata(&store.path).unwrap());
+        let original = revision();
+        for (uri, child) in [(root, &sub), (folder, &file)] {
+            let children = BTreeMap::from([(child.uri.clone(), child)]);
+            assert!(store
+                .replace_folder_contents(root, "g1", uri, &children)
+                .unwrap()
+                .is_none());
+            assert_eq!(revision(), original);
+        }
+        file.size = Some(42);
+        let children = BTreeMap::from([(file.uri.clone(), &file)]);
+        store
+            .replace_folder_contents(root, "g1", folder, &children)
+            .unwrap();
+        assert_ne!(revision(), original);
+        let roots = read_snapshot(&store.path).unwrap();
+        assert_eq!(roots[root].files.rows[0].size_opt(), Some(42));
+    }
+
+    #[test]
+    #[ignore = "opt-in timing with a synthetic local tree"]
+    fn benchmark_unchanged_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CompactStore::open(dir.path());
+        let root = "file:///work";
+        let folder = "file:///work/sub";
+        let file = listed_file(folder, "only.txt");
+        let mut items = vec![listed_folder(root, "sub"), file.clone()];
+        items.extend((0..100_000).map(|i| listed_file(root, &format!("doc-{i}.txt"))));
+        store.begin_scan(root, "g1");
+        store.store_scanned(root, "g1", &items).unwrap();
+        store.finish_scan(root, "g1", true).unwrap();
+        let children = BTreeMap::from([(file.uri.clone(), &file)]);
+        let start = std::time::Instant::now();
+        let mut writes = 0;
+        for _ in 0..10 {
+            let before = fs::metadata(&store.path).unwrap().ino();
+            store
+                .replace_folder_contents(root, "g1", folder, &children)
+                .unwrap();
+            writes += usize::from(fs::metadata(&store.path).unwrap().ino() != before);
+        }
+        eprintln!("10 checks: {:?}, {writes} snapshot replacements", start.elapsed());
+    }
+
+    #[test]
     fn live_update_prunes_deleted_folder_and_descendants() {
         let dir = tempfile::tempdir().unwrap();
         let store = CompactStore::open(dir.path());
@@ -1883,6 +2157,7 @@ mod tests {
         children.insert(beta.uri.clone(), &beta);
         let (new_folders, count) = store
             .replace_folder_contents(root, "g1", root, &children)
+            .unwrap()
             .unwrap();
         assert!(new_folders.is_empty());
         assert_eq!(count, 2, "only beta and beta/keep.txt should remain");

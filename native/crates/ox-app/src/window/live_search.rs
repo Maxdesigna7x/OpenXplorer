@@ -115,7 +115,7 @@ impl BrowserWindow {
             filter,
             subfolders: run.subfolders,
         };
-        let (sender, batches) = async_channel::unbounded::<Vec<Entry>>();
+        let (sender, batches) = async_channel::bounded::<Vec<Entry>>(4);
         let cancellable = run.cancellable.clone();
         let include_omitted = run.include_omitted;
         let walk = gio::spawn_blocking(move || {
@@ -131,7 +131,25 @@ impl BrowserWindow {
         });
         let window = self.downgrade();
         glib::spawn_future_local(async move {
+            // Bound main-loop work even when the walker outruns GTK. Give
+            // pending input and redraws a turn before accepting more rows.
+            let mut turn = std::time::Instant::now();
+            let mut processed = 0;
             while let Ok(batch) = batches.recv().await {
+                if processed >= 256 || turn.elapsed() >= std::time::Duration::from_millis(4) {
+                    glib::timeout_future_with_priority(
+                        glib::Priority::DEFAULT_IDLE,
+                        std::time::Duration::ZERO,
+                    )
+                    .await;
+                    processed = 0;
+                    turn = std::time::Instant::now();
+                }
+                if run.cancellable.is_cancelled() || window.upgrade().is_none() {
+                    run.cancellable.cancel();
+                    return;
+                }
+                processed += batch.len();
                 let new = batch.into_iter().filter(|entry| shown.insert(entry.uri.clone()));
                 let room = RESULT_LIMIT.saturating_sub(rows.n_items() as usize);
                 let mut found: Vec<Entry> = new.take(room + 1).collect();

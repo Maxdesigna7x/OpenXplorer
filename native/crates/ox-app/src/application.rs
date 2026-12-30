@@ -105,7 +105,7 @@ fn focus_window(app: &gtk::Application, id: u32) {
 }
 
 mod imp {
-    use std::cell::{Cell, OnceCell};
+    use std::cell::{Cell, OnceCell, RefCell};
 
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
@@ -120,6 +120,8 @@ mod imp {
     pub(super) struct Application {
         /// How the process was started; set before it runs.
         pub(super) launch: OnceCell<Launch>,
+        /// Reuse the preferences read before GTK picked its renderer.
+        pub(super) initial_settings: RefCell<Option<Settings>>,
         /// Created at startup, once GTK has a display.
         pub(super) state: OnceCell<AppState>,
         /// Saving the snapshot failed, so the process exits with an error.
@@ -176,7 +178,11 @@ mod imp {
             self.parent_startup();
             let app = self.obj();
             app.name_for_the_desktop();
-            if let Some(state) = AppState::new(app.upcast_ref(), Settings::open_default()) {
+            let settings = self
+                .initial_settings
+                .take()
+                .unwrap_or_else(Settings::open_default);
+            if let Some(state) = AppState::new(app.upcast_ref(), settings) {
                 self.state.set(state).expect("GTK starts an application once");
             }
             if let Launch::Interactive = app.launch() {
@@ -458,22 +464,34 @@ fn check_command_line(arguments: &[String]) -> Result<(), CommandLineError> {
     CommandRequest::from_options(has_option, resolved).map(drop)
 }
 
-/// Asks GTK to draw without the GPU when the command line has
-/// `--software-rendering`. It must run before GTK or any thread starts,
-/// and applies only when this process becomes the running instance.
-fn choose_renderer(arguments: &[String]) {
+/// Select the backend before GTK or any worker thread starts. Preserve
+/// explicit environment overrides, including those used by GTK tooling.
+fn choose_renderer(arguments: &[String], use_vulkan: bool) {
     let is_chosen = std::env::var_os("GSK_RENDERER").is_some();
-    if let Some(renderer) = renderer_for(arguments, is_chosen) {
+    if let Some(renderer) = renderer_for(arguments, is_chosen, use_vulkan) {
         std::env::set_var("GSK_RENDERER", renderer);
+        if renderer == SOFTWARE_RENDERER {
+            // Avoid initializing unused graphics drivers in software mode.
+            let mut disabled = std::env::var_os("GDK_DISABLE").unwrap_or_default();
+            if !disabled.is_empty() {
+                disabled.push(",");
+            }
+            disabled.push("gl,vulkan");
+            std::env::set_var("GDK_DISABLE", disabled);
+        }
     }
 }
 
-/// The renderer `arguments` ask for: Cairo for `--software-rendering`,
-/// unless the user already chose one (`is_chosen`), which is kept.
-fn renderer_for(arguments: &[String], is_chosen: bool) -> Option<&'static str> {
+fn renderer_for(arguments: &[String], is_chosen: bool, use_vulkan: bool) -> Option<&'static str> {
+    if is_chosen {
+        return None;
+    }
     let option = format!("--{}", CommandOption::SoftwareRendering.name());
-    let asks_software = crate::arguments::Arguments::parse(arguments).has(&option);
-    (asks_software && !is_chosen).then_some(SOFTWARE_RENDERER)
+    if use_vulkan && !crate::arguments::Arguments::parse(arguments).has(&option) {
+        Some("vulkan")
+    } else {
+        Some(SOFTWARE_RENDERER)
+    }
 }
 
 /// What to tell a user whose `--software-rendering` reached a running
@@ -509,7 +527,16 @@ pub fn run() -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         }
     };
-    choose_renderer(&arguments);
+    // Root and informational commands must not open a user's settings.
+    let options = crate::arguments::Arguments::parse(&arguments);
+    let needs_settings = !["--version", "--check", "--diagnose", "--quit"]
+        .iter()
+        .any(|option| options.has(option))
+        && gio::Credentials::new().unix_user().is_ok_and(|uid| uid != 0);
+    let settings = needs_settings.then(ox_core::settings::Settings::open_default);
+    let use_vulkan = settings.as_ref().is_some_and(|s| s.data().preferences.use_vulkan);
+    choose_renderer(&arguments, use_vulkan);
+    let restarting = options.has("--restart");
     if let Err(error) = check_command_line(&arguments) {
         eprintln!("{error}");
         return glib::ExitCode::from(INVALID_COMMAND_LINE);
@@ -525,6 +552,10 @@ pub fn run() -> glib::ExitCode {
         },
     };
     let app = Application::new(launch);
+    // An outgoing instance can save tabs while handling --restart.
+    if !restarting {
+        app.imp().initial_settings.replace(settings);
+    }
     file_dialogs::linger_as_service(&app, &arguments);
     let status = app.run_with_args(&arguments);
     if app.imp().snapshot_failed.get() {
@@ -560,12 +591,19 @@ mod tests {
     #[test]
     fn software_rendering_chooses_cairo_for_this_launch() {
         let software = words(&["openxplorer", "--new-window", "--software-rendering"]);
-        assert_eq!(renderer_for(&software, false), Some("cairo"));
-        assert_eq!(renderer_for(&software, true), None);
-        assert_eq!(renderer_for(&words(&["openxplorer", "/tmp"]), false), None);
+        let normal = words(&["openxplorer", "/tmp"]);
+        assert_eq!(renderer_for(&normal, false, false), Some("cairo"));
+        assert_eq!(renderer_for(&normal, false, true), Some("vulkan"));
+        assert_eq!(renderer_for(&software, false, true), Some("cairo"));
+        assert_eq!(renderer_for(&software, true, true), None);
+        assert_eq!(renderer_for(&normal, true, false), None);
         assert_eq!(
-            renderer_for(&words(&["openxplorer", "--", "--software-rendering"]), false),
-            None
+            renderer_for(
+                &words(&["openxplorer", "--", "--software-rendering"]),
+                false,
+                true
+            ),
+            Some("vulkan")
         );
     }
 

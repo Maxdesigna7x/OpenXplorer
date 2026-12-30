@@ -45,19 +45,13 @@ fn info_bar() -> gtk::Button {
 impl BrowserWindow {
     /// Network's info bar.
     pub(super) fn network_info_bar(&self) -> &gtk::Button {
-        self.imp()
-            .network_info_bar
-            .get()
-            .expect("BrowserWindow::new installs the info bar")
-    }
-
-    /// Puts the info bar above the folder panes, and the search strip.
-    pub(super) fn install_network_info_bar(&self) {
-        let bar = info_bar();
-        if let Some(column) = self.search_strip().parent().and_downcast::<gtk::Box>() {
-            column.prepend(&bar);
-        }
-        self.imp().network_info_bar.set(bar).expect("installed once");
+        self.imp().network_info_bar.get_or_init(|| {
+            let bar = info_bar();
+            if let Some(column) = self.search_strip().parent().and_downcast::<gtk::Box>() {
+                column.prepend(&bar);
+            }
+            bar
+        })
     }
 
     /// Shows the info bar while Network is in front and its last listing
@@ -67,6 +61,9 @@ impl BrowserWindow {
             .current_uri()
             .is_some_and(|uri| Page::from_uri(&uri) == Some(Page::Network));
         let problem = on_network.then(|| self.network().discovery_problem()).flatten();
+        if problem.is_none() && self.imp().network_info_bar.get().is_none() {
+            return;
+        }
         let bar = self.network_info_bar();
         bar.set_tooltip_text(problem.as_deref());
         bar.set_visible(problem.is_some());

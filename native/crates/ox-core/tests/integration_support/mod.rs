@@ -18,7 +18,7 @@ pub fn item(kind: EntryKind, name: &str) -> Entry {
         can_operate: true,
         target_uri: None,
         size: None,
-        type_label: String::new(),
+        type_label: Default::default(),
         content_type: None,
         modified: None,
         is_hidden: false,
@@ -30,6 +30,6 @@ pub fn item(kind: EntryKind, name: &str) -> Entry {
         can_delete: None,
         can_write: None,
         serialized_icon: None,
-        meta: Box::default(),
+        meta: Default::default(),
     }
 }

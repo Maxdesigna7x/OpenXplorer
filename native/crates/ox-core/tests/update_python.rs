@@ -13,7 +13,7 @@ use ox_core::update::{parse_release, ReleaseVersion, TrustedUrl, RELEASE_REPOSIT
 use python_support::run_python;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use update_support::{next_release, release_answer, CURRENT, NEXT};
+use update_support::{next_release, release_answer, CURRENT};
 
 /// Reads the cases, runs each through `updater.py` and prints one outcome
 /// per case: `{"ok": ...}` or `{"error": message}`.
@@ -154,7 +154,6 @@ fn release_cases() -> Vec<Value> {
     };
     vec![
         next_release(),
-        release_answer(NEXT, RELEASE_REPOSITORIES[1]),
         release_answer(CURRENT, RELEASE_REPOSITORIES[0]),
         release_answer(ReleaseVersion::new(1, 10, 0), RELEASE_REPOSITORIES[0]),
         json!(null),

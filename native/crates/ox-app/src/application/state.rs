@@ -483,8 +483,15 @@ fn window_with_first_tab(app: &gtk::Application, context: &AppContext, start: Op
 /// startup folder, falling back to Home, and says in it when the settings
 /// file could not be read.
 pub(super) fn open_first_tab(window: &BrowserWindow, context: &AppContext, start: Option<&str>) {
-    let startup = startup_location(context);
-    let start = start.unwrap_or(startup.as_str());
+    // An explicit location never needs to stat the configured startup folder.
+    let startup;
+    let start = match start {
+        Some(uri) => uri,
+        None => {
+            startup = startup_location(context);
+            &startup
+        }
+    };
     if let Err(error) = window.add_tab(start) {
         window.show_message(&error.to_string());
         // A window never opens empty. The home page name resolves

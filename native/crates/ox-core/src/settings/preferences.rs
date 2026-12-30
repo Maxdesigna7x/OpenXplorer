@@ -446,6 +446,9 @@ pub struct Preferences {
     /// previous folder windows at logon"); off, as in Explorer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub restore_session: bool,
+    /// Prefer Vulkan instead of Cairo when GTK starts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub use_vulkan: bool,
     /// Keep the desktop process ready for the next window.
     #[serde(skip_serializing_if = "is_true")]
     pub stay_ready: bool,
@@ -676,6 +679,7 @@ impl Default for Preferences {
             favorites: Vec::new(),
             home_folded: Vec::new(),
             restore_session: false,
+            use_vulkan: false,
             stay_ready: true,
             preload_folders: true,
             startup_folder: Some(location::PC_URI.to_owned()),
@@ -926,6 +930,7 @@ impl Preferences {
         replace_if_some(&mut self.open_tabs_at_end, update.open_tabs_at_end);
         replace_if_some(&mut self.home_quick_access, update.home_quick_access);
         replace_if_some(&mut self.restore_session, update.restore_session);
+        replace_if_some(&mut self.use_vulkan, update.use_vulkan);
         replace_if_some(&mut self.stay_ready, update.stay_ready);
         replace_if_some(&mut self.preload_folders, update.preload_folders);
         replace_if_some(&mut self.begin_in_split_view, update.begin_in_split_view);
@@ -1137,6 +1142,8 @@ pub struct PreferencesUpdate {
     pub home_folded: Option<Vec<String>>,
     /// Reopen the last window's tabs on a start without locations.
     pub restore_session: Option<bool>,
+    /// See [`Preferences::use_vulkan`].
+    pub use_vulkan: Option<bool>,
     /// See [`Preferences::stay_ready`].
     pub stay_ready: Option<bool>,
     /// See [`Preferences::preload_folders`].
@@ -1295,6 +1302,7 @@ impl PreferencesUpdate {
             favorites: values.get("favorites").and_then(read_keys),
             home_folded: values.get("homeFolded").and_then(read_keys),
             restore_session: flag("restoreSession"),
+            use_vulkan: flag("useVulkan"),
             stay_ready: flag("stayReady"),
             preload_folders: flag("preloadFolders"),
             startup_folder: text("startupFolder").map(str::to_owned),

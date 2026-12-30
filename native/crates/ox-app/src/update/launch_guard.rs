@@ -16,7 +16,7 @@ use std::io::Write;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use ox_core::update::{
-    InstanceError, InstanceGuard, InstanceStatus, LaunchMode, RuntimeIdentity, SessionBus,
+    InstanceBus, InstanceError, InstanceGuard, InstanceStatus, LaunchMode, RuntimeIdentity, SessionBus,
     RUNTIME_INFO_ACTION,
 };
 
@@ -173,13 +173,55 @@ fn quit_running_instance() -> Result<(), InstanceError> {
 /// done only when another instance runs.
 fn require_current(mode: LaunchMode, is_service: bool) -> Result<(), InstanceError> {
     let guard = InstanceGuard::new(SessionBus::connect(APP_ID)?);
-    if ox_core::update::InstanceBus::owner(guard.bus())?.is_none() {
+    let Some(owner) = guard.bus().owner()? else {
+        return Ok(());
+    };
+    if mode == LaunchMode::Normal && same_running_build(guard.bus(), &owner) == Some(true) {
         return Ok(());
     }
     let installed = this_identity();
     let confirm: &dyn Fn(&InstanceStatus) -> bool = &confirm_restart;
     let confirm = (!is_service).then_some(confirm);
     guard.require_current(&installed, mode, confirm).map(drop)
+}
+
+/// On Linux two processes executing the same linked inode share the
+/// immutable executable. A replacement, inaccessible procfs, or changing
+/// bus owner falls back to the full identity check.
+fn same_running_build(bus: &SessionBus, owner: &str) -> Option<bool> {
+    let (pid,) = bus
+        .connection()
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            Some(&(owner,).to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            1000,
+            gio::Cancellable::NONE,
+        )
+        .ok()?
+        .get::<(u32,)>()?;
+    let running = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?;
+    let this = std::fs::metadata("/proc/self/exe").ok()?;
+    if !same_executable(&this, &running) {
+        return Some(false);
+    }
+    let identity = bus.reported_identity(owner)?;
+    Some(
+        identity.version == running_version().to_string()
+            && identity.protocol == ox_core::update::RUNTIME_PROTOCOL
+            && identity.build.len() == 64
+            && identity.build.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && bus.owner().ok()?.as_deref() == Some(owner),
+    )
+}
+
+fn same_executable(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.is_file() && a.nlink() > 0 && b.nlink() > 0 && a.dev() == b.dev() && a.ino() == b.ino()
 }
 
 /// The identity of this build, or one that matches no running instance
@@ -241,6 +283,19 @@ impl RuntimeInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_executable_requires_the_full_check() {
+        let file = tempfile::tempfile().unwrap();
+        let other = tempfile::tempfile().unwrap();
+        let current = std::fs::metadata("/proc/self/exe").unwrap();
+        assert!(same_executable(&current, &current));
+        assert!(!same_executable(
+            &file.metadata().unwrap(),
+            &other.metadata().unwrap()
+        ));
+        assert!(!same_executable(&current, &file.metadata().unwrap()));
+    }
 
     fn arguments(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
