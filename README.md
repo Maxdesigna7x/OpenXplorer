@@ -2,6 +2,8 @@
 
 **OpenXplorer RANDY** es una edición de [OpenXplorer de AKolenda](https://github.com/AKolenda/openxplorer), basada en [v2.0.18](https://github.com/AKolenda/openxplorer/releases/tag/v2.0.18) y adaptada para Zorin OS. Los enlaces de descargas del proyecto original se identifican a continuación.
 
+**Esta es la versión principal de OpenXplorer RANDY.** [OpenXplorer Zero](https://github.com/Maxdesigna7x/OpenXplorer-Zero) es experimental y se desarrolla por separado.
+
 ## Instalar en Zorin OS
 
 Las [publicaciones de OpenXplorer RANDY](https://github.com/Maxdesigna7x/OpenXplorer/releases/latest) incluyen el paquete `.deb` para Zorin OS 18, Ubuntu 24.04 y Debian 13, el Flatpak para Linux x86-64, el código fuente y `SHA256SUMS`.
@@ -54,11 +56,11 @@ A Windows File Explorer-inspired file manager for Linux, **developed for Zorin O
 
 **[Releases](https://github.com/AKolenda/openxplorer/releases)** · **[Website](https://openxplorer.app)** · **[Installation](docs/installation.md)** · **[Documentation](docs/introduction.md)**
 
-![OpenXplorer browsing fictional sample files](apps/web/public/assets/screenshots/explorer-light.png)
+![OpenXplorer in dark mode with a folder selected in the Details view](apps/web/public/assets/screenshots/explorer-dark.png)
 
-![Two panes side by side showing the same fictional folder](apps/web/public/assets/screenshots/split-view.png)
+Light mode previews · [Details view](apps/web/public/assets/screenshots/explorer-light.png) · [Split panes](apps/web/public/assets/screenshots/split-view.png)
 
-*The native GTK 4 app, captured in an isolated session with fictional files: the Details view, and split panes. Network examples in these pictures do not establish live SMB compatibility.*
+*The native GTK 4 app was captured in an isolated session with fictional files. Network examples in these pictures do not establish live SMB compatibility.*
 
 ## Install
 
